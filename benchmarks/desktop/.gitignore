@@ -1,0 +1,10 @@
+*.exe
+*.obj
+*.pdb
+*.ilk
+__pycache__/
+RevoUninstaller_Portable/
+*.zip
+trial-*.txt
+scan-*.txt
+launch-*.txt

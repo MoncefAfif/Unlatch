@@ -24,13 +24,36 @@ If you want a small portable app for Windows desktop programs, Unlatch gives you
 
 [Package measurements, SHA-256 digests and reproduction steps](benchmarks/README.md#portable-package-sizes) · [Revo version history](https://www.revouninstaller.com/version-history/)
 
-## How fast is Unlatch?
+## Unlatch vs Revo Free Portable benchmarks
+
+We ran both x64 releases on the same Windows 11 PC. In all six pairs, **Unlatch used less CPU** over the first five seconds and **Revo used less RAM** at the five-second mark. Revo’s median startup was 50 ms quicker, but the times varied by hundreds of milliseconds between runs.
+
+![Startup, RAM and CPU in six launches per app. No valid refresh comparison was observed.](assets/desktop.svg)
+
+| Median of six runs | Unlatch 0.2.0 | Revo Free Portable 2.7.5 |
+| --- | ---: | ---: |
+| Startup to a responsive window | 698 ms | 648 ms |
+| RAM at 5 seconds (working set) | 106.6 MiB | 38.0 MiB |
+| CPU over the first 5 seconds | 1.50% | 5.59% |
+
+**Scanning speed remains unverified.** F5 triggered registry access in Unlatch, but the same test produced no observed registry opens in Revo, even with 15 seconds per attempt. We excluded both refresh timings. The test did not measure post-uninstall leftover detection.
+
+<details>
+<summary>See all six pairs for each metric</summary>
+
+![Individual results for six paired runs of Unlatch and Revo, showing the spread in startup time and resource use](assets/trials.svg)
+
+</details>
+
+[Method and raw data](benchmarks/desktop/README.md) · [Launch samples](benchmarks/desktop/desktop.csv) · [Refresh diagnostics](benchmarks/desktop/refresh-check.txt)
+
+## Unlatch component timings
 
 On one Windows 11 PC, Unlatch listed 135 registered apps in **8.52 ms** and backed up and removed a small test registry tree in **14.61 ms** at the median. The chart shows 31 measurements per operation after five warmups.
 
 ![Unlatch median and 95th percentile operation times in milliseconds, including registry backup and restore and folder quarantine and deletion](assets/timings.svg)
 
-These are local Unlatch component timings. They exclude the UI and third-party uninstallers. Revo was only measured for file sizes, so there is no head-to-head speed claim. [See the test machine, workloads, results and raw samples](benchmarks/README.md#unlatch-timings).
+These timings cover individual Unlatch operations without the user interface or third-party uninstallers. The inventory test filters registrations and skips icon extraction. [See workloads, results and raw samples](benchmarks/README.md#unlatch-timings).
 
 ## Uninstall and review leftovers
 

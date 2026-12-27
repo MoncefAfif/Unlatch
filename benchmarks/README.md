@@ -1,6 +1,8 @@
 # Measurements for Unlatch 0.2.0
 
-Recorded on 27 December 2026. The size comparison uses both products. The timing study covers Unlatch alone. Revo was measured as an archive and was never executed.
+Recorded on 27 December 2026. The [head-to-head desktop tests](desktop/README.md) compare Unlatch 0.2.0 and Revo Uninstaller Free Portable 2.7.5 on the same Windows 11 machine. The package sizes and Unlatch component timings below are separate measurements.
+
+[![Desktop benchmarks for Unlatch and Revo Free Portable](../assets/desktop.svg)](desktop/README.md)
 
 ## Portable package sizes
 
@@ -67,4 +69,4 @@ cargo test --release --locked bench_ -- --ignored --nocapture --test-threads=1 |
 
 Run `python benchmarks/charts.py` to regenerate the two SVGs from the committed CSVs. When charting your own data, update the inventory count, axis bounds and machine details to match your run. The generator rejects results outside the plotted scale.
 
-Download size and component latency answer different questions. These measurements cannot establish which program starts faster, uses less memory, finds more leftovers or completes a full uninstall sooner.
+These component tests isolate specific operations. For launch and resource comparisons, use the separate [desktop benchmark](desktop/README.md). Neither test measures how many leftovers each product finds or how quickly a vendor uninstaller finishes.

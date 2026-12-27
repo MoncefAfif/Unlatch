@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="610" viewBox="0 0 1080 610" role="img" aria-labelledby="title desc">
+<title id="title">Unlatch vs Revo Free Portable</title>
+<desc id="desc">Six warm launches per app in each test. Each pair of bars starts at zero.</desc>
+<rect width="1080" height="610" rx="24" fill="#f4f5fc"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<text x="34" y="49" fill="#191c36" font-size="31" font-weight="700" text-anchor="start">Unlatch vs Revo Free Portable</text>
+<text x="35" y="82" fill="#505872" font-size="19" font-weight="400" text-anchor="start">Windows 11  /  x64  /  median of 6 trials per app</text>
+<circle cx="679.00" cy="48" r="7" fill="#594ad5"/>
+<text x="696" y="55" fill="#191c36" font-size="20" font-weight="600" text-anchor="start">Unlatch 0.2.0</text>
+<rect x="854" y="42" width="12.000" height="12" rx="1" fill="#108377"/>
+<text x="877" y="55" fill="#191c36" font-size="20" font-weight="600" text-anchor="start">Revo Free 2.7.5</text>
+<rect x="28" y="110" width="502.000" height="202" rx="16" fill="#ffffff"/>
+<text x="51" y="150" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">Startup</text>
+<text x="51" y="179" fill="#505872" font-size="18" font-weight="400" text-anchor="start">First responsive window</text>
+<text x="51" y="229" fill="#191c36" font-size="19" font-weight="600" text-anchor="start">Unlatch</text>
+<rect x="140" y="211" width="239.000" height="22" rx="4" fill="#eceef7"/>
+<rect x="140" y="211" width="239.000" height="22" rx="4" fill="#594ad5"/>
+<text x="508" y="229" fill="#191c36" font-size="20" font-weight="700" text-anchor="end">698 ms</text>
+<text x="51" y="278" fill="#191c36" font-size="19" font-weight="600" text-anchor="start">Revo</text>
+<rect x="140" y="260" width="239.000" height="22" rx="4" fill="#eceef7"/>
+<rect x="140" y="260" width="221.993" height="22" rx="4" fill="#108377"/>
+<text x="508" y="278" fill="#191c36" font-size="20" font-weight="700" text-anchor="end">648 ms</text>
+<rect x="550" y="110" width="502.000" height="202" rx="16" fill="#ffffff"/>
+<text x="573" y="150" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">RAM at 5 seconds</text>
+<text x="573" y="179" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Main process working set</text>
+<text x="573" y="229" fill="#191c36" font-size="19" font-weight="600" text-anchor="start">Unlatch</text>
+<rect x="662" y="211" width="239.000" height="22" rx="4" fill="#eceef7"/>
+<rect x="662" y="211" width="239.000" height="22" rx="4" fill="#594ad5"/>
+<text x="1030" y="229" fill="#191c36" font-size="20" font-weight="700" text-anchor="end">106.6 MiB</text>
+<text x="573" y="278" fill="#191c36" font-size="19" font-weight="600" text-anchor="start">Revo</text>
+<rect x="662" y="260" width="239.000" height="22" rx="4" fill="#eceef7"/>
+<rect x="662" y="260" width="85.229" height="22" rx="4" fill="#108377"/>
+<text x="1030" y="278" fill="#191c36" font-size="20" font-weight="700" text-anchor="end">38.0 MiB</text>
+<rect x="28" y="332" width="502.000" height="202" rx="16" fill="#ffffff"/>
+<text x="51" y="372" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">CPU over 5 seconds</text>
+<text x="51" y="401" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Average share of total CPU capacity</text>
+<text x="51" y="451" fill="#191c36" font-size="19" font-weight="600" text-anchor="start">Unlatch</text>
+<rect x="140" y="433" width="239.000" height="22" rx="4" fill="#eceef7"/>
+<rect x="140" y="433" width="64.235" height="22" rx="4" fill="#594ad5"/>
+<text x="508" y="451" fill="#191c36" font-size="20" font-weight="700" text-anchor="end">1.50%</text>
+<text x="51" y="500" fill="#191c36" font-size="19" font-weight="600" text-anchor="start">Revo</text>
+<rect x="140" y="482" width="239.000" height="22" rx="4" fill="#eceef7"/>
+<rect x="140" y="482" width="239.000" height="22" rx="4" fill="#108377"/>
+<text x="508" y="500" fill="#191c36" font-size="20" font-weight="700" text-anchor="end">5.59%</text>
+<rect x="550" y="332" width="502.000" height="202" rx="16" fill="#ffffff"/>
+<text x="573" y="372" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">Installed-program refresh</text>
+<text x="573" y="414" fill="#505872" font-size="21" font-weight="600" text-anchor="start">No comparable timing</text>
+<text x="573" y="452" fill="#505872" font-size="19" font-weight="400" text-anchor="start">F5 produced no registry opens in Revo</text>
+<text x="573" y="480" fill="#505872" font-size="19" font-weight="400" text-anchor="start">within the 15-second observation window.</text>
+<text x="35" y="587" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Bars start at zero. Each metric has its own scale. Lower values mean less time, memory or CPU.</text>
+</g></svg>
