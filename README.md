@@ -6,6 +6,24 @@
 
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
+[![VirusTotal report for Unlatch v0.4.1](https://img.shields.io/badge/VirusTotal-v0.4.1%20report-D97706?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection)
+
+> [!WARNING]
+> On December 27, 2026, [VirusTotal](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) reported that **2 of 70 vendors** flagged the unsigned Windows x64 executable for v0.4.1. Kaspersky reported `VHO:HackTool.Win64.FreshyCalls.gen` and SecureAge reported `Malicious`. These detections are unresolved. Review the current report before running the file.
+
+<details>
+<summary>Verify the v0.4.1 download in PowerShell</summary>
+
+The SHA-256 below identifies the exact `Unlatch.exe` submitted for analysis. A matching hash confirms file identity. It does not establish safety.
+
+```text
+75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001
+```
+
+To compare your download, open PowerShell in the download folder and run `Get-FileHash .\Unlatch.exe -Algorithm SHA256`.
+
+</details>
+
 [![Join the Unlatch Discord](https://img.shields.io/badge/Discord-Join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/nwGXqeJ3NJ) [![Support on Ko-fi](https://img.shields.io/badge/Support_on_Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/unlatch/) [![Tip via PayPal.Me](https://img.shields.io/badge/PayPal.Me-003087?logo=paypal&logoColor=white)](https://paypal.me/moncefafif)
 
 ![Unlatch's installed apps list with icons, search, per-user and system-wide filters, and uninstall actions](assets/preview.png)
