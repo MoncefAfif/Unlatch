@@ -7,21 +7,31 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.4.1 (1/69 flagged)](https://img.shields.io/badge/VirusTotal-v0.4.1%201%2F69%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection)
+[![VirusTotal for v0.4.2 (pending)](https://img.shields.io/badge/VirusTotal-v0.4.2%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/263d5baaf8801e614dff643f77462cb207960e5debb7302e686f4f4e04bb8208/detection)
 
-> [!WARNING]
-> **1 of 69 vendors** flagged Unlatch.exe v0.4.1 in the [December 27, 2026 VirusTotal scan](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection). SecureAge reported `Malicious`.
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.4.1 download in PowerShell</summary>
+<summary>Verify the v0.4.2 download in PowerShell</summary>
 
-The SHA-256 below identifies the exact `Unlatch.exe` submitted for analysis. A matching hash confirms file identity. It does not establish safety.
+Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001
+263d5baaf8801e614dff643f77462cb207960e5debb7302e686f4f4e04bb8208
 ```
 
-To compare your download, open PowerShell in the download folder and run `Get-FileHash .\Unlatch.exe -Algorithm SHA256`.
+</details>
+
+<!-- unlatch:scan-history -->
+<details>
+<summary>Other releases and prereleases</summary>
+
+These are dated snapshots. Open a report for its current results.
+
+| Release | Scan date (UTC) | VirusTotal |
+| --- | --- | --- |
+| [v0.4.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.4.1) | — | [View current report](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) |
 
 </details>
 <!-- /unlatch:release-scan -->
