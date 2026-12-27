@@ -6,6 +6,8 @@
 
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
+[![Join the Unlatch Discord](https://img.shields.io/badge/Discord-Join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/nwGXqeJ3NJ) [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=141820)](https://buymeacoffee.com/unlatch)
+
 ![Unlatch's installed apps list with icons, search, per-user and system-wide filters, and uninstall actions](assets/preview.png)
 
 *Screenshots use fictional apps and sample paths.*
@@ -131,6 +133,12 @@ cargo test --release --locked -- --include-ignored --test-threads=1
 Tests exercise command parsing, a harmless launch of the test executable, read-only Windows inventory, native icon handling, simulated UI clicks, disposable registry keys and isolated recovery folders. They never invoke a registered uninstaller.
 
 `cargo run --release --features preview` writes the four sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
+
+## Community and support
+
+[Join the Unlatch Discord](https://discord.gg/nwGXqeJ3NJ) to follow releases, ask for help with a leftover or suggest an improvement. Keep registry exports, recovery files and personal paths out of public chat.
+
+[Buy me a coffee](https://buymeacoffee.com/unlatch) to support Windows testing and development. Unlatch is free and open source for everyone. Testing a release, writing a guide and reporting a bug all help too.
 
 ## Share Unlatch
 
