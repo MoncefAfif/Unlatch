@@ -7,7 +7,7 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal report for Unlatch v0.4.1](https://img.shields.io/badge/VirusTotal-v0.4.1%20report-D97706?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection)
+[![VirusTotal for v0.4.1 (1/69 flagged)](https://img.shields.io/badge/VirusTotal-v0.4.1%201%2F69%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection)
 
 > [!WARNING]
 > **One antivirus detection remains unresolved for v0.4.1.** In the December 27, 2026 [VirusTotal scan](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection), **1 of 69 vendors** flagged this unsigned Windows x64 executable. SecureAge reported `Malicious`. We submitted the file to SecureAge for review.
