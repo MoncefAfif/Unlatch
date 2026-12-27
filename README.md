@@ -6,7 +6,7 @@
 
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
-[![Join the Unlatch Discord](https://img.shields.io/badge/Discord-Join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/nwGXqeJ3NJ) [![Support on Ko-fi](https://img.shields.io/badge/Support_on_Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/unlatch) [![Tip via PayPal.Me](https://img.shields.io/badge/PayPal.Me-003087?logo=paypal&logoColor=white)](https://paypal.me/moncefafif)
+[![Join the Unlatch Discord](https://img.shields.io/badge/Discord-Join_the_community-5865F2?logo=discord&logoColor=white)](https://discord.gg/nwGXqeJ3NJ) [![Support on Ko-fi](https://img.shields.io/badge/Support_on_Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/unlatch/) [![Tip via PayPal.Me](https://img.shields.io/badge/PayPal.Me-003087?logo=paypal&logoColor=white)](https://paypal.me/moncefafif)
 
 ![Unlatch's installed apps list with icons, search, per-user and system-wide filters, and uninstall actions](assets/preview.png)
 
@@ -138,7 +138,7 @@ Tests exercise command parsing, a harmless launch of the test executable, read-o
 
 [Join the Unlatch Discord](https://discord.gg/nwGXqeJ3NJ) to follow releases, ask for help with a leftover or suggest an improvement. Keep registry exports, recovery files and personal paths out of public chat.
 
-Help fund Windows testing and development through [Ko-fi](https://ko-fi.com/unlatch) or [PayPal.Me](https://paypal.me/moncefafif). Unlatch stays free and open source for everyone. Testing a release, writing a guide or reporting a bug helps too.
+Help fund Windows testing and development through [Ko-fi](https://ko-fi.com/unlatch/) or [PayPal.Me](https://paypal.me/moncefafif). Unlatch stays free and open source for everyone. Testing a release, writing a guide or reporting a bug helps too.
 
 ## Share Unlatch
 
