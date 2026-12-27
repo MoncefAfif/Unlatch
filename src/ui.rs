@@ -290,7 +290,8 @@ impl App {
                 "Search apps or publishers"
             },
             focus,
-        );
+        )
+        .changed();
         ui.painter()
             .rect(filters, 8, WHITE, (1., EDGE), StrokeKind::Inside);
         for (i, (scope, label, x, w)) in [

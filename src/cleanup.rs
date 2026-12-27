@@ -484,15 +484,30 @@ impl Roots {
         let slot = self.vault().join(&backup.id);
         let slot_guard = guard_path(&slot)?;
         self.validate(&backup.app, &backup.publisher, &backup.original)?;
-        let _parents = guard_parents(&backup.original)?;
+        let (stored, source) = self.read_backup(&slot, true)?;
+        if stored != *backup {
+            return Err(io::Error::other("The backup changed. Refresh the list."));
+        }
+
+        // Validation limits the parent to an AppData root or its publisher child.
+        // Recreate only that child, holding the existing root through the move.
+        let parent = backup
+            .original
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing parent directory."))?;
+        let is_root = parent == self.local || parent == self.roaming;
+        let _parents = match guard_path(parent) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !is_root => {
+                let mut guards = guard_parents(parent)?;
+                guards.push(ensure_directory(parent)?);
+                guards
+            }
+            guards => guards?,
+        };
         if backup.original.try_exists()? {
             return Err(io::Error::other(
                 "The original path already exists. Nothing was overwritten.",
             ));
-        }
-        let (stored, source) = self.read_backup(&slot, true)?;
-        if stored != *backup {
-            return Err(io::Error::other("The backup changed. Refresh the list."));
         }
         move_folder(&source, &backup.original)?;
         // Restore only removes our metadata and an empty slot.
@@ -664,8 +679,21 @@ fn inspect(path: &Path) -> io::Result<(Identity, Tree)> {
 }
 
 pub(crate) fn deletion_handle(path: &Path, directory: bool, read: bool) -> io::Result<File> {
+    checked_handle(
+        path,
+        directory,
+        DELETE | if read { FILE_READ_DATA } else { 0 },
+    )
+}
+
+pub(crate) fn read_only_handle(path: &Path) -> io::Result<File> {
+    checked_handle(path, false, FILE_READ_DATA)
+}
+
+fn checked_handle(path: &Path, directory: bool, access: u32) -> io::Result<File> {
+    let deleting = access & DELETE != 0;
     let file = OpenOptions::new()
-        .access_mode(DELETE | FILE_READ_ATTRIBUTES | if read { FILE_READ_DATA } else { 0 })
+        .access_mode(FILE_READ_ATTRIBUTES | access)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
@@ -676,11 +704,13 @@ pub(crate) fn deletion_handle(path: &Path, directory: bool, read: bool) -> io::R
         || (!directory
             && (!meta.is_file()
                 || handle_info(&file)?.nNumberOfLinks != 1
-                || meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0))
+                || (deleting && meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0)))
     {
-        return Err(io::Error::other(
-            "Cannot permanently delete linked, protected or unexpected files. Inspect the backup manually.",
-        ));
+        return Err(io::Error::other(if deleting {
+            "Cannot permanently delete linked, protected or unexpected files. Inspect the backup manually."
+        } else {
+            "Cannot read a linked, protected or unexpected file."
+        }));
     }
     Ok(file)
 }
@@ -1111,6 +1141,80 @@ mod tests {
         roots.restore(&backup).unwrap();
         assert_eq!(fs::read(found.path.join("settings/data")).unwrap(), b"abc");
         assert!(verified_backups(&roots).is_empty());
+    }
+
+    fn backup_without_publisher_dir(roots: &Roots, app: &Program) -> Backup {
+        let publisher = roots.roaming.join(&app.publisher);
+        let original = publisher.join(&app.name);
+        fs::create_dir_all(&original).unwrap();
+        fs::write(original.join("prefs"), b"original").unwrap();
+        let finding = scan_clean(roots, app)
+            .into_iter()
+            .find(|item| item.path == original)
+            .unwrap();
+        let backup = roots.quarantine(app, &finding).unwrap();
+        fs::remove_dir(publisher).unwrap();
+        backup
+    }
+
+    #[test]
+    fn restore_recreates_only_the_missing_publisher_directory() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = backup_without_publisher_dir(&roots, &app);
+        fs::remove_dir(&roots.roaming).unwrap();
+        assert!(roots.restore(&backup).is_err());
+        assert!(!roots.roaming.exists());
+        assert_eq!(verified_backups(&roots), vec![backup.clone()]);
+
+        fs::create_dir(&roots.roaming).unwrap();
+        roots.restore(&backup).unwrap();
+        let prefs = roots.roaming.join("Example Co/Sample App/prefs");
+        assert_eq!(fs::read(prefs).unwrap(), b"original");
+        assert!(verified_backups(&roots).is_empty());
+    }
+
+    #[test]
+    fn restore_never_recreates_an_appdata_root_for_a_direct_child() {
+        let (_temp, roots, app) = Fixture::new();
+        let original = roots.roaming.join(&app.name);
+        fs::create_dir(&original).unwrap();
+        let finding = scan_clean(&roots, &app)
+            .into_iter()
+            .find(|item| item.path == original)
+            .unwrap();
+        let backup = roots.quarantine(&app, &finding).unwrap();
+        fs::remove_dir(&roots.roaming).unwrap();
+        assert!(roots.restore(&backup).is_err());
+        assert!(!roots.roaming.exists());
+        assert_eq!(verified_backups(&roots), vec![backup]);
+    }
+
+    #[test]
+    fn restore_verifies_the_reviewed_backup_and_data_before_creating_a_parent() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = backup_without_publisher_dir(&roots, &app);
+        let publisher = roots.roaming.join(&app.publisher);
+        let mut stale = backup.clone();
+        stale.bytes += 1;
+        assert!(roots.restore(&stale).is_err());
+        assert!(!publisher.exists());
+
+        let prefs = roots.vault().join(&backup.id).join("data/prefs");
+        fs::write(&prefs, b"changed").unwrap();
+        assert!(roots.restore(&backup).is_err());
+        assert!(!publisher.exists());
+        assert_eq!(fs::read(prefs).unwrap(), b"changed");
+    }
+
+    #[test]
+    fn restore_refuses_a_file_in_place_of_the_publisher_directory() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = backup_without_publisher_dir(&roots, &app);
+        let publisher = roots.roaming.join(&app.publisher);
+        fs::write(&publisher, b"keep").unwrap();
+        assert!(roots.restore(&backup).is_err());
+        assert_eq!(fs::read(publisher).unwrap(), b"keep");
+        assert_eq!(verified_backups(&roots), vec![backup]);
     }
 
     #[test]

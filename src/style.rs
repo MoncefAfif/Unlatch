@@ -208,7 +208,13 @@ pub fn inset(rect: Rect, x: f32, w: f32) -> Rect {
     Rect::from_min_size(rect.min + vec2(x, 0.), vec2(w, rect.height()))
 }
 
-pub fn search_input(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str, focus: bool) -> bool {
+pub fn search_input(
+    ui: &mut Ui,
+    rect: Rect,
+    value: &mut String,
+    hint: &str,
+    focus: bool,
+) -> Response {
     let ident = ui.make_persistent_id("search");
     let focused = ui.memory(|m| m.has_focus(ident));
     ui.painter().rect(
@@ -225,14 +231,14 @@ pub fn search_input(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str, foc
         16.,
         MUTED,
     );
-    let mut changed = false;
+    let mut cleared = false;
     let mut space = rect.width() - 56.;
     if !value.is_empty() {
         space -= 23.;
         let clear = inset(rect, rect.width() - 37., 34.);
         if press(ui, clear, "clear").on_hover_text("Clear").clicked() {
             value.clear();
-            changed = true;
+            cleared = true;
         }
         icon(ui.painter(), clear.center(), "\u{e711}", 13., MUTED);
     } else if space > 295. && !focused {
@@ -245,7 +251,7 @@ pub fn search_input(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str, foc
             MUTED,
         );
     }
-    let edit = ui.put(
+    let mut edit = ui.put(
         inset(rect, 40., space.max(20.)).shrink2(vec2(0., 7.)),
         TextEdit::singleline(value)
             .id(ident)
@@ -259,5 +265,8 @@ pub fn search_input(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str, foc
     if focus {
         edit.request_focus();
     }
-    edit.changed() || changed
+    if cleared {
+        edit.mark_changed();
+    }
+    edit
 }

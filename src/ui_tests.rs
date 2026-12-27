@@ -78,6 +78,18 @@ impl Harness {
         }
         self.frame(vec![]);
     }
+
+    fn key(&mut self, key: egui::Key) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
 }
 
 #[test]
@@ -307,6 +319,54 @@ fn app_details_and_scan_navigation_work() {
     h.click(83., 204.);
     assert!(h.app.page == Page::Leftovers);
     assert!(h.app.task.is_none());
+}
+
+#[test]
+#[cfg(not(feature = "preview"))]
+fn leftover_search_submits_with_enter_or_scan_button() {
+    for keyboard in [true, false] {
+        let mut h = Harness::new();
+        h.app.page = Page::Leftovers;
+        h.frame(vec![]);
+        h.click(342., 133.);
+        h.frame(vec![Event::Text("Unlatch UI Test Fixture".into())]);
+        assert_eq!(h.app.target, "Unlatch UI Test Fixture");
+        assert!(h.app.task.is_none());
+        if keyboard {
+            h.key(egui::Key::Enter);
+        } else {
+            h.click_label("Scan");
+        }
+        assert_eq!(
+            h.app.task.unwrap().label,
+            Job::Scan(Program::default()).label()
+        );
+    }
+}
+
+#[test]
+fn enter_on_a_scan_result_does_not_start_another_scan() {
+    let mut h = Harness::new();
+    h.app.page = Page::Leftovers;
+    h.app.target = "Alpine Studio".into();
+    h.app.scan = Some(Report {
+        app: Program {
+            name: h.app.target.clone(),
+            ..Default::default()
+        },
+        found: vec![cleanup::sample_finding()],
+        registry: vec![],
+        warnings: vec![],
+        blocked: None,
+    });
+    h.app.selected = vec![false];
+    h.frame(vec![]);
+    h.click(342., 133.);
+    h.key(egui::Key::Tab); // Scan again
+    h.key(egui::Key::Tab); // First folder
+    h.key(egui::Key::Enter);
+    assert_eq!(h.app.selected, [true]);
+    assert!(h.app.task.is_none() && h.app.dialog.is_none());
 }
 
 #[test]

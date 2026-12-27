@@ -12,7 +12,13 @@
 
 *Screenshots use fictional apps and sample paths.*
 
-## What's new in 0.4.0
+## What's new in 0.4.1
+
+- **Restore a folder after its parent was removed.** Recovery can recreate a missing publisher folder under AppData after verifying the backup. It still refuses to overwrite an existing app folder.
+- **Read a read-only history file.** History opens an intact log even when Windows marks it read-only. Saving new entries and clearing the log still require write access.
+- **Press Enter to scan.** Type the exact app name in **Leftover scan** and press **Enter** or click **Scan**. Using Enter on a result control no longer starts a second scan.
+
+## Cleanup and recovery
 
 - **Keep reviewing after a change.** Move a folder or remove a key and the original scan refreshes. Remaining items stay available, with fresh confirmations and details of any failures.
 - **See what Unlatch skipped.** The scan explains why it skipped a folder or key. If Unlatch cannot verify installed programs, you can review results while cleanup stays disabled. Hidden registrations also protect files in use.

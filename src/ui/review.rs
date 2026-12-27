@@ -46,13 +46,14 @@ impl App {
 
     pub(super) fn leftovers(&mut self, ui: &mut Ui, focus: bool) {
         let bar = row_rect(ui, 42.);
-        if search_input(
+        let edit = search_input(
             ui,
             inset(bar, 0., bar.width() - 130.),
             &mut self.target,
             "Exact app name, e.g. Example Editor",
             focus,
-        ) {
+        );
+        if edit.changed() {
             self.scan = None;
             self.scan_stale = false;
             self.notice = None;
@@ -73,11 +74,12 @@ impl App {
             bold(14.),
             if enabled { WHITE } else { MUTED },
         );
+        // A single-line TextEdit releases its focus when Enter submits it.
+        let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if enabled
-            && (response.clicked()
-                || ui.input(|i| i.key_pressed(Key::Enter))
-                    && self.dialog.is_none()
-                    && ui.ctx().wants_keyboard_input())
+            && self.task.is_none()
+            && self.dialog.is_none()
+            && (response.clicked() || submitted)
         {
             self.refresh(ui.ctx());
         }
