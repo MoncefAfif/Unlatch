@@ -1,0 +1,583 @@
+//! Windows desktop registrations and interactive, user-confirmed uninstall.
+use std::io;
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::ptr;
+
+use windows_sys::Win32::{
+    Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0},
+    Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetBinaryTypeW, GetDriveTypeW},
+    System::{
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        Environment::ExpandEnvironmentStringsW,
+        SystemInformation::GetSystemDirectoryW,
+        Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+        WindowsProgramming::{DRIVE_FIXED, SCS_32BIT_BINARY, SCS_64BIT_BINARY},
+    },
+    UI::{
+        Shell::{
+            SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+            ShellExecuteExW,
+        },
+        WindowsAndMessaging::SW_SHOWNORMAL,
+    },
+};
+use winreg::{
+    RegKey,
+    enums::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+        REG_EXPAND_SZ, REG_SZ,
+    },
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Program {
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub installed: String,
+    pub size_kb: u64,
+    pub location: String,
+    pub command: String,
+    pub icon: String,
+    pub per_user: bool,
+    /// Registry view. Some installers register multiple architectures together.
+    pub is_32bit: bool,
+}
+
+const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+const WOW_UNINSTALL: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn expand(s: String) -> String {
+    if !s.contains('%') {
+        return s;
+    }
+    let input = wide(&s);
+    let mut buf = vec![0; 32768];
+    // SAFETY: input is NUL-terminated and buf holds the requested number of UTF-16 units.
+    let len =
+        unsafe { ExpandEnvironmentStringsW(input.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+            as usize;
+    if len == 0 || len > buf.len() {
+        return String::new();
+    }
+    String::from_utf16(&buf[..len - 1]).unwrap_or_default()
+}
+
+// Read paths and commands strictly. Never substitute replacement characters into
+// an executable path or let an embedded NUL hide arguments in the confirmation.
+fn string_value(key: &RegKey, name: &str) -> Option<String> {
+    let raw = key.get_raw_value(name).ok()?;
+    if !matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ)
+        || raw.bytes.len() % 2 != 0
+        || raw.bytes.len() > 65536
+    {
+        return None;
+    }
+    let words: Vec<_> = raw
+        .bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let value = String::from_utf16(&words).ok()?;
+    let value = value.trim_end_matches('\0').trim();
+    if value.contains('\0') {
+        return None;
+    }
+    if raw.vtype == REG_EXPAND_SZ || matches!(name, "InstallLocation" | "DisplayIcon") {
+        Some(expand(value.to_owned()))
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+fn install_date(raw: &str) -> String {
+    if raw.len() != 8 || !raw.bytes().all(|c| c.is_ascii_digit()) {
+        return String::new();
+    }
+    let year = &raw[..4];
+    let month = &raw[4..6];
+    let day = &raw[6..];
+    if !("01"..="12").contains(&month) || !("01"..="31").contains(&day) {
+        return String::new();
+    }
+    format!("{year}-{month}-{day}")
+}
+
+fn entry(key: &RegKey, id: String, per_user: bool, is_32bit: bool) -> Option<Program> {
+    let text = |name| string_value(key, name).unwrap_or_default();
+    let number = |name| key.get_value::<u32, _>(name).unwrap_or_default();
+    let name = text("DisplayName");
+    if name.is_empty()
+        || number("SystemComponent") != 0
+        || number("NoRemove") != 0
+        || !text("ParentKeyName").is_empty()
+        || matches!(
+            text("ReleaseType").to_ascii_lowercase().as_str(),
+            "hotfix" | "security update" | "update" | "update rollup" | "service pack"
+        )
+    {
+        return None;
+    }
+    Some(Program {
+        id,
+        name,
+        publisher: text("Publisher"),
+        version: text("DisplayVersion"),
+        installed: install_date(&text("InstallDate")),
+        size_kb: u64::from(number("EstimatedSize")),
+        location: text("InstallLocation").trim_matches('"').to_owned(),
+        command: text("UninstallString"),
+        icon: text("DisplayIcon"),
+        per_user,
+        is_32bit,
+    })
+}
+
+pub fn list() -> Result<Vec<Program>, String> {
+    let mut programs = Vec::new();
+    let mut opened = false;
+    for per_user in [false, true] {
+        let (hive, prefix) = if per_user {
+            (HKEY_CURRENT_USER, "HKCU")
+        } else {
+            (HKEY_LOCAL_MACHINE, "HKLM")
+        };
+        for is_32bit in [false, true] {
+            // HKCU\Software is shared between views. Some applications explicitly
+            // write HKCU\Software\WOW6432Node, so check that path separately.
+            let physical = if is_32bit { WOW_UNINSTALL } else { UNINSTALL };
+            let (path, view) = if is_32bit && !per_user {
+                (UNINSTALL, KEY_WOW64_32KEY)
+            } else {
+                (physical, KEY_WOW64_64KEY)
+            };
+            let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view)
+            else {
+                continue;
+            };
+            opened = true;
+            for subkey in root.enum_keys().flatten() {
+                let Ok(key) = root.open_subkey_with_flags(&subkey, KEY_READ | view) else {
+                    continue;
+                };
+                let id = format!(r"{prefix}\{physical}\{subkey}");
+                if let Some(program) = entry(&key, id, per_user, is_32bit) {
+                    programs.push(program);
+                }
+            }
+        }
+    }
+    if !opened {
+        return Err("Windows uninstall registrations could not be read.".into());
+    }
+    programs.sort_by_cached_key(|p| p.name.to_lowercase());
+    Ok(programs)
+}
+
+fn system_directory() -> Result<String, String> {
+    let mut buf = vec![0; 32768];
+    // SAFETY: buf is writable for its full reported capacity.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return Err("Windows system directory unavailable.".into());
+    }
+    String::from_utf16(&buf[..len]).map_err(|e| e.to_string())
+}
+
+fn product_code(value: &str) -> bool {
+    value.len() == 38
+        && value.bytes().enumerate().all(|(i, c)| match i {
+            0 => c == b'{',
+            37 => c == b'}',
+            9 | 14 | 19 | 24 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+fn msi_code(args: &str) -> Option<&str> {
+    let args = args.strip_prefix(['/', '-'])?;
+    for flag in ["uninstall", "package", "i", "x"] {
+        if args
+            .get(..flag.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(flag))
+        {
+            let code = args[flag.len()..].trim();
+            return product_code(code).then_some(code);
+        }
+    }
+    None
+}
+
+fn split_command(command: &str) -> Result<(&str, &str), String> {
+    if command.is_empty() {
+        return Err("No uninstaller is registered for this program.".into());
+    }
+    if command.chars().any(|c| {
+        (c.is_control() && c != '\t')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return Err("The uninstall command contains unsupported control characters.".into());
+    }
+    let command = command.trim();
+    if let Some(quoted) = command.strip_prefix('"') {
+        let (exe, rest) = quoted.split_once('"').ok_or("Unclosed executable path.")?;
+        if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+            return Err("Ambiguous arguments after the executable path.".into());
+        }
+        Ok((exe, rest.trim_start()))
+    } else {
+        let (first, rest) = command.split_once([' ', '\t']).unwrap_or((command, ""));
+        if first.eq_ignore_ascii_case("msiexec") {
+            return Ok((first, rest.trim_start()));
+        }
+        // An unquoted path with spaces can still be launched safely if there
+        // is a single executable boundary. Pass the complete literal filename
+        // to ShellExecuteEx and never try progressively shorter path prefixes.
+        let lower = command.to_ascii_lowercase();
+        let mut ends = lower
+            .match_indices(".exe")
+            .map(|(i, _)| i + 4)
+            .filter(|&end| end == command.len() || command[end..].starts_with([' ', '\t']));
+        let Some(end) = ends.next() else {
+            return Err("Expected a Windows executable.".into());
+        };
+        if ends.next().is_some() {
+            return Err("Ambiguous unquoted executable path.".into());
+        }
+        Ok((&command[..end], command[end..].trim_start()))
+    }
+}
+
+fn local_exe(exe: &str) -> bool {
+    let bytes = exe.as_bytes();
+    bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1..3] == *b":\\"
+        && !exe[3..].contains([':', '/', '*', '?', '<', '>', '"', '|', '\t'])
+        && exe[3..]
+            .split('\\')
+            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
+        && exe.to_ascii_lowercase().ends_with(".exe")
+}
+
+fn unsupported_helper(exe: &str) -> bool {
+    let file = exe.rsplit('\\').next().unwrap_or(exe).to_ascii_lowercase();
+    matches!(
+        file.as_str(),
+        "cmd.exe"
+            | "powershell.exe"
+            | "powershell_ise.exe"
+            | "pwsh.exe"
+            | "wscript.exe"
+            | "cscript.exe"
+            | "mshta.exe"
+            | "rundll32.exe"
+            | "regsvr32.exe"
+            | "reg.exe"
+            | "explorer.exe"
+            | "conhost.exe"
+            | "wt.exe"
+            | "wsl.exe"
+            | "bash.exe"
+            | "sh.exe"
+            | "python.exe"
+            | "pythonw.exe"
+            | "py.exe"
+            | "node.exe"
+            | "msiexec.exe"
+    )
+}
+
+struct Launch {
+    exe: String,
+    args: String,
+}
+
+impl Launch {
+    fn parse(program: &Program, system: &str) -> Result<Self, String> {
+        let (exe, args) = split_command(&program.command)?;
+        let msiexec = format!(r"{system}\msiexec.exe");
+        let wow = system
+            .rsplit_once('\\')
+            .map(|(win, _)| format!(r"{win}\SysWOW64\msiexec.exe"));
+        if exe.eq_ignore_ascii_case("msiexec")
+            || exe.eq_ignore_ascii_case("msiexec.exe")
+            || exe.eq_ignore_ascii_case(&msiexec)
+            || wow.is_some_and(|path| exe.eq_ignore_ascii_case(&path))
+        {
+            // Never pass through arbitrary MSI switches, packages or transforms.
+            let code = msi_code(args).ok_or("Expected a Windows Installer product code.")?;
+            let key = program.id.rsplit('\\').next().unwrap_or_default();
+            if product_code(key) && !key.eq_ignore_ascii_case(code) {
+                return Err("The product code differs from the registered program.".into());
+            }
+            return Ok(Self {
+                exe: msiexec,
+                args: format!("/x {code}"),
+            });
+        }
+        let in_windows = system.rsplit_once('\\').is_some_and(|(windows, _)| {
+            exe.get(..windows.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(windows))
+                && exe.as_bytes().get(windows.len()) == Some(&b'\\')
+        });
+        if !local_exe(exe) || in_windows || unsupported_helper(exe) {
+            return Err(
+                "Unsupported uninstall command. Use Windows Installed apps for this entry.".into(),
+            );
+        }
+        Ok(Self {
+            exe: exe.to_owned(),
+            args: args.to_owned(),
+        })
+    }
+}
+
+/// The exact executable and arguments that will be passed to the shell.
+pub fn preview(program: &Program) -> Result<String, String> {
+    let launch = Launch::parse(program, &system_directory()?)?;
+    Ok(format!("\"{}\" {}", launch.exe, launch.args)
+        .trim_end()
+        .to_owned())
+}
+
+pub fn open_settings() -> Result<(), String> {
+    // SAFETY: the URI is constant. No registry data enters the shell command.
+    let result = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            ptr::null_mut(),
+            windows_sys::core::w!("open"),
+            windows_sys::core::w!("ms-settings:appsfeatures"),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result as isize) <= 32 {
+        Err("Could not open Windows Settings. Open Apps > Installed apps manually.".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn start(launch: Launch) -> Result<OwnedHandle, String> {
+    let exe = wide(&launch.exe);
+    let args = wide(&launch.args);
+    let directory = Path::new(&launch.exe)
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("Missing executable directory.")?;
+    let directory = wide(directory);
+    let drive = wide(&launch.exe[..3]);
+    // SAFETY: each argument is backed by a live NUL-terminated UTF-16 buffer.
+    if unsafe { GetDriveTypeW(drive.as_ptr()) } != DRIVE_FIXED {
+        return Err("The uninstaller must be on a local fixed drive.".into());
+    }
+    // Inspect each component from the root down, before touching its children.
+    // A fixed drive can still contain junctions pointing to a network share.
+    let ancestors: Vec<_> = Path::new(&launch.exe).ancestors().collect();
+    for part in ancestors.into_iter().rev() {
+        let attrs = part
+            .symlink_metadata()
+            .map_err(|e| format!("Cannot access the uninstaller. {e}"))?
+            .file_attributes();
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("The uninstaller path contains a link or junction.".into());
+        }
+    }
+    let mut kind = 0;
+    // SAFETY: exe is NUL-terminated and kind is writable.
+    if unsafe { GetBinaryTypeW(exe.as_ptr(), &mut kind) } == 0
+        || !matches!(kind, SCS_32BIT_BINARY | SCS_64BIT_BINARY)
+    {
+        return Err("The uninstaller is missing or is not a Windows executable.".into());
+    }
+
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: windows_sys::core::w!("open"),
+        lpFile: exe.as_ptr(),
+        lpParameters: args.as_ptr(),
+        lpDirectory: directory.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: called on a dedicated worker thread. Balance every successful COM
+    // initialization before waiting, and preserve the shell's last error.
+    unsafe {
+        if CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return Err("Could not initialize the Windows shell.".into());
+        }
+        let success = ShellExecuteExW(&mut info);
+        let error = io::Error::last_os_error();
+        CoUninitialize();
+        if success == 0 {
+            return Err(if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
+                "The uninstall request was cancelled.".into()
+            } else {
+                format!("Could not start the uninstaller. {error}")
+            });
+        }
+        if info.hProcess.is_null() {
+            return Err(
+                "Uninstaller opened. Windows cannot track it. Refresh when it finishes.".into(),
+            );
+        }
+        // SEE_MASK_NOCLOSEPROCESS transfers ownership of this handle to us.
+        Ok(OwnedHandle::from_raw_handle(info.hProcess))
+    }
+}
+
+/// Called only after confirmation. Wait on a background thread, never the GUI.
+pub fn launch(program: &Program) -> Result<String, String> {
+    let launch = Launch::parse(program, &system_directory()?)?;
+    if !list()?.contains(program) {
+        return Err("The registration changed. Refresh and review the program again.".into());
+    }
+    wait_for_exit(start(launch)?)
+}
+
+fn wait_for_exit(process: OwnedHandle) -> Result<String, String> {
+    let mut code = 0;
+    // SAFETY: process owns the handle throughout the wait and exit-code query.
+    unsafe {
+        if WaitForSingleObject(process.as_raw_handle(), INFINITE) != WAIT_OBJECT_0
+            || GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0
+        {
+            return Err(format!(
+                "Could not track the uninstaller. {}",
+                io::Error::last_os_error()
+            ));
+        }
+    }
+    match code {
+        0 => Ok("Uninstaller closed. Check that the program was removed.".into()),
+        1641 | 3010 => Ok("Uninstaller finished. Windows needs a restart.".into()),
+        1602 | ERROR_CANCELLED => Err("The uninstall was cancelled.".into()),
+        _ => Err(format!(
+            "Uninstaller exited with code {code}. Check the program before cleaning up."
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    const SYSTEM: &str = r"C:\Windows\System32";
+    const PRODUCT: &str = "{AFFB0123-0000-4567-89AB-FEDCBA987654}";
+
+    fn parse(command: &str) -> Result<Launch, String> {
+        Launch::parse(
+            &Program {
+                id: format!(r"HKLM\{UNINSTALL}\{PRODUCT}"),
+                command: command.into(),
+                ..Default::default()
+            },
+            SYSTEM,
+        )
+    }
+
+    #[test]
+    fn native_launch_and_wait_with_a_harmless_test_process() {
+        let this_test_binary = std::env::current_exe().unwrap();
+        let cmd = format!(
+            r#""{}" --exact inventory::tests::tolerates_missing_or_malformed_dates"#,
+            this_test_binary.display()
+        );
+        let handle = start(parse(&cmd).unwrap()).unwrap();
+        assert!(wait_for_exit(handle).is_ok());
+    }
+
+    #[test]
+    fn preserves_exact_vendor_arguments() {
+        let launch = parse(r#""C:\Program Files\R&D\remove.exe" /uninstall "a b""#).unwrap();
+        assert_eq!(launch.exe, r"C:\Program Files\R&D\remove.exe");
+        assert_eq!(launch.args, r#"/uninstall "a b""#);
+        assert_eq!(parse(r"D:\Apps\remove.EXE").unwrap().args, "");
+        let unquoted = parse(r"C:\Program Files\My App\remove.exe /uninstall").unwrap();
+        assert_eq!(unquoted.exe, r"C:\Program Files\My App\remove.exe");
+        assert_eq!(unquoted.args, "/uninstall");
+    }
+
+    #[test]
+    fn normalizes_msi_maintenance_to_interactive_removal() {
+        for cmd in [
+            "MsiExec.exe /I",
+            "msiexec /x ",
+            r#""C:\Windows\System32\msiexec.exe" /X"#,
+            r"C:\Windows\SysWOW64\msiexec.exe /uninstall ",
+        ] {
+            let launch = parse(&format!("{cmd}{PRODUCT}")).unwrap();
+            assert_eq!(launch.exe, r"C:\Windows\System32\msiexec.exe");
+            assert_eq!(launch.args, format!("/x {PRODUCT}"));
+        }
+    }
+
+    #[test]
+    fn rejects_msi_arguments_beyond_the_registered_product() {
+        for cmd in [
+            "msiexec /i C:\\other.msi".to_owned(),
+            format!("msiexec /x {PRODUCT} /qn"),
+            format!("msiexec /x {}", PRODUCT.replace('A', "Z")),
+            format!("msiexec /x {}", PRODUCT.replace('A', "B")),
+            format!(r"C:\Other\msiexec.exe /x {PRODUCT}"),
+        ] {
+            assert!(parse(&cmd).is_err(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_remote_and_script_commands() {
+        for cmd in [
+            "",
+            "uninstall.exe",
+            r"C:\Program.exe Files\uninstall.exe",
+            r#""C:\Apps\uninstall.exe"/quiet"#,
+            r#""D:\Apps\uninstall.exe"#,
+            r"\\server\share\uninstall.exe",
+            r"\\?\C:\Apps\uninstall.exe",
+            r"C:\..\uninstall.exe",
+            r"C:\file.dat:uninstall.exe",
+            r"C:\Scripts\cmd.exe /c exit",
+            r"C:\Tools\PowerShell.exe -File x",
+            r"C:\Windows\System32\reg.exe",
+            r"C:\Apps\uninstall.bat",
+            "C:\\Apps\\uninstall.exe\0hidden",
+            "C:\\Apps\\uninstall.exe\nhidden",
+        ] {
+            assert!(parse(cmd).is_err(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn tolerates_missing_or_malformed_dates() {
+        assert_eq!(install_date("20240229"), "2024-02-29");
+        for raw in ["", "abcdefgh", "é123456", "20241401", "20231200"] {
+            assert_eq!(install_date(raw), "");
+        }
+    }
+
+    #[test]
+    fn read_only_inventory_has_distinct_registration_identities() {
+        let programs = list().unwrap();
+        let mut seen = HashSet::new();
+        for p in &programs {
+            assert!(seen.insert(&p.id));
+            assert!(!p.name.is_empty());
+            assert!(p.id.starts_with(if p.per_user { r"HKCU\" } else { r"HKLM\" }));
+            assert_eq!(p.is_32bit, p.id[5..].starts_with(WOW_UNINSTALL));
+        }
+    }
+}
