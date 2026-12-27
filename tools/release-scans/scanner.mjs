@@ -1,0 +1,122 @@
+import { listReleases, latestRelease, verifyAsset } from './assets.mjs'
+import { BASELINE, ORIGINAL, render } from './readme.mjs'
+
+// The anchor is verified once to test the live integration. Existing releases are never re-uploaded.
+const START = '2026-12-27T21:43:24Z'
+const MIN = 60000
+const signature = r => JSON.stringify([r.id, r.tag_name, r.prerelease, r.published_at,
+  (r.assets ?? []).filter(a => /^(unlatch\.exe|sha256sums\.txt)$/i.test(a.name))
+    .map(a => [a.name, a.id, a.state, a.digest, a.size]).sort()])
+
+function reconcile(state, releases, latest) {
+  const ids = new Set(releases.map(r => String(r.id)))
+  if (!ids.has(String(latest.id))) throw new Error('Latest release not in discovery window')
+  for (const id of Object.keys(state.jobs)) {
+    if (!ids.has(id)) {
+      delete state.jobs[id]
+      state.dirty = true
+    }
+  }
+  if (state.latest !== latest.id) {
+    state.latest = latest.id
+    state.dirty = true
+  }
+  for (const release of releases) {
+    const key = signature(release)
+    const { id, tag_name: tag, prerelease: preview } = release
+    if (state.jobs[id]?.key === key) continue
+    state.jobs[id] = { id, tag, key, preview, published: Date.parse(release.published_at),
+      attempts: 0, next: 0 }
+    state.dirty = true
+  }
+}
+
+async function advance(job, release, github, vt, now, checkpoint) {
+  // Does not retain the executable between invocations.
+  let asset
+  if (!job.hash) {
+    asset = await verifyAsset(release, github.fetch)
+    if (job.id === BASELINE && (job.tag !== 'v0.4.1' || asset.hash !== ORIGINAL)) {
+      throw new Error('Baseline release changed')
+    }
+    job.hash = asset.hash
+  }
+  if (job.analysis) {
+    const result = await vt.poll(job.analysis, job.hash)
+    if (result === 'pending' && now - job.started < 2 * 60 * MIN) return
+    delete job.analysis
+    if (result === 'complete') job.completed = true
+  }
+  const report = await vt.lookup(job.hash)
+  if (report && report.hash !== job.hash) throw new Error('Unexpected report hash')
+  // A completed task can briefly precede the corresponding public file report.
+  if (report && (job.id === BASELINE || report.date * 1000 >= job.published - MIN ||
+      (job.completed && report.date > (job.previous ?? 0)))) {
+    job.report = report
+    return
+  }
+  if (job.id === BASELINE) throw new Error('Existing baseline report unavailable')
+  // If a submission timed out after acceptance, check by hash before repeating it.
+  if (job.started && now - job.started < 2 * 60 * MIN) return
+  if (!report && !asset) asset = await verifyAsset(release, github.fetch)
+  if (asset && asset.hash !== job.hash) throw new Error('Asset changed during verification')
+  job.started = now
+  job.previous = report?.date ?? 0
+  job.completed = false
+  await checkpoint()
+  job.analysis = report ? await vt.reanalyze(job.hash) : await vt.upload(asset.bytes)
+}
+
+async function publish(github, state) {
+  const current = await github.read()
+  const jobs = Object.values(state.jobs).filter(j => j.hash)
+  const text = render(current.text, jobs, state.latest, !state.initialized)
+  if (current.text !== text) {
+    const latest = await latestRelease(github.fetch)
+    if (state.jobs[latest.id]?.key !== signature(latest) || latest.id !== state.latest) {
+      throw new Error('Release changed before publication')
+    }
+    await github.write(current.sha, text, latest.tag_name)
+  }
+  if (state.jobs[BASELINE]?.report) state.initialized = true
+  state.dirty = false
+}
+
+// One file per tick. Each normal tick makes at most two VirusTotal requests.
+// A GitHub write failure leaves the completed analysis cached for a later retry.
+export async function run(storage, github, vt, now = Date.now()) {
+  const state = await storage.get('scans') ?? { jobs: {} }
+  const checkpoint = () => storage.put('scans', state)
+  await github.assertPublic()
+  const releases = await listReleases(START, github.fetch)
+  const latest = await latestRelease(github.fetch)
+  const candidate = releases.find(r => r.id === latest.id)
+  if (!candidate || signature(candidate) !== signature(latest)) throw new Error('Release list changed')
+  reconcile(state, releases, latest)
+  const job = Object.values(state.jobs).filter(j => !j.report && j.next <= now)
+    .sort((a,b) => a.next - b.next || Number(b.id === state.latest) - Number(a.id === state.latest)
+      || a.published - b.published)[0]
+  let failed = false
+  if (job) {
+    const release = releases.find(r => r.id === job.id)
+    const hash = job.hash
+    try {
+      await advance(job, release, github, vt, now, checkpoint)
+      job.attempts = 0
+      job.next = now + 4 * MIN
+    } catch {
+      // Back off for rate limits, unavailable assets or transient service faults.
+      failed = true
+      job.attempts++
+      job.next = now + Math.min(360, 5 * 2 ** Math.min(job.attempts - 1, 7)) * MIN
+    }
+    if (hash !== job.hash || job.report) state.dirty = true
+    await checkpoint()
+  }
+  if (state.dirty) {
+    await publish(github, state)
+    await checkpoint()
+  }
+  if (failed) throw new Error('Unlatch scan deferred')
+  return job ? (job.report ? 'reported' : 'pending') : 'idle'
+}

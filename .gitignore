@@ -5,3 +5,5 @@
 .env
 Thumbs.db
 Desktop.ini
+/tools/release-scans/.wrangler/
+/tools/release-scans/.dev.vars*
