@@ -96,7 +96,7 @@ export async function run(storage, github, vt, now = Date.now()) {
   const job = Object.values(state.jobs).filter(j => !j.report && j.next <= now)
     .sort((a,b) => a.next - b.next || Number(b.id === state.latest) - Number(a.id === state.latest)
       || a.published - b.published)[0]
-  let failed = false
+  let failure
   if (job) {
     const release = releases.find(r => r.id === job.id)
     const hash = job.hash
@@ -104,9 +104,11 @@ export async function run(storage, github, vt, now = Date.now()) {
       await advance(job, release, github, vt, now, checkpoint)
       job.attempts = 0
       job.next = now + 4 * MIN
-    } catch {
+    } catch (error) {
       // Back off for rate limits, unavailable assets or transient service faults.
-      failed = true
+      // Log only our own known statuses, never response bodies or signed URLs.
+      const status = /^(?:VirusTotal returned HTTP|Asset download returned) [0-9]{3}$/
+      failure = status.test(error.message) ? error.message : job.hash ? 'analysis' : 'asset verification'
       job.attempts++
       job.next = now + Math.min(360, 5 * 2 ** Math.min(job.attempts - 1, 7)) * MIN
     }
@@ -117,6 +119,6 @@ export async function run(storage, github, vt, now = Date.now()) {
     await publish(github, state)
     await checkpoint()
   }
-  if (failed) throw new Error('Unlatch scan deferred')
+  if (failure) throw new Error('Unlatch scan deferred during ' + failure)
   return job ? (job.report ? 'reported' : 'pending') : 'idle'
 }

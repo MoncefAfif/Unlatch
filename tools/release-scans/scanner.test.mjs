@@ -163,3 +163,22 @@ test('baseline scan keeps the case history and a later manual clearance intact',
     assert.throws(()=>render(text,[job],BASELINE),/scan markers/)
   }
 })
+
+test('a follow-up decision on the original release survives later publications', () => {
+  const baseline = { id:BASELINE, tag:'v0.4.1', hash:ORIGINAL, report:fixture().report }
+  const current = { id:8, tag:'v0.5.0', hash:fixture().hash, report:fixture().report }
+  const published = render(template, [baseline,current], 8)
+  assert.match(published, /View current report/)
+  const edited = published.replace('View current report', 'Updated after review')
+  assert.equal(render(edited, [baseline,current], 8), edited)
+})
+
+test('a lost upload response is reconciled by hash before another submission', async () => {
+  const f = fixture()
+  f.vt.upload = async () => { f.vt.uploads++; throw new Error('timeout') }
+  await assert.rejects(f.check(), /deferred/)
+  assert.equal(await f.check(1), 'pending')
+  f.vt.report = f.report
+  assert.equal(await f.check(2), 'reported')
+  assert.equal(f.vt.uploads, 1)
+})

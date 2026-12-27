@@ -42,11 +42,17 @@ function primary(job) {
 }
 
 // Keep historical results clearly dated and separate from the current stable download.
-function history(others) {
+function history(others, previous) {
   if (!others.length) return ''
   const rows = others.sort((a,b) => b.published - a.published || b.id - a.id).map(j => {
     const name = '[' + j.tag + '](https://github.com/' + REPO + '/releases/tag/' + j.tag + ')' +
       (j.preview ? ' (prerelease)' : '')
+    if (j.id === BASELINE && j.hash === ORIGINAL) {
+      // A later appeal decision may supersede our one-time baseline lookup.
+      const row = previous.split(/\r?\n/).find(line =>
+        line.startsWith('| ' + name + ' | ') && line.includes(link(ORIGINAL)))
+      return row ?? '| ' + name + ' | — | [View current report](' + link(ORIGINAL) + ') |'
+    }
     const result = j.report ? stats(j.report) : 'Pending'
     return '| ' + name + ' | ' + (j.report ? day(j.report) : '—') + ' | [' + result + '](' + link(j.hash) + ') |'
   })
@@ -76,7 +82,7 @@ export function render(text, jobs, latest, updateBaseline = false) {
     // Never let the previous hash appear to validate a different latest download.
     main = '> [!WARNING]\n> The latest release has no verified scan yet. Check its release assets before use.'
   }
-  const output = main + history(jobs.filter(j => j.id !== latest))
+  const output = main + history(jobs.filter(j => j.id !== latest), content)
   const eol = text.includes('\r\n') ? '\r\n' : '\n'
   return before + START + eol + output.replace(/\r?\n/g, eol) + eol + END + after
 }
