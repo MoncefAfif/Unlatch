@@ -74,6 +74,43 @@ test('publish pending then verified counts, never re-upload on an idle tick', as
   assert.equal(f.vt.uploads,1)
 })
 
+test('a broken poll can recover only from an independently verified fresh file report', async () => {
+  const f = fixture()
+  await f.check()
+  f.vt.poll = async () => { throw new Error('VirusTotal analysis identity mismatch') }
+  f.vt.report = f.report
+  assert.equal(await f.check(1), 'reported')
+  assert.match(f.github.text, /2 of 70/)
+  assert.equal(await f.check(2), 'idle')
+  assert.equal(f.vt.uploads, 1)
+})
+
+test('poll recovery rejects missing, mismatched, pre-submission and unchanged results', async () => {
+  for (const mode of ['missing', 'wrong hash', 'old', 'unchanged']) {
+    const f = fixture()
+    if (mode === 'unchanged') {
+      f.vt.report = {...f.report, date:f.report.date - 86400}
+      f.vt.reanalyze = async () => 'example-id'
+    }
+    await f.check()
+    f.vt.poll = async () => { throw new Error('private data') }
+    if (mode === 'wrong hash') f.vt.report = {...f.report, hash:ORIGINAL}
+    if (mode === 'old') f.vt.report = {...f.report, date:f.report.date - 120}
+    await assert.rejects(f.check(1), { message:'Unlatch scan deferred during analysis' })
+    assert.match(f.github.text, /pending/)
+    assert.equal(f.github.writes, 1)
+  }
+})
+
+test('a rate-limited poll does not make a second request', async () => {
+  const f = fixture()
+  await f.check()
+  f.vt.poll = async () => { throw new Error('VirusTotal returned HTTP 429') }
+  f.vt.lookup = async () => assert.fail('unexpected second request')
+  await assert.rejects(f.check(1), /HTTP 429/)
+  assert.match(f.github.text, /pending/)
+})
+
 test('a bad checksum blocks uploads and removes stale verification text', async () => {
   const f=fixture()
   const url=f.stable.assets[1].browser_download_url

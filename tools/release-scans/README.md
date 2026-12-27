@@ -10,6 +10,8 @@ The scanner downloads these two public files anonymously. It checks their sizes 
 
 A SQLite-backed Durable Object tracks releases and pending analyses across invocations. The scanner processes one file per check. The README shows the latest stable build with its checksum, dated report link and counts. Prereleases and previous releases appear separately. Failures, timeouts and unsupported engines are excluded from the count of reporting engines. A pending result or an unsuccessful lookup cannot produce a zero-detection badge.
 
+If an analysis status check fails, the scanner can recover through an independent file lookup. The SHA-256 must match the verified release, and the report must be fresh and newer than the previous scan. HTTP errors such as rate limits defer the check. The scanner never derives results from a failed status response.
+
 The initial v0.4.1 report is read once by hash. Its review warning is maintained separately while it remains the current stable version. Earlier releases are outside the scan window.
 
 ## Maintenance

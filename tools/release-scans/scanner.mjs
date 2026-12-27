@@ -4,6 +4,16 @@ import { BASELINE, ORIGINAL, render } from './readme.mjs'
 // The anchor is verified once to test the live integration. Existing releases are never re-uploaded.
 const START = '2026-12-27T21:43:24Z'
 const MIN = 60000
+const safeErrors = new Set([
+  'VirusTotal request failed', 'Invalid VirusTotal JSON', 'Invalid VirusTotal response',
+  'VirusTotal file identity mismatch', 'Invalid VirusTotal report', 'Invalid VirusTotal engine result',
+  'Inconsistent VirusTotal counts', 'VirusTotal analysis identity mismatch', 'Invalid VirusTotal analysis status',
+])
+function failureReason(error, fallback) {
+  const message = error?.message
+  const status = /^(?:VirusTotal returned HTTP|Asset download returned) [0-9]{3}$/
+  return safeErrors.has(message) || (typeof message === 'string' && status.test(message)) ? message : fallback
+}
 const signature = r => JSON.stringify([r.id, r.tag_name, r.prerelease, r.published_at,
   (r.assets ?? []).filter(a => /^(unlatch\.exe|sha256sums\.txt)$/i.test(a.name))
     .map(a => [a.name, a.id, a.state, a.digest, a.size]).sort()])
@@ -42,7 +52,22 @@ async function advance(job, release, github, vt, now, checkpoint) {
     job.hash = asset.hash
   }
   if (job.analysis) {
-    const result = await vt.poll(job.analysis, job.hash)
+    let result
+    try {
+      result = await vt.poll(job.analysis, job.hash)
+    } catch (error) {
+      // A broken task endpoint must not block a new, independently verified file report.
+      // Respect HTTP errors (including rate limits) and never use data from a failed poll.
+      const reason = failureReason(error, 'analysis')
+      if (reason.startsWith('VirusTotal returned HTTP')) throw error
+      const fresh = await vt.lookup(job.hash)
+      if (!fresh || fresh.hash !== job.hash || !(fresh.date > (job.previous ?? 0)) ||
+          !(fresh.date * 1000 >= Math.max(job.started, job.published) - MIN)) throw error
+      console.log('Unlatch release scan recovered by file hash after', reason)
+      delete job.analysis
+      job.report = fresh
+      return
+    }
     if (result === 'pending' && now - job.started < 2 * 60 * MIN) return
     delete job.analysis
     if (result === 'complete') job.completed = true
@@ -107,8 +132,7 @@ export async function run(storage, github, vt, now = Date.now()) {
     } catch (error) {
       // Back off for rate limits, unavailable assets or transient service faults.
       // Log only our own known statuses, never response bodies or signed URLs.
-      const status = /^(?:VirusTotal returned HTTP|Asset download returned) [0-9]{3}$/
-      failure = status.test(error.message) ? error.message : job.hash ? 'analysis' : 'asset verification'
+      failure = failureReason(error, job.hash ? 'analysis' : 'asset verification')
       job.attempts++
       job.next = now + Math.min(360, 5 * 2 ** Math.min(job.attempts - 1, 7)) * MIN
     }
