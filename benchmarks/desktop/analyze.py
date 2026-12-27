@@ -129,7 +129,8 @@ if __name__ == "__main__":
     desktop, scan = resources(source), scans(trace)
     write_csv(HERE/"desktop.csv", RESOURCE, desktop)
     write_csv(HERE/"scan.csv", OUTPUT, scan)
-    report(desktop, [("launch_ms", 1), ("working_set_bytes", 2**20), ("cpu_pct", 1)])
+    report(desktop, [("launch_ms", 1), ("working_set_bytes", 2**20),
+                     ("private_bytes", 2**20), ("cpu_pct", 1)])
     report(scan, [("first_ms", 1), ("covered_ms", 1), ("span_ms", 1)])
     quiet = quiet_pairs(scan)
     print("Pairs passing both post-scan quiet checks", len(quiet)//2)

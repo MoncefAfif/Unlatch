@@ -108,7 +108,7 @@ static void captureLaunch(bool revo,int run,Sample& result,bool checkOnly) {
     try{
         auto lastCycles=cycles(p.h);
         auto lastBusy=qpc();
-        for(int i=1;i<=200;i++){
+        for(int i=1;i<=600;i++){
             waitUntil(result.start,i*100.);
             check(WaitForSingleObject(p.h,0)==WAIT_TIMEOUT,"Early exit");
             if(!w.handle)EnumWindows(findWindow,(LPARAM)&w);
@@ -116,10 +116,10 @@ static void captureLaunch(bool revo,int run,Sample& result,bool checkOnly) {
             auto now=qpc();
             if(nowCycles-lastCycles>12000000)lastBusy=now;
             lastCycles=nowCycles;
-            // Allow ETW time to flush after at least two seconds of quiet
-            // registry activity. Busy processes are allowed extra time.
-            if(i>=50 && w.handle && records>=30 && latest &&
-               ms(latest.load(),now)>=2000 && ms(lastBusy,now)>=1000)break;
+            // Wait for full coverage and give ETW an extra second to flush.
+            // Recheck the two-second quiet interval after the final flush.
+            if(i>=50 && w.handle && records==dictionary.size() && latest &&
+               ms(latest.load(),now)>=3200 && ms(lastBusy,now)>=1000)break;
             if(i>=50 && w.handle && (checkOnly||tr.status))break;
         }
         result.stop=qpc();tr.end=result.stop;
@@ -143,7 +143,7 @@ static void captureLaunch(bool revo,int run,Sample& result,bool checkOnly) {
     DWORD owner=0;
     if(w.handle && GetWindowThreadProcessId(w.handle,&owner) && owner==pi.dwProcessId)
         PostMessageW(w.handle,WM_CLOSE,0,0);
-    check(WaitForSingleObject(p.h,10000)==WAIT_OBJECT_0,"Please close benchmark window");
+    check(WaitForSingleObject(p.h,30000)==WAIT_OBJECT_0,"Please close benchmark window");
 }
 
 int wmain(int argc,wchar_t** argv) {
@@ -158,7 +158,7 @@ int wmain(int argc,wchar_t** argv) {
     output=_fdopen(_open_osfhandle((intptr_t)file,0),"wt");
     if(!output)return 1;
     try{
-        verify(exe(false),"48e51a31a2913631deecbaf3a1563ce271f66bd748fa25f1ef157ee6488bc307");
+        verify(exe(false),"60f4eab2dc6aa378a798f8204c095192feb5ad86aecce1b8332e0225532df2e5");
         if(!checkOnly){
             verify(exe(true),"8d1af75dc31437cc4b8e78ceb7512685cc4f14d81b9854b658b805bd379377f5");
             verify(root+L"RevoUninstaller_Portable\\x64\\RevoSrp.exe","10c7163dcde61ae176d68130b2665be75f61aede5638b84734648f93563b36c8");

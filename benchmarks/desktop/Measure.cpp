@@ -274,7 +274,7 @@ static bool trial(int pair,bool revo,bool mainOnly){
             pair,app,r.latency,r.span,r.opens,r.roots,r.events,r.status,r.lost,r.quiet,r.cpuMs,mainOnly?"main":"focused",r.allKeys);
         DWORD owner=0; GetWindowThreadProcessId(w.handle,&owner);
         if(owner==w.pid)PostMessageW(w.handle,WM_CLOSE,0,0);
-        check(WaitForSingleObject(p.h,8000)==WAIT_OBJECT_0,"Please close benchmark window");
+        check(WaitForSingleObject(p.h,30000)==WAIT_OBJECT_0,"Please close benchmark window");
         return r.latency>=0;
     }catch(...){
         DWORD owner=0;
@@ -297,7 +297,7 @@ int wmain(int argc,wchar_t** argv) {
     output=_fdopen(_open_osfhandle((intptr_t)copy,0),"wt");
     if(!output)return 1;
     try {
-        verify(exe(false),"48e51a31a2913631deecbaf3a1563ce271f66bd748fa25f1ef157ee6488bc307");
+        verify(exe(false),"60f4eab2dc6aa378a798f8204c095192feb5ad86aecce1b8332e0225532df2e5");
         if(pair){
             verify(exe(true),"8d1af75dc31437cc4b8e78ceb7512685cc4f14d81b9854b658b805bd379377f5");
             verify(root+L"RevoUninstaller_Portable\\x64\\RevoSrp.exe","10c7163dcde61ae176d68130b2665be75f61aede5638b84734648f93563b36c8");

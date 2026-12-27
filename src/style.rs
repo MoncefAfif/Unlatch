@@ -1,5 +1,5 @@
 use egui::*;
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::OnceLock};
 
 pub const NAVY: Color32 = Color32::from_rgb(24, 29, 50);
 pub const NAV_HOVER: Color32 = Color32::from_rgb(38, 44, 69);
@@ -18,30 +18,41 @@ pub const GREEN: Color32 = Color32::from_rgb(13, 111, 88);
 
 pub const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
 
+// An owned FontData makes egui clone the whole file when parsing the face.
+// Share one immutable copy per system font, including across DPI changes.
+fn system_fonts() -> &'static [Option<Vec<u8>>; 3] {
+    static FONTS: OnceLock<[Option<Vec<u8>>; 3]> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let root =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("Fonts");
+        [
+            &["segoeui.ttf"][..],
+            &["seguisb.ttf", "segoeuib.ttf"][..],
+            &["SegoeIcons.ttf", "segmdl2.ttf"][..],
+        ]
+        .map(|names| names.iter().find_map(|file| fs::read(root.join(file)).ok()))
+    })
+}
+
 pub fn setup(ctx: &Context) {
+    // Rasterize glyphs when first used rather than preloading every text style.
+    ctx.options_mut(|options| options.preload_font_glyphs = false);
     let mut fonts = FontDefinitions::default();
     let mut fallback = fonts.families[&FontFamily::Proportional].clone();
-    let root =
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
-            .join("Fonts");
-    for (key, names, family) in [
-        ("body", &["segoeui.ttf"][..], FontFamily::Proportional),
-        (
-            "strong",
-            &["seguisb.ttf", "segoeuib.ttf"][..],
-            FontFamily::Name("strong".into()),
-        ),
-        (
-            "icons",
-            &["SegoeIcons.ttf", "segmdl2.ttf"][..],
-            FontFamily::Name("icons".into()),
-        ),
-    ] {
+    for ((key, family), face) in [
+        ("body", FontFamily::Proportional),
+        ("strong", FontFamily::Name("strong".into())),
+        ("icons", FontFamily::Name("icons".into())),
+    ]
+    .into_iter()
+    .zip(system_fonts())
+    {
         let mut list = fallback.clone();
-        if let Some(data) = names.iter().find_map(|file| fs::read(root.join(file)).ok()) {
+        if let Some(data) = face {
             fonts
                 .font_data
-                .insert(key.into(), FontData::from_owned(data).into());
+                .insert(key.into(), FontData::from_static(data).into());
             list.insert(0, key.into());
         }
         if key == "body" {

@@ -1,5 +1,5 @@
-//! Single-window egui integration. Keep one software surface and copy it to
-//! Windows on redraw. The event loop sleeps between input, timers and jobs.
+//! Single-window egui integration. Draw short bands directly into the window
+//! on redraw. The event loop sleeps between input, timers and jobs.
 use crate::{App, paint::Painter, style};
 use egui::{Context, ViewportId};
 use std::{error::Error, mem::size_of, time::Instant};
@@ -100,21 +100,31 @@ impl Surface {
         self.input
             .handle_platform_output(&self.window, output.platform_output);
         let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
-        let pixels = self.painter.paint(
+        if !self.shown {
+            self.shown = true;
+            self.window.set_visible(true);
+        }
+        let target = WindowTarget::new(&self.window)?;
+        #[cfg(feature = "preview")]
+        let mut capture = Vec::new();
+        self.painter.paint_bands(
             size,
             output.pixels_per_point,
             style::PAPER,
             &meshes,
             output.textures_delta,
+            |top, pixels| {
+                target.copy_rows(size[0], top, pixels);
+                // Only the opt-in screenshot generator needs a contiguous image.
+                #[cfg(feature = "preview")]
+                if app.frame_count == 11 {
+                    capture.extend_from_slice(pixels);
+                }
+            },
         );
-        if !self.shown {
-            self.shown = true;
-            self.window.set_visible(true);
-        }
-        present(&self.window, size, pixels)?;
         #[cfg(feature = "preview")]
         {
-            if crate::preview::capture(app, size, pixels) {
+            if crate::preview::capture(app, size, &capture) {
                 return Ok(true);
             }
             self.window.request_redraw();
@@ -187,52 +197,70 @@ impl ApplicationHandler<Instant> for Host {
     }
 }
 
-fn present(
-    window: &Window,
-    [width, height]: [usize; 2],
-    pixels: &[u32],
-) -> Result<(), Box<dyn Error>> {
-    let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
-        return Err("Expected a Windows window handle".into());
-    };
-    if width.checked_mul(height) != Some(pixels.len()) {
-        return Err("Invalid display surface size".into());
-    }
-    let hwnd = handle.hwnd.get() as *mut _;
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: i32::try_from(width)?,
-            biHeight: -i32::try_from(height)?,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    // SAFETY: called on the owning thread with a live window. Each 32-bit row
-    // is DWORD-aligned. The negative height describes the top-down pixel slice.
-    unsafe {
-        let dc = GetDC(hwnd);
+// Borrow the live window for one paint pass, including during unwinding.
+struct WindowTarget<'a> {
+    _window: &'a Window,
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    dc: windows_sys::Win32::Graphics::Gdi::HDC,
+}
+
+impl<'a> WindowTarget<'a> {
+    fn new(window: &'a Window) -> Result<Self, Box<dyn Error>> {
+        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+            return Err("Expected a Windows window handle".into());
+        };
+        let hwnd = handle.hwnd.get() as *mut _;
+        // SAFETY: called on the thread that owns this live window.
+        let dc = unsafe { GetDC(hwnd) };
         if dc.is_null() {
             return Err("Windows could not open the window device context".into());
         }
-        SetDIBitsToDevice(
+        Ok(Self {
+            _window: window,
+            hwnd,
             dc,
-            0,
-            0,
-            width as u32,
-            height as u32,
-            0,
-            0,
-            0,
-            height as u32,
-            pixels.as_ptr().cast(),
-            &info,
-            DIB_RGB_COLORS,
-        );
-        ReleaseDC(hwnd, dc);
+        })
     }
-    Ok(())
+
+    fn copy_rows(&self, width: usize, top: usize, pixels: &[u32]) {
+        assert!(width > 0 && pixels.len().is_multiple_of(width));
+        let height = pixels.len() / width;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: i32::try_from(width).expect("Windows client width"),
+                biHeight: -i32::try_from(height).expect("band height"),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: the buffer has exactly height rows of DWORD-aligned pixels.
+        // Its top-down coordinates start at zero within each band.
+        unsafe {
+            SetDIBitsToDevice(
+                self.dc,
+                0,
+                top as i32,
+                width as u32,
+                height as u32,
+                0,
+                0,
+                0,
+                height as u32,
+                pixels.as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+            );
+        }
+    }
+}
+
+impl Drop for WindowTarget<'_> {
+    fn drop(&mut self) {
+        // SAFETY: release exactly the DC acquired for this window on this thread.
+        unsafe { ReleaseDC(self.hwnd, self.dc) };
+    }
 }
