@@ -4,11 +4,12 @@ use crate::{App, paint::Painter, style};
 use egui::{Context, ViewportId};
 use std::{error::Error, mem::size_of, time::Instant};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, ReleaseDC, SetDIBitsToDevice,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetMonitorInfoW,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SetDIBitsToDevice,
 };
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -52,6 +53,69 @@ struct Surface {
     input: egui_winit::State,
     painter: Painter,
     shown: bool,
+    monitor: Option<WorkArea>,
+    check_monitor: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct WorkArea {
+    origin: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    scale: f64,
+}
+
+impl WorkArea {
+    fn for_window(window: &Window) -> Option<Self> {
+        let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the window is live and the sized MONITORINFO is writable.
+        unsafe {
+            let monitor = MonitorFromWindow(handle.hwnd.get() as *mut _, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return None;
+            }
+        }
+        let r = info.rcWork;
+        Some(Self {
+            origin: PhysicalPosition::new(r.left, r.top),
+            size: PhysicalSize::new(r.right.abs_diff(r.left), r.bottom.abs_diff(r.top)),
+            scale: window.scale_factor(),
+        })
+    }
+
+    fn fit(
+        self,
+        position: PhysicalPosition<i32>,
+        size: PhysicalSize<u32>,
+        frame: PhysicalSize<u32>,
+    ) -> (PhysicalPosition<i32>, PhysicalSize<u32>, PhysicalSize<u32>) {
+        // Work areas exclude the taskbar, but still have to fit the title bar and borders.
+        let w = self.size.width.saturating_sub(frame.width).max(1);
+        let h = self.size.height.saturating_sub(frame.height).max(1);
+        let min = LogicalSize::new(820., 550.).to_physical::<u32>(self.scale);
+        let min = PhysicalSize::new(min.width.min(w), min.height.min(h));
+        let inner = PhysicalSize::new(
+            size.width.clamp(min.width, w),
+            size.height.clamp(min.height, h),
+        );
+        let left = self.origin.x;
+        let top = self.origin.y;
+        let pos = PhysicalPosition::new(
+            position.x.clamp(left, left + (w - inner.width) as i32),
+            position.y.clamp(top, top + (h - inner.height) as i32),
+        );
+        (pos, inner, min)
+    }
+}
+
+pub(super) fn compact_zoom(size: PhysicalSize<u32>, scale: f64) -> f32 {
+    let logical = size.to_logical::<f64>(scale);
+    (logical.width / 770.).min(logical.height / 440.).min(1.) as f32
 }
 
 impl Surface {
@@ -61,7 +125,6 @@ impl Surface {
             .with_title("Unlatch")
             .with_window_icon(Some(icon))
             .with_inner_size(LogicalSize::new(1130., 752.))
-            .with_min_inner_size(LogicalSize::new(820., 550.))
             .with_visible(false);
         let window = events.create_window(attrs)?;
         let input = egui_winit::State::new(
@@ -77,12 +140,52 @@ impl Surface {
             input,
             painter: Painter::default(),
             shown: false,
+            monitor: None,
+            check_monitor: true,
         })
     }
 
+    fn fit_monitor(&mut self, ctx: &Context) {
+        let Some(area) = WorkArea::for_window(&self.window) else {
+            self.window
+                .set_min_inner_size(Some(LogicalSize::new(820., 550.)));
+            return;
+        };
+        if self.monitor == Some(area) {
+            return;
+        }
+        let current = self.window.inner_size();
+        let outer = self.window.outer_size();
+        let frame = PhysicalSize::new(
+            outer.width.saturating_sub(current.width),
+            outer.height.saturating_sub(current.height),
+        );
+        let origin = self.window.outer_position().unwrap_or(area.origin);
+        let (position, size, minimum) = area.fit(origin, current, frame);
+        self.window.set_min_inner_size(Some(minimum));
+        if !self.window.is_maximized() {
+            if size != current {
+                let _ = self.window.request_inner_size(size);
+            }
+            if position != origin {
+                self.window.set_outer_position(position);
+            }
+        }
+        // Apply before egui-winit computes screen coordinates. Both pointer events
+        // and painting use the same scale, including on very small work areas.
+        ctx.options_mut(|options| options.zoom_factor = compact_zoom(minimum, area.scale));
+        self.monitor = Some(area);
+    }
+
     fn render(&mut self, ctx: &Context, app: &mut App) -> Result<bool, Box<dyn Error>> {
+        if self.window.is_minimized() == Some(true) {
+            return Ok(false);
+        }
+        if std::mem::take(&mut self.check_monitor) {
+            self.fit_monitor(ctx);
+        }
         let size = self.window.inner_size();
-        if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
+        if size.width == 0 || size.height == 0 {
             return Ok(false);
         }
         let size = [size.width as usize, size.height as usize];
@@ -175,10 +278,16 @@ impl ApplicationHandler<Instant> for Host {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
             WindowEvent::RedrawRequested => self.draw(events),
             _ => {
-                if let Some(s) = &mut self.surface
-                    && s.input.on_window_event(&s.window, &event).repaint
-                {
-                    s.window.request_redraw();
+                if let Some(s) = &mut self.surface {
+                    s.check_monitor |= matches!(
+                        event,
+                        WindowEvent::Moved(_)
+                            | WindowEvent::Resized(_)
+                            | WindowEvent::ScaleFactorChanged { .. }
+                    );
+                    if s.input.on_window_event(&s.window, &event).repaint || s.check_monitor {
+                        s.window.request_redraw();
+                    }
                 }
             }
         }
@@ -268,5 +377,43 @@ impl Drop for WindowTarget<'_> {
     fn drop(&mut self) {
         // SAFETY: release exactly the DC acquired for this window on this thread.
         unsafe { ReleaseDC(self.hwnd, self.dc) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_dpi_client_and_minimum_fit_a_secondary_monitors_work_area() {
+        let monitor = WorkArea {
+            origin: PhysicalPosition::new(-1920, 68),
+            size: PhysicalSize::new(1920, 1012),
+            scale: 2.,
+        };
+        let (pos, size, min) = monitor.fit(
+            PhysicalPosition::new(-1200, 0),
+            PhysicalSize::new(2260, 1504),
+            PhysicalSize::new(32, 80),
+        );
+        assert_eq!(pos, monitor.origin);
+        assert_eq!(size, PhysicalSize::new(1888, 932));
+        assert_eq!(min, PhysicalSize::new(1640, 932));
+        assert_eq!(compact_zoom(min, monitor.scale), 1.);
+    }
+
+    #[test]
+    fn a_fitting_window_keeps_its_placement_and_normal_minimum() {
+        let monitor = WorkArea {
+            origin: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(1920, 1032),
+            scale: 1.,
+        };
+        let pos = PhysicalPosition::new(90, 130);
+        let size = PhysicalSize::new(1130, 752);
+        assert_eq!(
+            monitor.fit(pos, size, PhysicalSize::new(16, 40)),
+            (pos, size, PhysicalSize::new(820, 550))
+        );
     }
 }

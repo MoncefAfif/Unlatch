@@ -26,6 +26,7 @@ pub enum Sort {
 #[derive(Default)]
 pub struct Catalog {
     pub apps: Vec<Program>,
+    pub warnings: Vec<String>,
     pub rows: Vec<usize>,
     pub search: String,
     pub scope: Scope,
@@ -166,6 +167,7 @@ fn in_use(folder: &std::path::Path, apps: &[Program]) -> bool {
 #[derive(Default)]
 pub struct Recovery {
     pub folder_warning: bool,
+    pub registry_warning: bool,
     pub folders: Vec<Backup>,
     pub registry: Vec<registry::Backup>,
     pub warnings: Vec<String>,
@@ -185,15 +187,17 @@ impl Recovery {
         }
         result.folder_warning = !result.warnings.is_empty();
         match registry::backups() {
-            Ok((items, failed)) => {
+            Ok((items, warnings)) => {
                 result.registry = items;
-                if failed > 0 {
-                    result.warnings.push(format!("Could not verify {failed} registry backup(s). Check the Windows account and backup files."));
-                }
+                result.registry_warning = !warnings.is_empty();
+                result.warnings.extend(warnings);
             }
-            Err(e) => result
-                .warnings
-                .push(format!("Could not read registry backups. {e}")),
+            Err(e) => {
+                result.registry_warning = true;
+                result
+                    .warnings
+                    .push(format!("Could not read registry backups. {e}"));
+            }
         }
         result
     }
@@ -236,13 +240,13 @@ fn scan(app: Program, apps: &[Program], blocked: Option<String>) -> Report {
 // Refresh after every cleanup attempt, even when some moves failed. Keep the
 // original registration so a publisher-specific folder is still discoverable.
 fn rescan(app: Program, notice: Option<String>, mut problems: Vec<String>) -> Done {
-    let (mut apps, blocked) = match inventory::checked_list() {
-        Ok(apps) => (apps, None),
+    let ((mut apps, warnings), blocked) = match inventory::checked_list() {
+        Ok(apps) => ((apps, vec![]), None),
         Err(e) => {
             let reason =
                 format!("Could not verify installed apps. {e} Scan again before making changes.");
-            match inventory::list() {
-                Ok(apps) => (apps, Some(reason)),
+            match inventory::list_with_warnings() {
+                Ok(listing) => (listing, Some(reason)),
                 Err(_) => {
                     let mut report = Report::paused(app, reason);
                     report.warnings = problems;
@@ -255,7 +259,7 @@ fn rescan(app: Program, notice: Option<String>, mut problems: Vec<String>) -> Do
     problems.append(&mut report.warnings);
     report.warnings = problems;
     apps.retain(inventory::visible);
-    Done::Scanned(Box::new(report), Some(apps), notice)
+    Done::Scanned(Box::new(report), Some((apps, warnings)), notice)
 }
 
 pub enum Job {
@@ -272,9 +276,11 @@ pub enum Job {
     ClearHistory,
 }
 
+type Listing = (Vec<Program>, Vec<String>);
+
 pub enum Done {
-    List(Vec<Program>),
-    Scanned(Box<Report>, Option<Vec<Program>>, Option<String>),
+    List(Listing),
+    Scanned(Box<Report>, Option<Listing>, Option<String>),
     Changed(String),
     Backups(Recovery),
     History(Vec<history::Event>, Option<String>),
@@ -344,7 +350,7 @@ impl Job {
 
     pub fn run(self, stop: &std::sync::atomic::AtomicBool) -> Result<Done, String> {
         match self {
-            Self::Refresh => inventory::list().map(Done::List),
+            Self::Refresh => inventory::list_with_warnings().map(Done::List),
             Self::Recovery => Ok(Done::Backups(Recovery::load())),
             Self::History => history::load().map(|events| Done::History(events, None)),
             Self::ClearHistory => {

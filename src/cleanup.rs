@@ -18,11 +18,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::{
+    Foundation::GENERIC_WRITE,
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_ATTRIBUTE_SYSTEM, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileRenameInfo,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileRenameInfo,
         GetFileInformationByHandle, SetFileInformationByHandle,
     },
     UI::Shell::{CSIDL_APPDATA, CSIDL_LOCAL_APPDATA, SHGetFolderPathW},
@@ -119,7 +120,11 @@ pub fn backups_with_warnings() -> Result<(Vec<Backup>, Vec<String>), String> {
 
 pub fn show_storage() -> Result<(), String> {
     let path = Roots::current().map_err(|e| e.to_string())?.vault();
-    let _guard = guard_path(&path).map_err(|e| e.to_string())?;
+    show_storage_folder(&path)
+}
+
+pub(crate) fn show_storage_folder(path: &Path) -> Result<(), String> {
+    let _guard = guard_path(path).map_err(|e| e.to_string())?;
     let folder: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: a null-terminated, validated, existing folder in local AppData.
     let result = unsafe {
@@ -352,6 +357,15 @@ impl Roots {
     }
 
     fn quarantine(&self, app: &Program, finding: &Finding) -> io::Result<Backup> {
+        self.quarantine_with(app, finding, move_folder)
+    }
+
+    fn quarantine_with(
+        &self,
+        app: &Program,
+        finding: &Finding,
+        rename: impl FnOnce(&File, &Path) -> io::Result<()>,
+    ) -> io::Result<Backup> {
         let path = &finding.path;
         self.validate(&app.name, &app.publisher, path)?;
         let _parents = guard_parents(path)?;
@@ -383,24 +397,57 @@ impl Roots {
         let vault = self.vault();
         let _local = guard_path(&self.local)?;
         let _app_dir = ensure_directory(&self.local.join("Unlatch"))?;
-        let _vault = ensure_directory(&vault)?;
+        let vault_guard = ensure_directory(&vault)?;
+        if identity(&vault_guard)?.volume != finding.identity.volume {
+            return Err(io::Error::other(
+                "Quarantine requires the same volume as Local AppData. The original folder was kept.",
+            ));
+        }
         let slot = vault.join(&backup.id);
         fs::create_dir(&slot)?;
-        let _slot = directory(&slot, false)?;
+        // Windows opens the destination directory for writing during rename.
+        // Pin its identity without denying that write or allowing another rename.
+        let slot_handle = directory(&slot, true)?;
         // Persist recovery metadata first. An interrupted move leaves the data
         // in its original location or in a fully described backup.
-        let mut file = File::create_new(slot.join("manifest.json"))?;
-        file.write_all(&manifest)?;
-        file.sync_all()?;
-        move_folder(&source, &slot.join("data"))?;
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .access_mode(GENERIC_WRITE | DELETE)
+            .create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(slot.join("manifest.json"))
+        {
+            Ok(file) => file,
+            Err(e) => {
+                // Windows only permits deleting the newly created slot if empty.
+                let _ = delete_open(slot_handle);
+                return Err(e);
+            }
+        };
+        let result = file
+            .write_all(&manifest)
+            .and_then(|_| file.sync_all())
+            .and_then(|_| rename(&source, &slot.join("data")));
+        if let Err(error) = result {
+            if let Err(reason) = discard_unmoved_slot(&backup, &slot, slot_handle, file) {
+                return Err(io::Error::other(format!(
+                    "{error} Check {} in Recovery before retrying. {reason}",
+                    slot.display()
+                )));
+            }
+            return Err(error);
+        }
         Ok(backup)
     }
 
     // Pin the slot and data directory while checking the manifest and the
     // current tree. Reading Recovery never requests deletion rights.
-    fn read_backup(&self, slot: &Path, movable: bool) -> io::Result<(Backup, File)> {
+    fn read_backup(&self, slot: &Path, movable: bool) -> io::Result<Option<(Backup, File)>> {
         let _slot = directory(slot, false)?;
-        check_slot(slot)?;
+        if !slot_has_data(slot)? {
+            return Ok(None);
+        }
         let path = slot.join("data");
         let data = directory(&path, movable)?;
         let file = OpenOptions::new()
@@ -417,7 +464,7 @@ impl Roots {
                 "The saved folder changed after quarantine.",
             ));
         }
-        Ok((backup, data))
+        Ok(Some((backup, data)))
     }
 
     fn read_manifest(&self, slot: &Path, data: &File, file: &File) -> io::Result<Backup> {
@@ -466,7 +513,11 @@ impl Roots {
                 continue;
             }
             match self.read_backup(&path, false) {
-                Ok((backup, _)) => result.push(backup),
+                Ok(Some((backup, _))) => result.push(backup),
+                Ok(None) => warnings.push(format!(
+                    "Incomplete quarantine at {}. Missing data folder. Only manifest.json remains. Check the original folder and inspect this entry with Open storage.",
+                    path.display()
+                )),
                 Err(e) => warnings.push(format!(
                     "Unverified backup at {}. {e} Inspect it with Open storage.",
                     path.display()
@@ -484,7 +535,9 @@ impl Roots {
         let slot = self.vault().join(&backup.id);
         let slot_guard = guard_path(&slot)?;
         self.validate(&backup.app, &backup.publisher, &backup.original)?;
-        let (stored, source) = self.read_backup(&slot, true)?;
+        let (stored, source) = self
+            .read_backup(&slot, true)?
+            .ok_or_else(|| io::Error::other("Missing data folder."))?;
         if stored != *backup {
             return Err(io::Error::other("The backup changed. Refresh the list."));
         }
@@ -527,7 +580,9 @@ impl Roots {
         let _vault = guard_path(&vault)?;
         let slot = vault.join(&backup.id);
         let slot_handle = deletion_handle(&slot, true, false)?;
-        check_slot(&slot)?;
+        if !slot_has_data(&slot)? {
+            return Err(io::Error::other("Missing data folder."));
+        }
         let manifest = deletion_handle(&slot.join("manifest.json"), false, true)?;
         let path = slot.join("data");
         let data = deletion_handle(&path, true, false)?;
@@ -561,12 +616,42 @@ impl Roots {
 
 const MANIFEST_LIMIT: u64 = 64 * 1024;
 
-fn check_slot(slot: &Path) -> io::Result<()> {
+// Only roll back the slot created by this call. The source and its parents
+// are still pinned. A successful rename followed by an error must keep its
+// manifest, as must an unexpected or unreadable slot.
+fn discard_unmoved_slot(
+    backup: &Backup,
+    slot: &Path,
+    slot_handle: File,
+    manifest: File,
+) -> io::Result<()> {
+    let original = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        // The pinned source handle already holds DELETE access.
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&backup.original)?;
+    if identity(&original)? != backup.identity
+        || slot_has_data(slot)?
+        || handle_info(&manifest)?.nNumberOfLinks != 1
+    {
+        return Err(io::Error::other(
+            "Could not confirm that the move was cancelled.",
+        ));
+    }
+    delete_open(manifest)?;
+    delete_open(slot_handle)
+}
+
+// Only an ordinary manifest on its own is a metadata-only entry. Recovery
+// reports it without ever treating it as restorable or erasing it on read.
+fn slot_has_data(slot: &Path) -> io::Result<bool> {
     let mut manifest = false;
     let mut data = false;
     for item in fs::read_dir(slot)? {
-        let name = item?.file_name();
-        if name == "manifest.json" {
+        let item = item?;
+        let name = item.file_name();
+        if name == "manifest.json" && item.file_type()?.is_file() {
             manifest = true;
         } else if name == "data" {
             data = true;
@@ -577,10 +662,7 @@ fn check_slot(slot: &Path) -> io::Result<()> {
     if !manifest {
         return Err(io::Error::other("Missing manifest.json."));
     }
-    if !data {
-        return Err(io::Error::other("Missing data folder."));
-    }
-    Ok(())
+    Ok(data)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -1125,6 +1207,82 @@ mod tests {
                 |(p, _)| p.parent() == Some(&roots.local) || p.parent() == Some(&roots.roaming)
             ));
         }
+    }
+
+    #[test]
+    fn failed_move_removes_only_its_own_new_slot() {
+        let (_temp, roots, app) = Fixture::new();
+        fs::create_dir(roots.roaming.join(&app.name)).unwrap();
+        let findings = scan_clean(&roots, &app);
+        let other = roots.quarantine(&app, &findings[1]).unwrap();
+        let error = roots
+            .quarantine_with(&app, &findings[0], |_, dest| {
+                assert!(dest.parent().unwrap().join("manifest.json").is_file());
+                Err(io::Error::other("Move failed"))
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Move failed");
+        assert_eq!(
+            fs::read(findings[0].path.join("settings/data")).unwrap(),
+            b"abc"
+        );
+        assert_eq!(verified_backups(&roots), [other]);
+        assert_eq!(fs::read_dir(roots.vault()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_move_preserves_unexpected_slot_contents() {
+        let (_temp, roots, app) = Fixture::new();
+        let found = scan_clean(&roots, &app).remove(0);
+        let mut slot = PathBuf::new();
+        let result = roots.quarantine_with(&app, &found, |_, dest| {
+            slot = dest.parent().unwrap().to_owned();
+            fs::write(slot.join("unrelated"), b"keep")?;
+            Err(io::Error::other("Move failed"))
+        });
+        assert!(result.unwrap_err().to_string().contains("Move failed"));
+        assert_eq!(fs::read(found.path.join("settings/data")).unwrap(), b"abc");
+        assert_eq!(fs::read(slot.join("unrelated")).unwrap(), b"keep");
+        assert!(slot.join("manifest.json").is_file());
+        let (backups, warnings) = roots.backups().unwrap();
+        assert!(backups.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Unexpected files"));
+    }
+
+    #[test]
+    fn error_after_a_completed_move_keeps_the_recovery_manifest() {
+        let (_temp, roots, app) = Fixture::new();
+        let found = scan_clean(&roots, &app).remove(0);
+        let result = roots.quarantine_with(&app, &found, |source, dest| {
+            move_folder(source, dest)?;
+            Err(io::Error::other("Uncertain move result"))
+        });
+        assert!(result.is_err());
+        assert!(!found.path.exists());
+        let backups = verified_backups(&roots);
+        assert_eq!(backups.len(), 1);
+        roots.restore(&backups[0]).unwrap();
+        assert_eq!(fs::read(found.path.join("settings/data")).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn metadata_only_slot_is_reported_without_offering_restore_or_purge() {
+        let (_temp, roots, app) = Fixture::new();
+        let found = scan_clean(&roots, &app).remove(0);
+        let backup = roots.quarantine(&app, &found).unwrap();
+        let slot = roots.vault().join(&backup.id);
+        fs::rename(slot.join("data"), &found.path).unwrap();
+        let manifest = fs::read(slot.join("manifest.json")).unwrap();
+        let (backups, warnings) = roots.backups().unwrap();
+        assert!(backups.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Incomplete quarantine"));
+        assert!(warnings[0].contains(&backup.id));
+        assert!(roots.restore(&backup).is_err());
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(slot.join("manifest.json")).unwrap(), manifest);
+        assert_eq!(fs::read(found.path.join("settings/data")).unwrap(), b"abc");
     }
 
     #[test]

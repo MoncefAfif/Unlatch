@@ -32,11 +32,14 @@ To compare your download, open PowerShell in the download folder and run `Get-Fi
 
 *Screenshots use fictional apps and sample paths.*
 
-## What's new in 0.4.1
+## What's new in 0.4.2
 
-- **Restore a folder after its parent was removed.** Recovery can recreate a missing publisher folder under AppData after verifying the backup. It still refuses to overwrite an existing app folder.
-- **Read a read-only history file.** History opens an intact log even when Windows marks it read-only. Saving new entries and clearing the log still require write access.
-- **Press Enter to scan.** Type the exact app name in **Leftover scan** and press **Enter** or click **Scan**. Using Enter on a result control no longer starts a second scan.
+- **Clearer recovery after a failed move.** Unlatch checks the destination drive first. If a move fails, it removes its own temporary records only when it can verify the folder stayed in place. Recovery labels interrupted moves separately.
+- **High-DPI display support.** The window fits the available desktop when opened or moved between monitors. Long paths scroll inside confirmation dialogs so the buttons stay reachable.
+- **Partial app lists are labeled.** If Windows cannot read some registrations, choose **Show details** to see what failed or **Retry** to refresh. Cleanup still requires a complete verification.
+- **Readable history stays visible.** If Windows refuses to clear the log, you keep your current entries and search filter.
+- **Specific registry backup errors.** Recovery shows the affected filename and reason. Select **Open registry backups** to inspect the folder.
+- **Accurate install dates.** Impossible dates, including February 29 in a non-leap year, appear as unknown.
 
 ## Cleanup and recovery
 

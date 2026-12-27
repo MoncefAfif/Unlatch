@@ -6,6 +6,8 @@ use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 struct Harness {
     ctx: Context,
     app: App,
+    screen: Rect,
+    native_scale: f32,
 }
 
 impl Harness {
@@ -22,19 +24,34 @@ impl Harness {
                 ..Default::default()
             }],
         );
-        let mut h = Self { ctx, app };
+        let mut h = Self {
+            ctx,
+            app,
+            screen: Rect::from_min_size(Pos2::ZERO, vec2(1130., 752.)),
+            native_scale: 1.,
+        };
         for _ in 0..3 {
             h.frame(vec![]);
         }
         h
     }
 
-    fn frame(&mut self, events: Vec<Event>) {
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1130., 752.))),
+    fn input(&self, events: Vec<Event>) -> RawInput {
+        let mut input = RawInput {
+            screen_rect: Some(self.screen),
             events,
             ..Default::default()
         };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(self.native_scale);
+        input
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let input = self.input(events);
         let _ = self.ctx.run(input, |ctx| self.app.draw(ctx));
     }
 
@@ -42,10 +59,7 @@ impl Harness {
     fn label(&mut self, text: &str) -> Option<Pos2> {
         self.frame(vec![]);
         self.frame(vec![]);
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1130., 752.))),
-            ..Default::default()
-        };
+        let input = self.input(vec![]);
         let out = self.ctx.run(input, |ctx| self.app.draw(ctx));
         out.shapes.iter().find_map(|s| {
             if let egui::Shape::Text(t) = &s.shape
@@ -56,6 +70,19 @@ impl Harness {
                 None
             }
         })
+    }
+
+    fn deliver(&mut self, writing: bool, outcome: Result<Done, String>) {
+        let (tx, result) = mpsc::channel();
+        self.app.task = Some(Task {
+            label: "Test operation",
+            result,
+            wait: None,
+            writing,
+            close_requested: false,
+        });
+        tx.send(outcome).unwrap();
+        self.app.receive(&self.ctx);
     }
 
     fn click_label(&mut self, text: &str) {
@@ -90,6 +117,43 @@ impl Harness {
             }]);
         }
     }
+}
+
+#[test]
+fn compact_high_dpi_dialogs_keep_warnings_and_cancel_reachable() {
+    let mut h = Harness::new();
+    let size = winit::dpi::PhysicalSize::new(1338, 620);
+    h.native_scale = 1.75;
+    let zoom = desktop::compact_zoom(size, f64::from(h.native_scale));
+    h.ctx.options_mut(|opts| opts.zoom_factor = zoom);
+    h.screen = Rect::from_min_size(
+        Pos2::ZERO,
+        vec2(size.width as f32, size.height as f32) / (zoom * h.native_scale),
+    );
+    let mut backup = cleanup::sample_backup();
+    backup.original = format!("C:\\{}Settings", "Very long folder name\\".repeat(95)).into();
+    h.app.dialog = Some(Dialog::Purge(backup.clone()));
+    for text in [
+        "Delete this quarantine copy?",
+        "I understand this cannot be undone.",
+        "Delete permanently",
+        "Cancel",
+    ] {
+        assert!(
+            h.screen.shrink(12.).contains(h.label(text).unwrap()),
+            "{text}"
+        );
+    }
+    h.click_label("Cancel");
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
+    h.app.dialog = Some(Dialog::Restore(backup));
+    assert!(
+        h.screen
+            .shrink(12.)
+            .contains(h.label("Restore folder").unwrap())
+    );
+    h.key(egui::Key::Escape);
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
 }
 
 #[test]
@@ -208,7 +272,7 @@ fn partial_cleanup_keeps_the_target_and_remaining_review() {
     h.app.selected = vec![true, true];
     tx.send(Ok(Done::Scanned(
         Box::new(report),
-        Some(vec![]),
+        Some((vec![], vec![])),
         Some("One moved".into()),
     )))
     .unwrap();
@@ -367,6 +431,84 @@ fn enter_on_a_scan_result_does_not_start_another_scan() {
     h.key(egui::Key::Enter);
     assert_eq!(h.app.selected, [true]);
     assert!(h.app.task.is_none() && h.app.dialog.is_none());
+}
+
+#[test]
+fn failed_clear_preserves_readable_history_and_filter() {
+    let mut h = Harness::new();
+    h.app.page = Page::History;
+    h.app.history = vec![history::Event {
+        app: "Example Editor".into(),
+        action: "Restore folder".into(),
+        time: 1,
+        success: true,
+        detail: "Sample data".into(),
+    }];
+    h.app.history_query = "editor".into();
+    h.deliver(true, Err("Access denied".into()));
+    assert!(!h.app.history_failed);
+    assert_eq!(h.app.history.len(), 1);
+    assert_eq!(h.app.history_query, "editor");
+    assert!(matches!(&h.app.dialog, Some(Dialog::Error(msg))
+        if msg.contains("Could not clear history") && msg.contains("Access denied")));
+    h.app.dialog = None;
+    assert!(h.label("Example Editor").is_some());
+    assert!(
+        h.label("Could not read history. Refresh to try again.")
+            .is_none()
+    );
+    h.deliver(true, Ok(Done::History(vec![], None)));
+    assert!(h.app.history.is_empty());
+}
+
+#[test]
+fn failed_clear_does_not_hide_an_existing_history_read_error() {
+    let mut h = Harness::new();
+    h.app.page = Page::History;
+    h.deliver(false, Err("Unreadable log".into()));
+    assert!(h.app.history_failed);
+    h.deliver(true, Err("Access denied".into()));
+    assert!(h.app.history_failed);
+    h.deliver(false, Ok(Done::History(vec![], None)));
+    assert!(!h.app.history_failed);
+}
+
+#[test]
+fn incomplete_inventory_explains_skips_and_clears_after_successful_refresh() {
+    let mut h = Harness::new();
+    let app = h.app.catalog.apps[0].clone();
+    h.deliver(
+        false,
+        Ok(Done::List((vec![], vec!["Unreadable entry".into()]))),
+    );
+    assert!(h.label("No desktop apps found").is_none());
+    assert!(h.label("Retry").is_some());
+    h.click_label("Show details");
+    assert!(h.label("Unreadable entry").is_some());
+    h.click_label("Close");
+    h.deliver(false, Ok(Done::List((vec![app], vec![]))));
+    assert!(h.label("Show details").is_none());
+    assert_eq!(h.app.catalog.rows.len(), 1);
+    h.deliver(false, Err("Could not read registrations".into()));
+    assert_eq!(h.app.catalog.rows.len(), 1);
+    assert!(h.label("Some app details could not be read.").is_some());
+}
+
+#[test]
+fn registry_warning_alone_offers_the_correct_storage_folder() {
+    let mut h = Harness::new();
+    h.app.page = Page::Recovery;
+    h.app.recovery_items = model::Recovery {
+        registry_warning: true,
+        warnings: vec!["Cannot verify example.ulreg".into()],
+        ..Default::default()
+    };
+    assert!(h.label("Cannot verify example.ulreg").is_some());
+    assert!(h.label("Open storage").is_none());
+    assert_eq!(
+        h.label("Open registry backups").is_some(),
+        !cfg!(feature = "preview")
+    );
 }
 
 #[test]

@@ -90,7 +90,12 @@ impl Vault {
         Ok(self.directory().join(format!("{id}.ulreg")))
     }
 
+    #[cfg(test)]
     pub(super) fn ids(&self) -> io::Result<Vec<String>> {
+        self.ids_with_warnings(&mut vec![])
+    }
+
+    pub(super) fn ids_with_warnings(&self, warnings: &mut Vec<String>) -> io::Result<Vec<String>> {
         let dir = self.directory();
         let _guards = match guard_path(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
@@ -98,14 +103,25 @@ impl Vault {
         };
         let mut ids = Vec::new();
         for item in fs::read_dir(dir)? {
-            let item = item?;
+            let item = match item {
+                Ok(item) => item,
+                Err(e) => {
+                    warnings.push(format!(
+                        "Cannot read a registry backup directory entry. {e}"
+                    ));
+                    continue;
+                }
+            };
             let file = item.file_name();
-            if let Some(id) = file.to_str().and_then(|s| s.strip_suffix(".ulreg"))
+            let name = file.to_string_lossy();
+            if let Some(id) = name.strip_suffix(".ulreg")
                 && check_id(id).is_ok()
             {
                 // Include damaged backups here so the caller can report them.
                 // Only the guarded reader below may access file contents.
                 ids.push(id.to_owned());
+            } else if name.to_ascii_lowercase().ends_with(".ulreg") {
+                warnings.push(format!("Unrecognized registry backup filename {name:?}."));
             }
         }
         ids.sort_unstable_by(|a, b| b.cmp(a));
@@ -157,7 +173,11 @@ impl Vault {
         check_size(meta.len(), MAX_SEALED)?;
         let mut encrypted = vec![0; meta.len() as usize];
         (&file).read_exact(&mut encrypted)?;
-        Ok((file, dpapi(id, &encrypted, false)?))
+        let plain = dpapi(id, &encrypted, false).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData,
+                "Windows could not decrypt this backup. Check the file and original Windows account.")
+        })?;
+        Ok((file, plain))
     }
 
     pub(super) fn read(&self, id: &str) -> io::Result<Vec<u8>> {

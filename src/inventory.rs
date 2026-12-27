@@ -115,37 +115,75 @@ fn string_value(key: &RegKey, name: &str) -> io::Result<String> {
 }
 
 fn install_date(raw: &str) -> String {
-    if raw.len() != 8 || !raw.bytes().all(|c| c.is_ascii_digit()) {
+    // Windows Installer uses eight decimal digits. Reject a leading sign,
+    // which the integer parser would otherwise accept.
+    if raw.len() != 8 || !raw.as_bytes()[0].is_ascii_digit() {
         return String::new();
     }
-    let year = &raw[..4];
-    let month = &raw[4..6];
-    let day = &raw[6..];
-    if !("01"..="12").contains(&month) || !("01"..="31").contains(&day) {
+    let Ok(date) = raw.parse::<u32>() else {
+        return String::new();
+    };
+    let year = date / 10000;
+    let month = date / 100 % 100;
+    let day = date % 100;
+    let last_day = match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return String::new(),
+    };
+    if year == 0 || day == 0 || day > last_day {
         return String::new();
     }
-    format!("{year}-{month}-{day}")
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Purpose {
-    Browse,
+enum Purpose<'a> {
+    Browse(&'a mut Vec<String>),
     Verify,
 }
 
-impl Purpose {
+impl Purpose<'_> {
     // A partial list is useful for browsing, but unsafe for inferring that an
     // app is gone. Avoid formatting paths on the startup hot path.
     fn read<T>(
-        self,
+        &mut self,
         result: io::Result<T>,
-        path: impl FnOnce() -> String,
+        describe: impl FnOnce(io::Error) -> String,
     ) -> Result<Option<T>, String> {
         match result {
             Ok(value) => Ok(Some(value)),
-            Err(_) if self == Self::Browse => Ok(None),
-            Err(e) => Err(format!("Cannot read {}. {e}", path())),
+            Err(e) => match self {
+                Self::Browse(warnings) => {
+                    warnings.push(describe(e));
+                    Ok(None)
+                }
+                Self::Verify => Err(describe(e)),
+            },
         }
+    }
+
+    fn enumerate(
+        &mut self,
+        keys: impl Iterator<Item = io::Result<String>>,
+        prefix: &str,
+        physical: &str,
+        mut visit: impl FnMut(&mut Self, String) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for result in keys {
+            let Some(subkey) = self.read(result, |e| {
+                format!(r"Cannot enumerate {prefix}\{physical}. {e}")
+            })?
+            else {
+                // A persistent enumeration error may recur for every index.
+                break;
+            };
+            visit(self, subkey)?;
+        }
+        Ok(())
     }
 }
 
@@ -154,13 +192,16 @@ fn entry(
     id: String,
     per_user: bool,
     is_32bit: bool,
-    purpose: Purpose,
+    purpose: &mut Purpose<'_>,
 ) -> Result<Option<Program>, String> {
     // The name, publisher and each path participate in cleanup decisions.
     // Missing or malformed cosmetic fields do not affect those checks.
-    let protected = |name: &str| {
+    let browsing = matches!(purpose, Purpose::Browse(_));
+    let mut protected = |name: &str| {
         purpose
-            .read(string_value(key, name), || format!(r"{id}\{name}"))
+            .read(string_value(key, name), |e| {
+                format!(r"Cannot read {id}\{name}. {e}")
+            })
             .map(Option::unwrap_or_default)
     };
     let text = |name| string_value(key, name).unwrap_or_default();
@@ -174,7 +215,7 @@ fn entry(
             text("ReleaseType").to_ascii_lowercase().as_str(),
             "hotfix" | "security update" | "update" | "update rollup" | "service pack"
         );
-    if hidden && purpose == Purpose::Browse {
+    if hidden && browsing {
         return Ok(None);
     }
     if name.is_empty() {
@@ -201,7 +242,14 @@ pub fn visible(program: &Program) -> bool {
 }
 
 pub fn list() -> Result<Vec<Program>, String> {
-    registrations(Purpose::Browse)
+    list_with_warnings().map(|(programs, _)| programs)
+}
+
+/// Return the visible programs and any registry reads that were skipped.
+pub fn list_with_warnings() -> Result<(Vec<Program>, Vec<String>), String> {
+    let mut warnings = Vec::new();
+    let programs = registrations(Purpose::Browse(&mut warnings))?;
+    Ok((programs, warnings))
 }
 
 /// A complete inventory for cleanup. Keep hidden components in safety checks,
@@ -210,7 +258,7 @@ pub fn checked_list() -> Result<Vec<Program>, String> {
     registrations(Purpose::Verify)
 }
 
-fn registrations(purpose: Purpose) -> Result<Vec<Program>, String> {
+fn registrations(mut purpose: Purpose<'_>) -> Result<Vec<Program>, String> {
     let mut programs = Vec::new();
     let mut opened = false;
     for per_user in [false, true] {
@@ -229,28 +277,32 @@ fn registrations(purpose: Purpose) -> Result<Vec<Program>, String> {
                 (physical, KEY_WOW64_64KEY)
             };
             let root = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view);
-            let root_name = || format!(r"{prefix}\{physical}");
-            let Some(Some(root)) = purpose.read(optional(root), root_name)? else {
+            let Some(Some(root)) = purpose.read(optional(root), |e| {
+                format!(r"Cannot read {prefix}\{physical}. {e}")
+            })?
+            else {
                 continue;
             };
             opened = true;
-            for result in root.enum_keys() {
-                let Some(subkey) = purpose.read(result, root_name)? else {
-                    // A persistent enumeration error may recur for every index.
-                    break;
-                };
+            purpose.enumerate(root.enum_keys(), prefix, physical, |purpose, subkey| {
                 let key = root.open_subkey_with_flags(&subkey, KEY_READ | view);
                 let id = format!(r"{prefix}\{physical}\{subkey}");
-                let Some(key) = purpose.read(key, || id.clone())? else {
-                    continue;
+                let Some(key) = purpose.read(key, |e| format!("Cannot read {id}. {e}"))? else {
+                    return Ok(());
                 };
                 if let Some(program) = entry(&key, id, per_user, is_32bit, purpose)? {
                     programs.push(program);
                 }
-            }
+                Ok(())
+            })?;
         }
     }
     if !opened {
+        if let Purpose::Browse(warnings) = purpose
+            && !warnings.is_empty()
+        {
+            return Err(warnings.join("\n"));
+        }
         return Err("Windows uninstall registrations could not be read.".into());
     }
     programs.sort_by_cached_key(|p| p.name.to_lowercase());
@@ -649,7 +701,7 @@ mod tests {
     fn only_optional_absences_are_safe_to_ignore_during_verification() {
         let missing = || Err::<(), _>(io::Error::from(io::ErrorKind::NotFound));
         let denied = || Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied));
-        let here = || "Fixture".to_owned();
+        let here = |e| format!("Cannot read Fixture. {e}");
         assert_eq!(
             Purpose::Verify.read(optional(missing()), here),
             Ok(Some(None))
@@ -662,7 +714,62 @@ mod tests {
                 .unwrap_err()
                 .contains("Fixture")
         );
-        assert_eq!(Purpose::Browse.read(denied(), here), Ok(None));
+    }
+
+    #[test]
+    fn browsing_distinguishes_absent_optional_keys_from_failed_reads() {
+        let mut warnings = Vec::new();
+        let mut browse = Purpose::Browse(&mut warnings);
+        let missing = || Err::<(), _>(io::Error::from(io::ErrorKind::NotFound));
+        let root = |e| format!(r"Cannot read HKCU\{WOW_UNINSTALL}. {e}");
+        assert_eq!(browse.read(optional(missing()), root), Ok(Some(None)));
+        assert_eq!(
+            browse.read(Ok(1), |_| panic!("formatted a successful read")),
+            Ok(Some(1))
+        );
+        let denied = io::Error::new(io::ErrorKind::PermissionDenied, "test denial");
+        assert_eq!(browse.read(optional(Err::<(), _>(denied)), root), Ok(None));
+        assert_eq!(
+            browse.read(missing(), |e| format!(
+                r"Cannot read HKCU\{WOW_UNINSTALL}\Gone. {e}"
+            )),
+            Ok(None)
+        );
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(
+            warnings[0],
+            format!(r"Cannot read HKCU\{WOW_UNINSTALL}. test denial")
+        );
+        assert!(warnings[1].contains(r"\Gone."));
+    }
+
+    #[test]
+    fn enumeration_failures_warn_once_for_browsing_and_stop_verification() {
+        let keys = || {
+            [
+                Ok("Visible".to_owned()),
+                Err(io::Error::other("fixture error")),
+            ]
+            .into_iter()
+            .chain(std::iter::once_with(|| {
+                panic!("retried a failed enumeration")
+            }))
+        };
+        let mut visited = Vec::new();
+        let mut warnings = Vec::new();
+        Purpose::Browse(&mut warnings)
+            .enumerate(keys(), "HKLM", UNINSTALL, |_, key| {
+                visited.push(key);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(visited, ["Visible"]);
+        let message = format!(r"Cannot enumerate HKLM\{UNINSTALL}. fixture error");
+        assert_eq!(warnings, [message.as_str()]);
+        assert_eq!(
+            Purpose::Verify.enumerate(keys(), "HKLM", UNINSTALL, |_, _| Ok(())),
+            Err(message)
+        );
     }
 
     fn with_registration(test: impl FnOnce(&RegKey)) {
@@ -684,17 +791,22 @@ mod tests {
     #[test]
     fn hidden_and_path_only_registrations_still_protect_installed_files() {
         with_registration(|key| {
-            let read = |purpose| entry(key, r"HKCU\Fixture".into(), true, false, purpose).unwrap();
+            let read = |purpose: &mut Purpose<'_>| {
+                entry(key, r"HKCU\Fixture".into(), true, false, purpose).unwrap()
+            };
+            let mut warnings = Vec::new();
+            let mut browse = Purpose::Browse(&mut warnings);
             key.set_value("InstallLocation", &r"C:\Fixture").unwrap();
-            assert!(read(Purpose::Browse).is_none());
-            let app = read(Purpose::Verify).unwrap();
+            assert!(read(&mut browse).is_none());
+            let app = read(&mut Purpose::Verify).unwrap();
             assert!(!visible(&app));
             assert_eq!(app.name, "Fixture");
             assert_eq!(app.location, r"C:\Fixture");
             key.set_value("DisplayName", &"Example").unwrap();
             key.set_value("SystemComponent", &1u32).unwrap();
-            assert!(read(Purpose::Browse).is_none());
-            let app = read(Purpose::Verify).unwrap();
+            assert!(read(&mut browse).is_none());
+            assert!(warnings.is_empty());
+            let app = read(&mut Purpose::Verify).unwrap();
             assert!(!visible(&app));
             assert_eq!(app.name, "Example");
         });
@@ -703,10 +815,11 @@ mod tests {
     #[test]
     fn malformed_guard_fields_block_verification_but_allow_browsing() {
         with_registration(|key| {
-            let read = |purpose| entry(key, "Fixture".into(), true, false, purpose);
+            let read =
+                |purpose: &mut Purpose<'_>| entry(key, "Fixture".into(), true, false, purpose);
             key.set_value("DisplayVersion", &123u32).unwrap();
             key.set_value("DisplayName", &"Example").unwrap();
-            assert!(read(Purpose::Verify).unwrap().is_some());
+            assert!(read(&mut Purpose::Verify).unwrap().is_some());
             for name in [
                 "Publisher",
                 "DisplayIcon",
@@ -715,8 +828,12 @@ mod tests {
                 "DisplayName",
             ] {
                 key.set_value(name, &123u32).unwrap();
-                assert!(read(Purpose::Verify).unwrap_err().contains(name));
-                assert!(read(Purpose::Browse).is_ok());
+                let reason = read(&mut Purpose::Verify).unwrap_err();
+                assert!(reason.contains(&format!(r"Fixture\{name}")));
+                let mut warnings = Vec::new();
+                let app = read(&mut Purpose::Browse(&mut warnings)).unwrap();
+                assert_eq!(app.is_none(), name == "DisplayName");
+                assert_eq!(warnings, [reason]);
                 key.delete_value(name).unwrap();
             }
         });
@@ -796,8 +913,41 @@ mod tests {
     #[test]
     fn tolerates_missing_or_malformed_dates() {
         assert_eq!(install_date("20240229"), "2024-02-29");
-        for raw in ["", "abcdefgh", "é123456", "20241401", "20231200"] {
-            assert_eq!(install_date(raw), "");
+        for raw in [
+            "",
+            "abcdefgh",
+            "é123456",
+            "1é23456",
+            "20241401",
+            "20231200",
+            "+0240229",
+            "00000101",
+            "2024011",
+            "202401010",
+            "2024-101",
+            "20240001",
+        ] {
+            assert_eq!(install_date(raw), "", "{raw}");
+        }
+    }
+
+    #[test]
+    fn install_dates_respect_month_lengths_and_gregorian_leap_years() {
+        for (raw, expected) in [
+            ("00010101", "0001-01-01"),
+            ("19000228", "1900-02-28"),
+            ("20000229", "2000-02-29"),
+            ("20260430", "2026-04-30"),
+            ("20260731", "2026-07-31"),
+            ("99991231", "9999-12-31"),
+        ] {
+            assert_eq!(install_date(raw), expected);
+        }
+        for raw in [
+            "19000229", "21000229", "20230229", "20240230", "20260231", "20260431", "20260631",
+            "20260931", "20261131", "20260132",
+        ] {
+            assert_eq!(install_date(raw), "", "{raw}");
         }
     }
 

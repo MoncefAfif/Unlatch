@@ -54,6 +54,7 @@ enum Dialog {
     RemoveKey(registry::Item),
     RestoreKey(registry::Backup),
     ClearHistory,
+    InventoryWarnings,
     About,
     Error(String),
 }
@@ -200,20 +201,36 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => Err("Background task disconnected.".into()),
         };
         let writing = task.writing;
+        let refreshing_apps = self.page == Page::Installed && !writing && task.wait.is_none();
         self.task = None;
         match result {
             Err(e) => {
                 if self.page == Page::History {
+                    // Clear never pre-emptively removes visible rows. A failed
+                    // clear must preserve both a readable list and an existing
+                    // read error until the next successful refresh.
+                    if writing {
+                        self.dialog = Some(Dialog::Error(format!(
+                            "Could not clear history. {e} Refresh to check the saved log."
+                        )));
+                        return;
+                    }
                     self.history_failed = true;
                 } else if writing && self.page == Page::Recovery {
                     self.start(ctx, Job::Recovery);
+                } else if refreshing_apps {
+                    self.catalog.warnings = vec![format!("Refresh failed. {e}")];
                 }
                 self.dialog = Some(Dialog::Error(e));
             }
-            Ok(Done::List(apps)) => self.set_apps(ctx, apps),
+            Ok(Done::List((apps, warnings))) => {
+                self.set_apps(ctx, apps);
+                self.catalog.warnings = warnings;
+            }
             Ok(Done::Scanned(report, apps, status)) => {
-                if let Some(apps) = apps {
+                if let Some((apps, warnings)) = apps {
                     self.set_apps(ctx, apps);
+                    self.catalog.warnings = warnings;
                 }
                 self.scan_stale = false;
                 self.page = Page::Leftovers;

@@ -260,21 +260,35 @@ fn backup_then_remove(vault: &Vault, item: &Item) -> Result<(), String> {
 
 fn load(vault: &Vault, id: &str) -> io::Result<(Backup, Tree)> {
     let bytes = vault.read(id)?;
-    let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+    // Detailed JSON errors can include registry data from inside the backup.
+    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid registry backup format.",
+        )
+    })?;
     Ok((snapshot.validate(id)?, snapshot.tree))
 }
 
-pub fn backups() -> io::Result<(Vec<Backup>, usize)> {
-    let vault = Vault::current()?;
+pub fn show_storage() -> Result<(), String> {
+    let vault = Vault::current().map_err(|e| e.to_string())?;
+    cleanup::show_storage_folder(&vault.directory())
+}
+
+pub fn backups() -> io::Result<(Vec<Backup>, Vec<String>)> {
+    backups_from(&Vault::current()?)
+}
+
+fn backups_from(vault: &Vault) -> io::Result<(Vec<Backup>, Vec<String>)> {
     let mut records = vec![];
-    let mut failed = 0;
-    for id in vault.ids()? {
-        match load(&vault, &id) {
+    let mut warnings = vec![];
+    for id in vault.ids_with_warnings(&mut warnings)? {
+        match load(vault, &id) {
             Ok((backup, _)) => records.push(backup),
-            Err(_) => failed += 1,
+            Err(e) => warnings.push(format!("Cannot verify {id}.ulreg. {e}")),
         }
     }
-    Ok((records, failed))
+    Ok((records, warnings))
 }
 
 pub fn restore(backup: &Backup) -> Result<(), String> {
@@ -315,6 +329,29 @@ pub fn example() -> Backup {
 mod tests {
     use super::*;
     #[test]
+    fn backup_diagnostics_identify_bad_files_without_exposing_snapshot_fields() {
+        vault::tests::fixture(|vault| {
+            let bad = "00000000000000000000000000000001";
+            let unreadable = "00000000000000000000000000000002";
+            vault
+                .save(bad, br#"{"version":"confidential-value"}"#)
+                .unwrap();
+            let path = vault.directory().join(format!("{unreadable}.ulreg"));
+            std::fs::write(&path, b"invalid ciphertext").unwrap();
+            std::fs::write(vault.directory().join("renamed.ulreg"), b"keep").unwrap();
+            let (items, warnings) = backups_from(vault).unwrap();
+            assert!(items.is_empty());
+            assert_eq!(warnings.len(), 3);
+            let detail = warnings.join("\n");
+            assert!(detail.contains(&format!("{bad}.ulreg. Invalid registry backup format")));
+            assert!(detail.contains(&format!("{unreadable}.ulreg. Windows could not decrypt")));
+            assert!(detail.contains("renamed.ulreg"));
+            assert!(!detail.contains("confidential-value"));
+            assert_eq!(std::fs::read(path).unwrap(), b"invalid ciphertext");
+        });
+    }
+
+    #[test]
     fn verified_backup_is_required_and_recovery_survives_restart() {
         vault::tests::fixture(|vault| {
             let source = tree::tests::Fixture::new();
@@ -342,6 +379,17 @@ mod tests {
             let (record, data) = load(vault, &ids[0]).unwrap();
             assert_eq!(record.item, item);
             assert_eq!(tree, data);
+            std::fs::write(
+                vault
+                    .directory()
+                    .join("00000000000000000000000000000000.ulreg"),
+                b"",
+            )
+            .unwrap();
+            let (verified, issues) = backups_from(vault).unwrap();
+            assert_eq!(verified, std::slice::from_ref(&record));
+            assert_eq!(issues.len(), 1);
+            assert!(issues[0].contains("Invalid registry backup size"));
             restore_from(vault, &record).unwrap();
             assert!(restore_from(vault, &record).is_err());
             assert_eq!(tree::read(scope, &source.0).unwrap(), tree);

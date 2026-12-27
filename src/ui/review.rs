@@ -420,7 +420,16 @@ impl App {
             });
         }
         ui.add_space(10.);
-        heading(ui, format!("Registry backups  ·  {}", registry.len()), 19.);
+        ui.horizontal_wrapped(|ui| {
+            heading(ui, format!("Registry backups  ·  {}", registry.len()), 19.);
+            if (!items.registry.is_empty() || items.registry_warning)
+                && !cfg!(feature = "preview")
+                && button(ui, "Open registry backups", false).clicked()
+                && let Err(e) = crate::registry::show_storage()
+            {
+                self.dialog = Some(Dialog::Error(e));
+            }
+        });
         note(
             ui,
             "Encrypted for this Windows account. Restoring a key keeps the backup and never replaces an existing key.",
@@ -637,11 +646,16 @@ impl App {
                     ui,
                     "Unlatch will stop if another folder already exists at the original location.",
                 );
-                field(
-                    ui,
-                    "Original location",
-                    &backup.original.display().to_string(),
-                );
+                ScrollArea::vertical()
+                    .max_height(limit)
+                    .id_salt(("restore", &backup.id))
+                    .show(ui, |ui| {
+                        field(
+                            ui,
+                            "Original location",
+                            &backup.original.display().to_string(),
+                        );
+                    });
                 ui.horizontal(|ui| {
                     if button(ui, "Cancel", false).clicked() {
                         dismiss = true;
@@ -654,13 +668,20 @@ impl App {
             }
             Dialog::Purge(backup) => {
                 heading(ui, "Delete this quarantine copy?", 22.);
-                field(ui, "App", &backup.app);
-                field(
-                    ui,
-                    "Original location",
-                    &backup.original.display().to_string(),
-                );
-                field(ui, "Quarantine ID", &backup.id);
+                // Keep the warning, acknowledgement and buttons visible even when
+                // a long path needs to scroll. Never reuse another item's offset.
+                ScrollArea::vertical()
+                    .max_height(limit - 82.)
+                    .id_salt(("purge", &backup.id))
+                    .show(ui, |ui| {
+                        field(ui, "App", &backup.app);
+                        field(
+                            ui,
+                            "Original location",
+                            &backup.original.display().to_string(),
+                        );
+                        field(ui, "Quarantine ID", &backup.id);
+                    });
                 let message = format!(
                     "Delete all files in this quarantine copy ({}). This skips the Recycle Bin.",
                     human_bytes(backup.bytes)
@@ -686,8 +707,13 @@ impl App {
             }
             Dialog::RemoveKey(key) => {
                 heading(ui, "Back up and remove this key?", 22.);
-                field(ui, "Registry path", &key.path());
-                note(ui, key.summary());
+                ScrollArea::vertical()
+                    .max_height(limit - 82.)
+                    .id_salt(("remove key", key.path()))
+                    .show(ui, |ui| {
+                        field(ui, "Registry path", &key.path());
+                        note(ui, key.summary());
+                    });
                 ui.label(RichText::new("Removal includes all subkeys and values. Check that no other app needs these settings.").color(DANGER));
                 note(
                     ui,
@@ -717,9 +743,14 @@ impl App {
             }
             Dialog::RestoreKey(backup) => {
                 heading(ui, "Restore this registry key?", 22.);
-                field(ui, "Registry path", &backup.item.path());
-                note(ui, backup.item.summary());
-                field(ui, "Backup ID", &backup.id);
+                ScrollArea::vertical()
+                    .max_height(limit)
+                    .id_salt(("restore key", &backup.id))
+                    .show(ui, |ui| {
+                        field(ui, "Registry path", &backup.item.path());
+                        note(ui, backup.item.summary());
+                        field(ui, "Backup ID", &backup.id);
+                    });
                 note(
                     ui,
                     "Restores the saved values and subkeys with inherited permissions. If the path already exists, nothing will change.",
@@ -773,6 +804,21 @@ impl App {
                 );
                 ui.hyperlink_to("Source code and MIT license", env!("CARGO_PKG_REPOSITORY"));
                 ui.separator();
+                if button(ui, "Close", false).clicked() {
+                    dismiss = true;
+                }
+            }
+            Dialog::InventoryWarnings => {
+                heading(ui, "Incomplete app list", 21.);
+                note(
+                    ui,
+                    "Windows could not read every registration. Refresh to retry.",
+                );
+                ScrollArea::vertical().max_height(limit).show(ui, |ui| {
+                    for warning in &self.catalog.warnings {
+                        ui.add(Label::new(warning).wrap().selectable(true));
+                    }
+                });
                 if button(ui, "Close", false).clicked() {
                     dismiss = true;
                 }

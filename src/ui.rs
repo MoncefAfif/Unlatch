@@ -17,6 +17,7 @@ impl App {
         if shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
             self.refresh(ctx);
         }
+        let compact = ctx.screen_rect().height() < 550.;
         let width = if ctx.screen_rect().width() < 970. {
             182.
         } else {
@@ -28,7 +29,7 @@ impl App {
             .frame(
                 Frame::new()
                     .fill(NAVY)
-                    .inner_margin(Margin::symmetric(14, 24)),
+                    .inner_margin(Margin::symmetric(14, if compact { 12 } else { 24 })),
             )
             .show(ctx, |ui| {
                 if busy {
@@ -37,11 +38,10 @@ impl App {
                 self.sidebar(ui);
             });
         CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(PAPER)
-                    .inner_margin(Margin::symmetric(if width < 190. { 20 } else { 32 }, 26)),
-            )
+            .frame(Frame::new().fill(PAPER).inner_margin(Margin::symmetric(
+                if width < 190. { 20 } else { 32 },
+                if compact { 12 } else { 26 },
+            )))
             .show(ctx, |ui| {
                 if busy {
                     ui.disable();
@@ -228,9 +228,17 @@ impl App {
                 } else {
                     format!("{} of {} apps", c.rows.len(), c.apps.len())
                 };
+                let prefix = if c.warnings.is_empty() {
+                    ""
+                } else {
+                    "Partial list    ·    "
+                };
                 (
                     "Installed apps",
-                    format!("{count}    ·    {} reported size", reported(c.total_kb)),
+                    format!(
+                        "{prefix}{count}    ·    {} reported size",
+                        reported(c.total_kb)
+                    ),
                 )
             }
             Page::Leftovers => (
@@ -277,6 +285,18 @@ impl App {
     }
 
     fn installed(&mut self, ui: &mut Ui, focus: bool) {
+        if !self.catalog.warnings.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Some app details could not be read.").color(DANGER));
+                if ui.small_button("Show details").clicked() {
+                    self.dialog = Some(Dialog::InventoryWarnings);
+                }
+                if ui.small_button("Retry").clicked() {
+                    self.refresh(ui.ctx());
+                }
+            });
+            ui.add_space(5.);
+        }
         let controls = row_rect(ui, 42.);
         let filters = inset(controls, controls.width() - 272., 272.);
         let c = &mut self.catalog;
@@ -386,7 +406,9 @@ impl App {
             ui.painter().text(
                 body.center(),
                 Align2::CENTER_CENTER,
-                if c.apps.is_empty() {
+                if !c.warnings.is_empty() {
+                    "No matches in the available entries."
+                } else if c.apps.is_empty() {
                     "No desktop apps found"
                 } else {
                     "No apps match your search and filter."
