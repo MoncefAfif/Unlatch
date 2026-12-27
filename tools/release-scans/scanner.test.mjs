@@ -111,6 +111,16 @@ test('a rate-limited poll does not make a second request', async () => {
   assert.match(f.github.text, /pending/)
 })
 
+test('the README labels the APEX engine as SecureAge without changing the verified counts', async () => {
+  const f = fixture()
+  f.vt.report = {...f.report, suspicious:0, vendors:['APEX']}
+  assert.equal(await f.check(), 'reported')
+  assert.match(f.github.text, /1 of 70 reporting engines/)
+  assert.match(f.github.text, /include `SecureAge`/)
+  assert.doesNotMatch(f.github.text, /APEX/)
+  assert.deepEqual(f.vt.report.vendors, ['APEX'])
+})
+
 test('a bad checksum blocks uploads and removes stale verification text', async () => {
   const f=fixture()
   const url=f.stable.assets[1].browser_download_url

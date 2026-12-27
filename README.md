@@ -12,7 +12,7 @@
 > [!WARNING]
 > On 2026-12-27 UTC, **1 of 70 reporting engines** flagged this file (1 malicious, 0 suspicious).
 >
-> Engines reporting a finding include `APEX`. Keep any antivirus block in place and review the linked report.
+> Engines reporting a finding include `SecureAge`. Keep any antivirus block in place and review the linked report.
 
 <details>
 <summary>Verify the v0.4.2 download in PowerShell</summary>

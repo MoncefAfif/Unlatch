@@ -28,6 +28,8 @@ function finding(result) {
     result.suspicious + ' suspicious).'
   if (!n) return detail + ' A scan cannot guarantee safety.'
   const names = result.vendors.slice(0, 12)
+    // VirusTotal lists the APEX engine under SecureAge on the public detection tab.
+    .map(value => value === 'APEX' ? 'SecureAge' : value)
     .map(value => code(value.replace(/[^A-Za-z0-9 ._()+-]/g, '').slice(0, 55) || 'Unknown'))
   return '> [!WARNING]\n' + detail + '\n>\n> Engines reporting a finding include ' +
     names.join(', ') + '. Keep any antivirus block in place and review the linked report.'
