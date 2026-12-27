@@ -5,9 +5,9 @@
 <g font-family="Segoe UI, Arial, sans-serif">
 <text x="34" y="49" fill="#191c36" font-size="31" font-weight="700" text-anchor="start">All six trials</text>
 <text x="35" y="82" fill="#505872" font-size="19" font-weight="400" text-anchor="start">Windows 11  /  x64  /  6 measured pairs per test</text>
-<circle cx="679.00" cy="48" r="7" fill="#594ad5"/>
+<circle cx="679.00" cy="48" r="7" fill="#008040"/>
 <text x="696" y="55" fill="#191c36" font-size="20" font-weight="600" text-anchor="start">Unlatch 0.3.1</text>
-<rect x="854" y="42" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="854" y="42" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="877" y="55" fill="#191c36" font-size="20" font-weight="600" text-anchor="start">Revo Free 2.7.5</text>
 <rect x="28" y="110" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="51" y="150" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">Startup</text>
@@ -24,28 +24,28 @@
 <text x="488.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">4,000</text>
 <text x="52" y="215" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
 <line x1="95.36" y1="209" x2="160.38" y2="209" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="95.36" cy="209" r="7" fill="#594ad5"/>
-<rect x="154.38" y="203" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="95.36" cy="209" r="7" fill="#008040"/>
+<rect x="154.38" y="203" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="238" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
 <line x1="123.15" y1="232" x2="180.94" y2="232" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="123.15" cy="232" r="7" fill="#594ad5"/>
-<rect x="174.94" y="226" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="123.15" cy="232" r="7" fill="#008040"/>
+<rect x="174.94" y="226" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="261" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
 <line x1="114.10" y1="255" x2="453.81" y2="255" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="114.10" cy="255" r="7" fill="#594ad5"/>
-<rect x="447.81" y="249" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="114.10" cy="255" r="7" fill="#008040"/>
+<rect x="447.81" y="249" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="284" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
 <line x1="131.99" y1="278" x2="358.07" y2="278" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="131.99" cy="278" r="7" fill="#594ad5"/>
-<rect x="352.07" y="272" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="131.99" cy="278" r="7" fill="#008040"/>
+<rect x="352.07" y="272" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="307" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
 <line x1="113.67" y1="301" x2="452.12" y2="301" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="113.67" cy="301" r="7" fill="#594ad5"/>
-<rect x="446.12" y="295" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="113.67" cy="301" r="7" fill="#008040"/>
+<rect x="446.12" y="295" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="330" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
 <line x1="109.07" y1="324" x2="397.70" y2="324" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="109.07" cy="324" r="7" fill="#594ad5"/>
-<rect x="391.7" y="318" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="109.07" cy="324" r="7" fill="#008040"/>
+<rect x="391.7" y="318" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <rect x="550" y="110" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="573" y="150" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">CPU over 5 seconds</text>
 <text x="573" y="179" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Average share of total CPU capacity (%)</text>
@@ -61,28 +61,28 @@
 <text x="1010.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">8</text>
 <text x="574" y="215" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
 <line x1="617.81" y1="209" x2="898.74" y2="209" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="617.81" cy="209" r="7" fill="#594ad5"/>
-<rect x="892.74" y="203" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="617.81" cy="209" r="7" fill="#008040"/>
+<rect x="892.74" y="203" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="238" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
 <line x1="615.85" y1="232" x2="925.20" y2="232" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="615.85" cy="232" r="7" fill="#594ad5"/>
-<rect x="919.2" y="226" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="615.85" cy="232" r="7" fill="#008040"/>
+<rect x="919.2" y="226" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="261" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
 <line x1="618.79" y1="255" x2="696.89" y2="255" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="618.79" cy="255" r="7" fill="#594ad5"/>
-<rect x="690.89" y="249" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="618.79" cy="255" r="7" fill="#008040"/>
+<rect x="690.89" y="249" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="284" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
 <line x1="615.85" y1="278" x2="746.01" y2="278" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="615.85" cy="278" r="7" fill="#594ad5"/>
-<rect x="740.01" y="272" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="615.85" cy="278" r="7" fill="#008040"/>
+<rect x="740.01" y="272" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="307" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
 <line x1="620.74" y1="301" x2="698.04" y2="301" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="620.74" cy="301" r="7" fill="#594ad5"/>
-<rect x="692.04" y="295" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="620.74" cy="301" r="7" fill="#008040"/>
+<rect x="692.04" y="295" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="330" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
 <line x1="612.90" y1="324" x2="743.97" y2="324" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="612.90" cy="324" r="7" fill="#594ad5"/>
-<rect x="737.97" y="318" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="612.90" cy="324" r="7" fill="#008040"/>
+<rect x="737.97" y="318" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <rect x="28" y="397" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="51" y="437" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">RAM at 5 seconds</text>
 <text x="51" y="466" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Main process working set (MiB)</text>
@@ -98,28 +98,28 @@
 <text x="488.0" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">50</text>
 <text x="52" y="502" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
 <line x1="277.51" y1="496" x2="425.59" y2="496" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="277.51" cy="496" r="7" fill="#594ad5"/>
-<rect x="419.59" y="490" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="277.51" cy="496" r="7" fill="#008040"/>
+<rect x="419.59" y="490" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="525" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
 <line x1="275.09" y1="519" x2="392.23" y2="519" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="275.09" cy="519" r="7" fill="#594ad5"/>
-<rect x="386.23" y="513" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="275.09" cy="519" r="7" fill="#008040"/>
+<rect x="386.23" y="513" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="548" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
 <line x1="272.49" y1="542" x2="369.67" y2="542" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="272.49" cy="542" r="7" fill="#594ad5"/>
-<rect x="363.67" y="536" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="272.49" cy="542" r="7" fill="#008040"/>
+<rect x="363.67" y="536" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="571" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
 <line x1="273.65" y1="565" x2="385.71" y2="565" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="273.65" cy="565" r="7" fill="#594ad5"/>
-<rect x="379.71" y="559" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="273.65" cy="565" r="7" fill="#008040"/>
+<rect x="379.71" y="559" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="594" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
 <line x1="268.73" y1="588" x2="370.02" y2="588" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="268.73" cy="588" r="7" fill="#594ad5"/>
-<rect x="364.02" y="582" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="268.73" cy="588" r="7" fill="#008040"/>
+<rect x="364.02" y="582" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="617" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
 <line x1="273.47" y1="611" x2="384.71" y2="611" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="273.47" cy="611" r="7" fill="#594ad5"/>
-<rect x="378.71" y="605" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="273.47" cy="611" r="7" fill="#008040"/>
+<rect x="378.71" y="605" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <rect x="550" y="397" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="573" y="437" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">Private commit at 5 seconds</text>
 <text x="573" y="466" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Memory committed to this process (MiB)</text>
@@ -135,28 +135,28 @@
 <text x="1010.0" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">12</text>
 <text x="574" y="502" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
 <line x1="862.37" y1="496" x2="973.45" y2="496" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="862.37" cy="496" r="7" fill="#594ad5"/>
-<rect x="967.45" y="490" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="862.37" cy="496" r="7" fill="#008040"/>
+<rect x="967.45" y="490" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="525" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
 <line x1="856.49" y1="519" x2="935.73" y2="519" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="856.49" cy="519" r="7" fill="#594ad5"/>
-<rect x="929.73" y="513" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="856.49" cy="519" r="7" fill="#008040"/>
+<rect x="929.73" y="513" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="548" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
 <line x1="852.05" y1="542" x2="905.83" y2="542" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="852.05" cy="542" r="7" fill="#594ad5"/>
-<rect x="899.83" y="536" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="852.05" cy="542" r="7" fill="#008040"/>
+<rect x="899.83" y="536" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="571" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
 <line x1="853.49" y1="565" x2="919.28" y2="565" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="853.49" cy="565" r="7" fill="#594ad5"/>
-<rect x="913.28" y="559" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="853.49" cy="565" r="7" fill="#008040"/>
+<rect x="913.28" y="559" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="594" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
 <line x1="852.84" y1="588" x2="908.58" y2="588" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="852.84" cy="588" r="7" fill="#594ad5"/>
-<rect x="902.58" y="582" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="852.84" cy="588" r="7" fill="#008040"/>
+<rect x="902.58" y="582" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="617" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
 <line x1="852.45" y1="611" x2="914.32" y2="611" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="852.45" cy="611" r="7" fill="#594ad5"/>
-<rect x="908.32" y="605" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="852.45" cy="611" r="7" fill="#008040"/>
+<rect x="908.32" y="605" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <rect x="28" y="684" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="51" y="724" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">Installed-program scan</text>
 <text x="51" y="753" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Launch to opening all 296 registry entries (ms)</text>
@@ -172,28 +172,28 @@
 <text x="488.0" y="935" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">30,000</text>
 <text x="52" y="789" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
 <line x1="87.78" y1="783" x2="338.48" y2="783" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="87.78" cy="783" r="7" fill="#594ad5"/>
-<rect x="332.48" y="777" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="87.78" cy="783" r="7" fill="#008040"/>
+<rect x="332.48" y="777" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="812" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
 <line x1="89.19" y1="806" x2="286.27" y2="806" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="89.19" cy="806" r="7" fill="#594ad5"/>
-<rect x="280.27" y="800" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="89.19" cy="806" r="7" fill="#008040"/>
+<rect x="280.27" y="800" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="835" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
 <line x1="89.88" y1="829" x2="379.05" y2="829" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="89.88" cy="829" r="7" fill="#594ad5"/>
-<rect x="373.05" y="823" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="89.88" cy="829" r="7" fill="#008040"/>
+<rect x="373.05" y="823" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="858" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
 <line x1="93.56" y1="852" x2="245.18" y2="852" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="93.56" cy="852" r="7" fill="#594ad5"/>
-<rect x="239.18" y="846" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="93.56" cy="852" r="7" fill="#008040"/>
+<rect x="239.18" y="846" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="881" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
 <line x1="93.04" y1="875" x2="417.12" y2="875" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="93.04" cy="875" r="7" fill="#594ad5"/>
-<rect x="411.12" y="869" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="93.04" cy="875" r="7" fill="#008040"/>
+<rect x="411.12" y="869" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="52" y="904" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
 <line x1="94.57" y1="898" x2="317.73" y2="898" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="94.57" cy="898" r="7" fill="#594ad5"/>
-<rect x="311.73" y="892" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="94.57" cy="898" r="7" fill="#008040"/>
+<rect x="311.73" y="892" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <rect x="550" y="684" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="573" y="724" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">Scan interval</text>
 <text x="573" y="753" fill="#505872" font-size="18" font-weight="400" text-anchor="start">First to last distinct registry entry opened (ms)</text>
@@ -209,27 +209,27 @@
 <text x="1010.0" y="935" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">24,000</text>
 <text x="574" y="789" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
 <line x1="609.54" y1="783" x2="887.64" y2="783" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="609.54" cy="783" r="7" fill="#594ad5"/>
-<rect x="881.64" y="777" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="609.54" cy="783" r="7" fill="#008040"/>
+<rect x="881.64" y="777" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="812" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
 <line x1="610.12" y1="806" x2="826.41" y2="806" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="610.12" cy="806" r="7" fill="#594ad5"/>
-<rect x="820.41" y="800" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="610.12" cy="806" r="7" fill="#008040"/>
+<rect x="820.41" y="800" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="835" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
 <line x1="610.60" y1="829" x2="933.70" y2="829" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="610.60" cy="829" r="7" fill="#594ad5"/>
-<rect x="927.7" y="823" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="610.60" cy="829" r="7" fill="#008040"/>
+<rect x="927.7" y="823" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="858" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
 <line x1="609.57" y1="852" x2="777.76" y2="852" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="609.57" cy="852" r="7" fill="#594ad5"/>
-<rect x="771.76" y="846" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="609.57" cy="852" r="7" fill="#008040"/>
+<rect x="771.76" y="846" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="881" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
 <line x1="609.54" y1="875" x2="977.70" y2="875" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="609.54" cy="875" r="7" fill="#594ad5"/>
-<rect x="971.7" y="869" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="609.54" cy="875" r="7" fill="#008040"/>
+<rect x="971.7" y="869" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="574" y="904" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
 <line x1="609.84" y1="898" x2="868.74" y2="898" stroke="#c1c6d8" stroke-width="2"/>
-<circle cx="609.84" cy="898" r="7" fill="#594ad5"/>
-<rect x="862.74" y="892" width="12.000" height="12" rx="1" fill="#108377"/>
+<circle cx="609.84" cy="898" r="7" fill="#008040"/>
+<rect x="862.74" y="892" width="12.000" height="12" rx="1" fill="#d91e32"/>
 <text x="35" y="1004" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Each row is one pair. Unlatch ran first in odd pairs, Revo first in even pairs.</text>
 </g></svg>

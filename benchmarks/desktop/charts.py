@@ -10,7 +10,8 @@ from analyze import APPS, HERE, resources, scans
 
 INK = "#191c36"
 MUTED = "#505872"
-COLORS = ("#594ad5", "#108377")
+PALETTE = {"Unlatch": "#008040", "Revo": "#d91e32"}
+COLORS = tuple(PALETTE[app] for app in APPS)
 FONT = "Segoe UI, Arial, sans-serif"
 
 

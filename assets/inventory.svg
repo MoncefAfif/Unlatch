@@ -8,8 +8,8 @@
 <text x="35" y="80" font-size="19" font-weight="400" fill="#505872" text-anchor="start">Each line starts at the first entry and ends when the app has opened every entry once.</text>
 <text x="49" y="140" font-size="18" font-weight="600" fill="#505872" text-anchor="start">Pair</text>
 <text x="119" y="140" font-size="18" font-weight="600" fill="#505872" text-anchor="start">Time since launch</text>
-<text x="888" y="140" font-size="19" font-weight="700" fill="#594ad5" text-anchor="end">Unlatch</text>
-<text x="1024" y="140" font-size="19" font-weight="700" fill="#108377" text-anchor="end">Revo</text>
+<text x="888" y="140" font-size="19" font-weight="700" fill="#008040" text-anchor="end">Unlatch</text>
+<text x="1024" y="140" font-size="19" font-weight="700" fill="#d91e32" text-anchor="end">Revo</text>
 <path d="M119 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
 <text x="119" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">0 s</text>
 <path d="M239 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
@@ -23,46 +23,46 @@
 <path d="M719 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
 <text x="719" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">25 s</text>
 <text x="60" y="179" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">1</text>
-<path d="M119.633 173H120.407" stroke="#594ad5" stroke-width="11"/>
-<circle cx="120.407" cy="173" r="3.5" fill="#594ad5"/>
-<text x="888" y="179" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">32.3 ms</text>
-<path d="M170.296 173H570.540" stroke="#108377" stroke-width="11"/>
-<circle cx="570.540" cy="173" r="3.5" fill="#108377"/>
-<text x="1024" y="179" font-size="19" font-weight="600" fill="#108377" text-anchor="end">16,676.8 ms</text>
+<path d="M119.633 173H120.407" stroke="#008040" stroke-width="11"/>
+<circle cx="120.407" cy="173" r="3.5" fill="#008040"/>
+<text x="888" y="179" font-size="19" font-weight="600" fill="#008040" text-anchor="end">32.3 ms</text>
+<path d="M170.296 173H570.540" stroke="#d91e32" stroke-width="11"/>
+<circle cx="570.540" cy="173" r="3.5" fill="#d91e32"/>
+<text x="1024" y="179" font-size="19" font-weight="600" fill="#d91e32" text-anchor="end">16,676.8 ms</text>
 <text x="60" y="218" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">2</text>
-<path d="M121.329 212H122.937" stroke="#594ad5" stroke-width="11"/>
-<circle cx="122.937" cy="212" r="3.5" fill="#594ad5"/>
-<text x="888" y="218" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">67.0 ms</text>
-<path d="M164.504 212H476.788" stroke="#108377" stroke-width="11"/>
-<circle cx="476.788" cy="212" r="3.5" fill="#108377"/>
-<text x="1024" y="218" font-size="19" font-weight="600" fill="#108377" text-anchor="end">13,011.8 ms</text>
+<path d="M121.329 212H122.937" stroke="#008040" stroke-width="11"/>
+<circle cx="122.937" cy="212" r="3.5" fill="#008040"/>
+<text x="888" y="218" font-size="19" font-weight="600" fill="#008040" text-anchor="end">67.0 ms</text>
+<path d="M164.504 212H476.788" stroke="#d91e32" stroke-width="11"/>
+<circle cx="476.788" cy="212" r="3.5" fill="#d91e32"/>
+<text x="1024" y="218" font-size="19" font-weight="600" fill="#d91e32" text-anchor="end">13,011.8 ms</text>
 <text x="60" y="257" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">3</text>
-<path d="M121.868 251H124.170" stroke="#594ad5" stroke-width="11"/>
-<circle cx="124.170" cy="251" r="3.5" fill="#594ad5"/>
-<text x="888" y="257" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">95.9 ms</text>
-<path d="M176.971 251H643.379" stroke="#108377" stroke-width="11"/>
-<circle cx="643.379" cy="251" r="3.5" fill="#108377"/>
-<text x="1024" y="257" font-size="19" font-weight="600" fill="#108377" text-anchor="end">19,433.7 ms</text>
+<path d="M121.868 251H124.170" stroke="#008040" stroke-width="11"/>
+<circle cx="124.170" cy="251" r="3.5" fill="#008040"/>
+<text x="888" y="257" font-size="19" font-weight="600" fill="#008040" text-anchor="end">95.9 ms</text>
+<path d="M176.971 251H643.379" stroke="#d91e32" stroke-width="11"/>
+<circle cx="643.379" cy="251" r="3.5" fill="#d91e32"/>
+<text x="1024" y="257" font-size="19" font-weight="600" fill="#d91e32" text-anchor="end">19,433.7 ms</text>
 <text x="60" y="296" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">4</text>
-<path d="M129.954 290H130.776" stroke="#594ad5" stroke-width="11"/>
-<circle cx="130.776" cy="290" r="3.5" fill="#594ad5"/>
-<text x="888" y="296" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">34.2 ms</text>
-<path d="M160.600 290H403.007" stroke="#108377" stroke-width="11"/>
-<circle cx="403.007" cy="290" r="3.5" fill="#108377"/>
-<text x="1024" y="296" font-size="19" font-weight="600" fill="#108377" text-anchor="end">10,100.3 ms</text>
+<path d="M129.954 290H130.776" stroke="#008040" stroke-width="11"/>
+<circle cx="130.776" cy="290" r="3.5" fill="#008040"/>
+<text x="888" y="296" font-size="19" font-weight="600" fill="#008040" text-anchor="end">34.2 ms</text>
+<path d="M160.600 290H403.007" stroke="#d91e32" stroke-width="11"/>
+<circle cx="403.007" cy="290" r="3.5" fill="#d91e32"/>
+<text x="1024" y="296" font-size="19" font-weight="600" fill="#d91e32" text-anchor="end">10,100.3 ms</text>
 <text x="60" y="335" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">5</text>
-<path d="M129.075 329H129.849" stroke="#594ad5" stroke-width="11"/>
-<circle cx="129.849" cy="329" r="3.5" fill="#594ad5"/>
-<text x="888" y="335" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">32.3 ms</text>
-<path d="M182.134 329H711.732" stroke="#108377" stroke-width="11"/>
-<circle cx="711.732" cy="329" r="3.5" fill="#108377"/>
-<text x="1024" y="335" font-size="19" font-weight="600" fill="#108377" text-anchor="end">22,066.6 ms</text>
+<path d="M129.075 329H129.849" stroke="#008040" stroke-width="11"/>
+<circle cx="129.849" cy="329" r="3.5" fill="#008040"/>
+<text x="888" y="335" font-size="19" font-weight="600" fill="#008040" text-anchor="end">32.3 ms</text>
+<path d="M182.134 329H711.732" stroke="#d91e32" stroke-width="11"/>
+<circle cx="711.732" cy="329" r="3.5" fill="#d91e32"/>
+<text x="1024" y="335" font-size="19" font-weight="600" fill="#d91e32" text-anchor="end">22,066.6 ms</text>
 <text x="60" y="374" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">6</text>
-<path d="M131.388 368H132.594" stroke="#594ad5" stroke-width="11"/>
-<circle cx="132.594" cy="368" r="3.5" fill="#594ad5"/>
-<text x="888" y="374" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">50.2 ms</text>
-<path d="M160.178 368H533.270" stroke="#108377" stroke-width="11"/>
-<circle cx="533.270" cy="368" r="3.5" fill="#108377"/>
-<text x="1024" y="374" font-size="19" font-weight="600" fill="#108377" text-anchor="end">15,545.5 ms</text>
+<path d="M131.388 368H132.594" stroke="#008040" stroke-width="11"/>
+<circle cx="132.594" cy="368" r="3.5" fill="#008040"/>
+<text x="888" y="374" font-size="19" font-weight="600" fill="#008040" text-anchor="end">50.2 ms</text>
+<path d="M160.178 368H533.270" stroke="#d91e32" stroke-width="11"/>
+<circle cx="533.270" cy="368" r="3.5" fill="#d91e32"/>
+<text x="1024" y="374" font-size="19" font-weight="600" fill="#d91e32" text-anchor="end">15,545.5 ms</text>
 <text x="35" y="470" font-size="18" font-weight="400" fill="#505872" text-anchor="start">Both apps opened all entries and passed the two-second quiet check in every pair.</text>
 </g></svg>

@@ -28,13 +28,14 @@ def save(name, h, title, desc, marks):
            f'height="{h}" viewBox="0 0 1040 {h}" role="img">',
            f'<title>{escape(title)}</title>', f'<desc>{escape(desc)}</desc>',
            '<g font-family="Segoe UI, Arial, sans-serif">', *marks, '</g>', '</svg>']
-    (out / name).write_text("\n".join(svg) + "\n", encoding="utf-8")
+    (out / name).write_bytes(("\n".join(svg) + "\n").encode("utf-8"))
 
 
 def sizes():
     packages = data("packages.csv")
     ink, subtle = "#202746", "#515d7a"
-    colors = ["#5b4ed8", "#8896b6"]
+    palette = {"Unlatch": "#008040", "Revo Free Portable": "#d91e32"}
+    colors = [palette[p["product"]] for p in packages]
     title = "Portable package sizes"
     marks = [rect(1, 1, 1038, 416, "#f4f5fc", 18),
              label(36, 54, title, 29, ink, 700),
