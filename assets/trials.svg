@@ -6,7 +6,7 @@
 <text x="34" y="49" fill="#191c36" font-size="31" font-weight="700" text-anchor="start">All six trials</text>
 <text x="35" y="82" fill="#505872" font-size="19" font-weight="400" text-anchor="start">Windows 11  /  x64  /  6 measured pairs per test</text>
 <circle cx="679.00" cy="48" r="7" fill="#594ad5"/>
-<text x="696" y="55" fill="#191c36" font-size="20" font-weight="600" text-anchor="start">Unlatch 0.2.0</text>
+<text x="696" y="55" fill="#191c36" font-size="20" font-weight="600" text-anchor="start">Unlatch 0.3.0</text>
 <rect x="854" y="42" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="877" y="55" fill="#191c36" font-size="20" font-weight="600" text-anchor="start">Revo Free 2.7.5</text>
 <rect x="28" y="110" width="502.000" height="267" rx="16" fill="#ffffff"/>
@@ -15,74 +15,74 @@
 <rect x="87.0" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
 <text x="87.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">0</text>
 <rect x="187.25" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="187.25" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">350</text>
+<text x="187.25" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">550</text>
 <rect x="287.5" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="287.5" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">700</text>
+<text x="287.5" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">1,100</text>
 <rect x="387.75" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="387.75" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">1,050</text>
+<text x="387.75" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">1,650</text>
 <rect x="488.0" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="488.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">1,400</text>
+<text x="488.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">2,200</text>
 <text x="52" y="215" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
-<rect x="255.66" y="208" width="157.413" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="255.66" cy="209" r="7" fill="#594ad5"/>
-<rect x="407.07" y="203" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="99.22" y="208" width="101.827" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="99.22" cy="209" r="7" fill="#594ad5"/>
+<rect x="195.05" y="203" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="238" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
-<rect x="273.43" y="231" width="164.619" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="438.05" cy="232" r="7" fill="#594ad5"/>
-<rect x="267.43" y="226" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="163.94" y="231" width="36.101" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="163.94" cy="232" r="7" fill="#594ad5"/>
+<rect x="194.05" y="226" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="261" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
-<rect x="296.54" y="254" width="102.939" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="296.54" cy="255" r="7" fill="#594ad5"/>
-<rect x="393.47" y="249" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="103.58" y="254" width="93.199" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="103.58" cy="255" r="7" fill="#594ad5"/>
+<rect x="190.78" y="249" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="284" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
-<rect x="272.0" y="277" width="74.291" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="346.29" cy="278" r="7" fill="#594ad5"/>
-<rect x="266.0" y="272" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="113.74" y="277" width="89.111" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="113.74" cy="278" r="7" fill="#594ad5"/>
+<rect x="196.85" y="272" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="307" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
-<rect x="248.64" y="300" width="10.635" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="259.27" cy="301" r="7" fill="#594ad5"/>
-<rect x="242.64" y="295" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="107.76" y="300" width="343.762" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="107.76" cy="301" r="7" fill="#594ad5"/>
+<rect x="445.52" y="295" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="330" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
-<rect x="263.86" y="323" width="13.487" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="277.35" cy="324" r="7" fill="#594ad5"/>
-<rect x="257.86" y="318" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="117.56" y="323" width="115.993" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="117.56" cy="324" r="7" fill="#594ad5"/>
+<rect x="227.56" y="318" width="12.000" height="12" rx="1" fill="#108377"/>
 <rect x="550" y="110" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="573" y="150" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">RAM at 5 seconds</text>
 <text x="573" y="179" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Main process working set (MiB)</text>
 <rect x="609.0" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
 <text x="609.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">0</text>
 <rect x="709.25" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="709.25" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">30</text>
+<text x="709.25" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">12</text>
 <rect x="809.5" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="809.5" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">60</text>
+<text x="809.5" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">24</text>
 <rect x="909.75" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="909.75" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">90</text>
+<text x="909.75" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">36</text>
 <rect x="1010.0" y="196" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="1010.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">120</text>
+<text x="1010.0" y="361" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">48</text>
 <text x="574" y="215" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
-<rect x="743.49" y="208" width="116.280" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="859.77" cy="209" r="7" fill="#594ad5"/>
-<rect x="737.49" y="203" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="865.27" y="208" width="97.444" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="865.27" cy="209" r="7" fill="#594ad5"/>
+<rect x="956.71" y="203" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="238" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
-<rect x="733.29" y="231" width="222.051" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="955.35" cy="232" r="7" fill="#594ad5"/>
-<rect x="727.29" y="226" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="866.87" y="231" width="59.687" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="866.87" cy="232" r="7" fill="#594ad5"/>
+<rect x="920.56" y="226" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="261" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
-<rect x="732.28" y="254" width="40.217" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="772.49" cy="255" r="7" fill="#594ad5"/>
-<rect x="726.28" y="249" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="865.17" y="254" width="57.076" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="865.17" cy="255" r="7" fill="#594ad5"/>
+<rect x="916.25" y="249" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="284" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
-<rect x="736.14" y="277" width="240.365" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="976.51" cy="278" r="7" fill="#594ad5"/>
-<rect x="730.14" y="272" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="867.62" y="277" width="59.589" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="867.62" cy="278" r="7" fill="#594ad5"/>
+<rect x="921.21" y="272" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="307" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
-<rect x="735.94" y="300" width="239.660" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="975.60" cy="301" r="7" fill="#594ad5"/>
-<rect x="729.94" y="295" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="866.8" y="300" width="53.943" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="866.80" cy="301" r="7" fill="#594ad5"/>
+<rect x="914.75" y="295" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="330" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
-<rect x="736.13" y="323" width="238.994" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="975.12" cy="324" r="7" fill="#594ad5"/>
-<rect x="730.13" y="318" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="863.54" y="323" width="64.418" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="863.54" cy="324" r="7" fill="#594ad5"/>
+<rect x="921.96" y="318" width="12.000" height="12" rx="1" fill="#108377"/>
 <rect x="28" y="397" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="51" y="437" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">CPU over 5 seconds</text>
 <text x="51" y="466" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Average share of total CPU capacity (%)</text>
@@ -97,65 +97,65 @@
 <rect x="488.0" y="483" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
 <text x="488.0" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">8</text>
 <text x="52" y="502" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
-<rect x="144.76" y="495" width="124.281" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="144.76" cy="496" r="7" fill="#594ad5"/>
-<rect x="263.04" y="490" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="96.79" y="495" width="272.068" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="96.79" cy="496" r="7" fill="#594ad5"/>
+<rect x="362.86" y="490" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="525" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
-<rect x="173.14" y="518" width="181.120" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="173.14" cy="519" r="7" fill="#594ad5"/>
-<rect x="348.26" y="513" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="99.73" y="518" width="311.302" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="99.73" cy="519" r="7" fill="#594ad5"/>
+<rect x="405.03" y="513" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="548" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
-<rect x="167.27" y="541" width="97.884" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="167.27" cy="542" r="7" fill="#594ad5"/>
-<rect x="259.15" y="536" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="97.77" y="541" width="284.827" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="97.77" cy="542" r="7" fill="#594ad5"/>
+<rect x="376.59" y="536" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="571" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
-<rect x="164.33" y="564" width="216.297" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="164.33" cy="565" r="7" fill="#594ad5"/>
-<rect x="374.63" y="559" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="111.47" y="564" width="312.301" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="111.47" cy="565" r="7" fill="#594ad5"/>
+<rect x="417.77" y="559" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="594" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
-<rect x="155.52" y="587" width="254.539" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="155.52" cy="588" r="7" fill="#594ad5"/>
-<rect x="404.06" y="582" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="97.77" y="587" width="120.402" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="97.77" cy="588" r="7" fill="#594ad5"/>
+<rect x="212.17" y="582" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="52" y="617" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
-<rect x="160.42" y="610" width="239.794" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="160.42" cy="611" r="7" fill="#594ad5"/>
-<rect x="394.21" y="605" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="92.87" y="610" width="316.171" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="92.87" cy="611" r="7" fill="#594ad5"/>
+<rect x="403.05" y="605" width="12.000" height="12" rx="1" fill="#108377"/>
 <rect x="550" y="397" width="502.000" height="267" rx="16" fill="#ffffff"/>
 <text x="573" y="437" fill="#191c36" font-size="25" font-weight="700" text-anchor="start">Installed-program scan</text>
 <text x="573" y="466" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Launch to opening all 296 registry entries (ms)</text>
 <rect x="609.0" y="483" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
 <text x="609.0" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">0</text>
 <rect x="709.25" y="483" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="709.25" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">2,500</text>
+<text x="709.25" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">5,000</text>
 <rect x="809.5" y="483" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="809.5" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">5,000</text>
+<text x="809.5" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">10,000</text>
 <rect x="909.75" y="483" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="909.75" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">7,500</text>
+<text x="909.75" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">15,000</text>
 <rect x="1010.0" y="483" width="1.400" height="143" rx="0" fill="#e4e7f2"/>
-<text x="1010.0" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">10,000</text>
+<text x="1010.0" y="648" fill="#505872" font-size="16" font-weight="500" text-anchor="middle">20,000</text>
 <text x="574" y="502" fill="#505872" font-size="16" font-weight="500" text-anchor="start">1</text>
-<rect x="618.71" y="495" width="139.296" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="618.71" cy="496" r="7" fill="#594ad5"/>
-<rect x="752.0" y="490" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="612.55" y="495" width="195.999" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="612.55" cy="496" r="7" fill="#594ad5"/>
+<rect x="802.55" y="490" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="525" fill="#505872" font-size="16" font-weight="500" text-anchor="start">2</text>
-<rect x="621.48" y="518" width="135.703" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="621.48" cy="519" r="7" fill="#594ad5"/>
-<rect x="751.18" y="513" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="617.82" y="518" width="168.533" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="617.82" cy="519" r="7" fill="#594ad5"/>
+<rect x="780.35" y="513" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="548" fill="#505872" font-size="16" font-weight="500" text-anchor="start">3</text>
-<rect x="621.57" y="541" width="287.750" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="621.57" cy="542" r="7" fill="#594ad5"/>
-<rect x="903.32" y="536" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="611.44" y="541" width="236.323" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="611.44" cy="542" r="7" fill="#594ad5"/>
+<rect x="841.77" y="536" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="571" fill="#505872" font-size="16" font-weight="500" text-anchor="start">4</text>
-<rect x="622.76" y="564" width="302.894" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="622.76" cy="565" r="7" fill="#594ad5"/>
-<rect x="919.66" y="559" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="618.8" y="564" width="245.400" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="618.80" cy="565" r="7" fill="#594ad5"/>
+<rect x="858.2" y="559" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="594" fill="#505872" font-size="16" font-weight="500" text-anchor="start">5</text>
-<rect x="622.28" y="587" width="298.659" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="622.28" cy="588" r="7" fill="#594ad5"/>
-<rect x="914.94" y="582" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="610.03" y="587" width="358.570" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="610.03" cy="588" r="7" fill="#594ad5"/>
+<rect x="962.6" y="582" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="574" y="617" fill="#505872" font-size="16" font-weight="500" text-anchor="start">6</text>
-<rect x="630.7" y="610" width="314.527" height="2" rx="0" fill="#c1c6d8"/>
-<circle cx="630.70" cy="611" r="7" fill="#594ad5"/>
-<rect x="939.23" y="605" width="12.000" height="12" rx="1" fill="#108377"/>
+<rect x="612.15" y="610" width="345.647" height="2" rx="0" fill="#c1c6d8"/>
+<circle cx="612.15" cy="611" r="7" fill="#594ad5"/>
+<rect x="951.8" y="605" width="12.000" height="12" rx="1" fill="#108377"/>
 <text x="35" y="717" fill="#505872" font-size="18" font-weight="400" text-anchor="start">Each row is one pair. Unlatch ran first in odd pairs, Revo first in even pairs.</text>
 </g></svg>

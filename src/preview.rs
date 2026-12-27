@@ -1,7 +1,7 @@
 //! Reproducible README screenshot. This feature replaces live inventory,
-// blocks every real task and exits after capturing a rendered eframe frame.
+// blocks every real task and exits after capturing a rendered frame.
 use crate::inventory::Program;
-use eframe::egui::{Context, Event, ViewportCommand};
+use crate::{App, Page};
 use std::fs::File;
 
 pub fn samples() -> Vec<Program> {
@@ -97,46 +97,33 @@ pub fn samples() -> Vec<Program> {
     .collect()
 }
 
-pub fn capture(ctx: &Context, count: &mut u32, page: &mut crate::Page) {
-    *count += 1;
-    if *count == 12 {
-        ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+/// Capture the actual software framebuffer, before any desktop composition.
+pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
+    app.frame_count += 1;
+    if app.frame_count < 12 {
+        return false;
     }
-    ctx.request_repaint();
-    let captured = ctx.input(|input| {
-        for event in &input.events {
-            if let Event::Screenshot { image, .. } = event {
-                let mut png = png::Encoder::new(
-                    File::create(match *page {
-                        crate::Page::Installed => "assets/preview.png",
-                        crate::Page::Leftovers => "assets/leftovers.png",
-                        crate::Page::Recovery => "assets/recovery.png",
-                    })
-                    .unwrap(),
-                    image.width() as u32,
-                    image.height() as u32,
-                );
-                png.set_color(png::ColorType::Rgba);
-                png.set_depth(png::BitDepth::Eight);
-                let pixels: Vec<_> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
-                png.write_header()
-                    .unwrap()
-                    .write_image_data(&pixels)
-                    .unwrap();
-                return true;
-            }
-        }
-        false
-    });
-    if captured {
-        if *page == crate::Page::Installed {
-            *page = crate::Page::Leftovers;
-            *count = 0;
-        } else if *page == crate::Page::Leftovers {
-            *page = crate::Page::Recovery;
-            *count = 0;
-        } else {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-    }
+    let path = match app.page {
+        Page::Installed => "assets/preview.png",
+        Page::Leftovers => "assets/leftovers.png",
+        Page::Recovery => "assets/recovery.png",
+    };
+    let mut png = png::Encoder::new(File::create(path).unwrap(), size[0] as u32, size[1] as u32);
+    png.set_color(png::ColorType::Rgb);
+    png.set_depth(png::BitDepth::Eight);
+    let rgb: Vec<_> = pixels
+        .iter()
+        .flat_map(|&p| {
+            let [_, r, g, b] = p.to_be_bytes();
+            [r, g, b]
+        })
+        .collect();
+    png.write_header().unwrap().write_image_data(&rgb).unwrap();
+    app.frame_count = 0;
+    app.page = match app.page {
+        Page::Installed => Page::Leftovers,
+        Page::Leftovers => Page::Recovery,
+        Page::Recovery => return true,
+    };
+    false
 }

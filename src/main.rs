@@ -1,11 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cleanup;
+mod desktop;
+mod icon_cache;
 mod icons;
 mod inventory;
 #[cfg(test)]
 mod metrics;
 mod model;
+mod paint;
 #[cfg(feature = "preview")]
 mod preview;
 mod registry;
@@ -15,32 +18,16 @@ mod ui;
 mod ui_tests;
 
 use cleanup::Backup;
-use eframe::egui::{self, Context, TextureHandle};
+use egui::{Context, TextureHandle};
 use inventory::Program;
 use model::{Catalog, Done, Job, Report};
 use std::{
-    collections::HashMap,
     sync::mpsc::{self, Receiver},
     thread,
 };
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1130., 752.])
-            .with_min_inner_size([820., 550.])
-            .with_icon(egui::IconData {
-                rgba: style::LOGO.to_vec(),
-                width: 128,
-                height: 128,
-            }),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Unlatch",
-        options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
-    )
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    desktop::run()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -72,8 +59,7 @@ struct App {
     page: Page,
     catalog: Catalog,
     logo: TextureHandle,
-    textures: HashMap<String, TextureHandle>,
-    incoming: Option<Receiver<(String, egui::ColorImage)>>,
+    icons: icon_cache::IconCache,
     task: Option<Task>,
     dialog: Option<Dialog>,
     notice: Option<String>,
@@ -99,8 +85,7 @@ impl App {
             logo,
             page: Page::default(),
             catalog: Catalog::default(),
-            textures: HashMap::new(),
-            incoming: None,
+            icons: Default::default(),
             task: None,
             dialog: None,
             notice: None,
@@ -162,34 +147,15 @@ impl App {
         self.task = Some(Task { label, result });
     }
 
-    fn set_apps(&mut self, ctx: &Context, apps: Vec<Program>) {
+    fn set_apps(&mut self, _ctx: &Context, apps: Vec<Program>) {
         self.catalog.apps = apps;
         self.catalog.filter();
         self.reset_scroll = true;
-        let apps = self.catalog.apps.clone();
-        let repaint = ctx.clone();
-        let (tx, rx) = mpsc::channel();
-        self.textures.clear();
-        self.incoming = Some(rx);
-        thread::spawn(move || {
-            for app in apps {
-                if let Some(img) = icons::load(&app) {
-                    if tx.send((app.id, img)).is_err() {
-                        break;
-                    }
-                    repaint.request_repaint();
-                }
-            }
-        });
+        self.icons.clear();
     }
 
     fn receive(&mut self, ctx: &Context) {
-        if let Some(images) = &self.incoming {
-            for (id, img) in images.try_iter() {
-                self.textures
-                    .insert(id, ctx.load_texture("app-icon", img, Default::default()));
-            }
-        }
+        self.icons.receive(ctx);
         let Some(task) = &self.task else { return };
         let result = match task.result.try_recv() {
             Ok(outcome) => outcome,
@@ -217,13 +183,9 @@ impl App {
             }
         }
     }
-}
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context) {
         self.receive(ctx);
         self.draw(ctx);
-        #[cfg(feature = "preview")]
-        preview::capture(ctx, &mut self.frame_count, &mut self.page);
     }
 }

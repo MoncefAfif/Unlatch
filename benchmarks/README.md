@@ -1,6 +1,6 @@
-# Measurements for Unlatch 0.2.0
+# Measurements for Unlatch 0.3.0
 
-Recorded on 27 December 2026. The [head-to-head desktop tests](desktop/README.md) compare Unlatch 0.2.0 and Revo Uninstaller Free Portable 2.7.5 on the same Windows 11 machine. The package sizes and Unlatch component timings below are separate measurements.
+Recorded on 27 December 2026. The [head-to-head desktop tests](desktop/README.md) compare Unlatch 0.3.0 and Revo Uninstaller Free Portable 2.7.5 on the same Windows 11 machine. The package sizes and Unlatch component timings below are separate measurements.
 
 [![Desktop benchmarks for Unlatch and Revo Free Portable](../assets/desktop.svg)](desktop/README.md)
 
@@ -8,14 +8,14 @@ Recorded on 27 December 2026. The [head-to-head desktop tests](desktop/README.md
 
 [Exact byte counts and SHA-256 digests](packages.csv) · [Chart generator](charts.py)
 
-| Metric | Unlatch 0.2.0 | Revo Uninstaller Free Portable 2.7.5 |
+| Metric | Unlatch 0.3.0 | Revo Uninstaller Free Portable 2.7.5 |
 | --- | ---: | ---: |
-| Download | 4,879,360 B | 13,117,536 B |
-| Sum of unpacked file lengths | 4,879,360 B | 48,646,235 B |
-| Main x64 executable | 4,879,360 B | 22,113,592 B |
+| Download | 4,314,624 B | 13,117,536 B |
+| Sum of unpacked file lengths | 4,314,624 B | 48,646,235 B |
+| Main x64 executable | 4,314,624 B | 22,113,592 B |
 | Files in package | 1 | 56 |
 
-The download comparison uses [Unlatch.exe](https://github.com/MoncefAfif/Unlatch/releases/download/v0.2.0/Unlatch.exe) and the [official Revo Free Portable download](https://www.revouninstaller.com/start-freeware-download-portable/). The [version history](https://www.revouninstaller.com/version-history/) identifies release 2.7.5. Use the pinned [Revo ZIP](https://revouninstaller.b-cdn.net/ruf275/RevoUninstaller_Portable.zip) for this measurement. Check the digests if the vendor replaces a download.
+The download comparison uses [Unlatch.exe](https://github.com/MoncefAfif/Unlatch/releases/download/v0.3.0/Unlatch.exe) and the [official Revo Free Portable download](https://www.revouninstaller.com/start-freeware-download-portable/). The [version history](https://www.revouninstaller.com/version-history/) identifies release 2.7.5. Use the pinned [Revo ZIP](https://revouninstaller.b-cdn.net/ruf275/RevoUninstaller_Portable.zip) for this measurement. Check the digests if the vendor replaces a download.
 
 Unlatch is a portable x64 EXE with a statically linked C runtime. The Revo ZIP contains both x86 and x64 binaries, a launcher, helpers and resources. The x64 comparison uses the main application, excluding Revo's smaller launcher and helper programs. File lengths exclude filesystem allocation overhead and any data created at runtime. Each MiB equals 1,048,576 bytes. The relative reduction is `100 × (1 − Unlatch bytes / Revo bytes)`.
 
@@ -44,12 +44,12 @@ with ZipFile("RevoUninstaller_Portable.zip") as archive:
 
 | Operation | Median | 95th percentile | Work measured |
 | --- | ---: | ---: | --- |
-| Filter and sort | 1.315 ms | 1.409 ms | Search 10,000 synthetic entries by publisher, sort 400 matches and sum sizes |
-| Read inventory | 8.524 ms | 10.123 ms | Read, filter and sort 135 Windows desktop registrations, excluding icon extraction |
-| Quarantine folder | 6.080 ms | 7.977 ms | Recheck a folder, write and flush its manifest, then move it on the same volume |
-| Delete quarantine copy | 10.736 ms | 14.247 ms | Validate the selected slot, preflight files and remove its payload and metadata |
-| Back up and remove key | 14.606 ms | 19.170 ms | Re-read a fixture, protect and verify the backup, then remove the tree in a transaction |
-| Restore registry key | 5.189 ms | 6.604 ms | Read, decrypt and validate the selected backup, recreate the tree and commit |
+| Filter and sort | 1.369 ms | 2.127 ms | Search 10,000 synthetic entries by publisher, sort 400 matches and sum sizes |
+| Read inventory | 9.641 ms | 12.874 ms | Read, filter and sort 135 Windows desktop registrations, excluding icon extraction |
+| Quarantine folder | 7.072 ms | 10.728 ms | Recheck a folder, write and flush its manifest, then move it on the same volume |
+| Delete quarantine copy | 17.825 ms | 27.583 ms | Validate the selected slot, preflight files and remove its payload and metadata |
+| Back up and remove key | 16.561 ms | 19.473 ms | Re-read a fixture, protect and verify the backup, then remove the tree in a transaction |
+| Restore registry key | 5.802 ms | 7.321 ms | Read, decrypt and validate the selected backup, recreate the tree and commit |
 
 **Environment.** Windows 11 x64 26H2, build 26300, Intel Core i5-12600KF, Rust 1.100.0 MSVC. The timing harness uses Cargo’s release profile with default runtime linking. The distributed EXE uses the same profile with static C runtime linking and remapped build paths.
 

@@ -1,4 +1,4 @@
-use eframe::egui::*;
+use egui::*;
 use std::{fs, path::PathBuf};
 
 pub const NAVY: Color32 = Color32::from_rgb(24, 29, 50);

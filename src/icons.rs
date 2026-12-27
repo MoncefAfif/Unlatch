@@ -1,7 +1,6 @@
 //! Read registered Windows icons on a worker thread. No shell association
 //! lookup, executable launch, or fallback to the uninstall command.
-use crate::inventory::Program;
-use eframe::egui::ColorImage;
+use egui::ColorImage;
 use std::{
     fs,
     mem::size_of,
@@ -57,8 +56,8 @@ fn icon_spec(value: &str) -> Option<(&Path, i32)> {
         .then_some((path, index))
 }
 
-pub fn load(app: &Program) -> Option<ColorImage> {
-    let (path, index) = icon_spec(&app.icon)?;
+pub fn load(value: &str) -> Option<ColorImage> {
+    let (path, index) = icon_spec(value)?;
     let file: Vec<u16> = path.to_str()?.encode_utf16().chain([0]).collect();
     let drive = [file[0], file[1], file[2], 0];
     // SAFETY: icon_spec guarantees a full drive prefix, terminated above.
@@ -231,14 +230,11 @@ mod tests {
 
     #[test]
     fn can_read_a_windows_system_icon() {
-        let app = Program {
-            icon: format!(
-                r"{}\System32\shell32.dll,0",
-                std::env::var("SystemRoot").unwrap()
-            ),
-            ..Default::default()
-        };
-        let image = load(&app).expect("Windows shell icon");
+        let icon = format!(
+            r"{}\System32\shell32.dll,0",
+            std::env::var("SystemRoot").unwrap()
+        );
+        let image = load(&icon).expect("Windows shell icon");
         assert_eq!(image.size, [SIDE, SIDE]);
         assert!(image.pixels.iter().any(|color| color.a() > 0));
     }

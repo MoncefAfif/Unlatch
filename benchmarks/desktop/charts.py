@@ -1,5 +1,6 @@
 """Render the paired comparison and all observations from the validated logs."""
 from html import escape
+from math import ceil
 from statistics import median
 from pathlib import Path
 from xml.etree import ElementTree
@@ -42,7 +43,7 @@ def render(panels, individual):
     label(34, 49, title, 31, 700)
     label(35, 82, "Windows 11  /  x64  /  6 measured pairs per test" if individual else
           "Windows 11  /  x64  /  median of 6 trials per app", 19, 400, MUTED)
-    for i, name in enumerate(("Unlatch 0.2.0", "Revo Free 2.7.5")):
+    for i, name in enumerate(("Unlatch 0.3.0", "Revo Free 2.7.5")):
         x = 679 + i*181
         mark(x, 48, i)
         label(x+17, 55, name, 20, 600)
@@ -103,8 +104,9 @@ def timeline(scan):
     text(119, 140, "Time since launch", 18, 600)
     text(888, 140, "Unlatch", 19, 700, COLORS[0], "end")
     text(1024, 140, "Revo", 19, 700, COLORS[1], "end")
-    for tick in range(0, 11, 2):
-        x = 119 + tick * 60
+    step = ceil(max(float(row["covered_ms"]) for row in scan) / 5000)
+    for tick in range(0, step * 5 + 1, step):
+        x = 119 + tick * 120 / step
         out.append(f'<path d="M{x} 155v233" stroke="#e0e4f2" stroke-width="1.5"/>')
         text(x, 414, f"{tick} s", 17, 500, anchor="middle")
     for i in range(6):
@@ -113,10 +115,12 @@ def timeline(scan):
         flag = "*" if any(r["collector_valid"] == "0" for r in rows) else ""
         text(60, y+6, f"{i+1}{flag}", 18, 600, INK)
         for a, row in enumerate(rows):
-            start, end = [119 + float(row[col]) * .06 for col in ("first_ms", "covered_ms")]
-            if not 119 <= start < end <= 719:
+            start, end = [119 + float(row[col]) * .12 / step for col in ("first_ms", "covered_ms")]
+            if not 119 <= start < end <= 719.001:
                 raise ValueError("Scan outside chart range")
             out.append(f'<path d="M{start:.3f} {y}H{end:.3f}" stroke="{COLORS[a]}" stroke-width="11"/>')
+            # Show an endpoint even when the true duration is less than a pixel.
+            out.append(f'<circle cx="{end:.3f}" cy="{y}" r="3.5" fill="{COLORS[a]}"/>')
             text((888, 1024)[a], y+6, f"{float(row['span_ms']):,.1f} ms", 19, 600, COLORS[a], "end")
     text(35, 470, "* The trace covered all entries, but one app missed the two-second quiet check after its final open.")
     out.append("</g></svg>")
@@ -131,11 +135,11 @@ def series(rows, column, scale=1):
 
 def panels(desktop, scan, individual):
     specs = [
-        ("Startup", "First responsive window", desktop, "launch_ms", 1, " ms", 0, 1400),
-        ("RAM at 5 seconds", "Main process working set", desktop, "working_set_bytes", 2**20, " MiB", 1, 120),
+        ("Startup", "First responsive window", desktop, "launch_ms", 1, " ms", 0, 2200),
+        ("RAM at 5 seconds", "Main process working set", desktop, "working_set_bytes", 2**20, " MiB", 1, 48),
         ("CPU over 5 seconds", "Average share of total CPU capacity", desktop, "cpu_pct", 1, "%", 2, 8),
         ("Installed-program scan", f"Launch to opening all {scan[0]['common']} registry entries",
-         scan, "covered_ms", 1, " ms", 0, 10000),
+         scan, "covered_ms", 1, " ms", 0, 4000 * ceil(max(float(r["covered_ms"]) for r in scan) / 4000)),
     ]
     for title, desc, rows, col, divisor, unit, precision, upper in specs:
         data = series(rows, col, divisor)

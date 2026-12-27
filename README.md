@@ -14,11 +14,11 @@
 
 If you want a small portable app for Windows desktop programs, Unlatch gives you **one executable, the full Rust source and per-key registry recovery** in the same free release.
 
-- **A 62.8% smaller download.** Unlatch 0.2.0 is a 4.65 MiB EXE. [Revo Uninstaller Free Portable 2.7.5](https://www.revouninstaller.com/start-freeware-download-portable/) is a 12.51 MiB ZIP that includes both x86 and x64 builds. Comparing the main x64 executables alone, Unlatch is 4.65 MiB and Revo is 21.09 MiB.
+- **A 67.1% smaller download.** Unlatch 0.3.0 is a 4.11 MiB EXE. [Revo Uninstaller Free Portable 2.7.5](https://www.revouninstaller.com/start-freeware-download-portable/) is a 12.51 MiB ZIP that includes both x86 and x64 builds. Comparing the main x64 executables alone, Unlatch is 4.11 MiB and Revo is 21.09 MiB.
 - **Recover individual keys or folders.** Unlatch checks an encrypted backup before removing each selected key. You can restore a single tree from Recovery. Revo describes its [Backup Manager and automatic registry backups](https://www.revouninstaller.com/products/revo-uninstaller-free/) as features of its Pro product.
 - **Inspect and change the cleanup rules.** The [registry safeguards](src/registry.rs), [folder checks](src/cleanup.rs) and [uninstaller launcher](src/inventory.rs) are available under the MIT license. You can audit the code, build your own copy and contribute fixes.
 
-![Portable downloads are 4.65 versus 12.51 MiB, unpacked files 4.65 versus 46.39 MiB, and main x64 executables 4.65 versus 21.09 MiB](assets/sizes.svg)
+![Portable downloads are 4.11 versus 12.51 MiB, unpacked files 4.11 versus 46.39 MiB, and main x64 executables 4.11 versus 21.09 MiB](assets/sizes.svg)
 
 **When Revo is a better fit.** [Revo Free](https://www.revouninstaller.com/products/revo-uninstaller-free/) includes Windows Apps removal, Hunter Mode and extra cleaning utilities. Unlatch focuses on registered desktop programs and exact-name matches. It can miss leftovers stored under unrelated names.
 
@@ -26,28 +26,28 @@ If you want a small portable app for Windows desktop programs, Unlatch gives you
 
 ## Unlatch vs Revo Free Portable benchmarks
 
-We ran both x64 releases on the same Windows 11 PC. In all six pairs, **Unlatch used less CPU** over the first five seconds and **Revo used less RAM** at the five-second mark. Revo’s median startup was 50 ms quicker, but the times varied by hundreds of milliseconds between runs.
+On this Windows 11 PC, **Unlatch opened sooner and used less working-set RAM in all six pairs**. Its median time to a responsive window was 79.3% shorter and its median working set at five seconds was 19.1% smaller. The numbers below compare the x64 releases with one warm-up per app.
 
 ![Medians for startup, RAM, CPU and time from launch to open 296 installed-program registry entries](assets/desktop.svg)
 
-| Median of six runs | Unlatch 0.2.0 | Revo Free Portable 2.7.5 |
+| Median of six runs | Unlatch 0.3.0 | Revo Free Portable 2.7.5 |
 | --- | ---: | ---: |
-| Startup to a responsive window | 698 ms | 648 ms |
-| RAM at 5 seconds (working set) | 106.6 MiB | 38.0 MiB |
-| CPU over the first 5 seconds | 1.50% | 5.59% |
-| Launch to opening all 296 uninstall entries | 322 ms | 7,634 ms |
-| First to last distinct entry opened | 29.9 ms | 6,946.2 ms |
+| Startup to a responsive window | 130 ms | 631 ms |
+| RAM at 5 seconds (working set) | 30.8 MiB | 38.1 MiB |
+| CPU over the first 5 seconds | 0.21% | 6.16% |
+| Launch to opening all 296 uninstall entries | 167 ms | 12,318 ms |
+| First to last distinct entry opened | 32.1 ms | 11,359.0 ms |
 
-**What the scan measures.** In a separate set of six paired launches, both apps opened all 296 indexed uninstall entries. Unlatch reached the last distinct entry sooner in every pair. The last two rows share an endpoint. They measure registry access during startup, which can include other work between reads. They don’t measure when the list finished drawing or how quickly either product finds leftovers after an uninstall.
+**What changed in 0.3.0.** Unlatch now draws into a reusable Windows bitmap, starts inventory work while creating the window and loads icons as rows become visible. On the same PC, [0.2.0](https://github.com/MoncefAfif/Unlatch/tree/68ed2565d7791a20a4bb9db0c3d21dc55a3b2f69/benchmarks/desktop) measured 698 ms and 106.6 MiB in an earlier run. Revo used less private committed memory in the new test, 9.7 MiB versus 14.5 MiB. That measure includes memory a process has committed regardless of whether it is resident in RAM.
 
-Three Revo runs fell short of the two-second quiet period after the final registry open. All 296 entries had already been opened. Using only the three pairs that passed both quiet checks, median time from launch was **314 ms for Unlatch and 7,489 ms for Revo**.
+**Scan scope.** The last two rows time registry access in a separate series, starting at launch or at the first entry. Both apps opened all 296 entries in all six runs. These timings cannot establish when the list finished drawing or how quickly leftovers are found. Four Revo trials fell short of the two-second quiet check after the last matching open. In the two pairs that also passed both final quiet checks, the medians from launch were **464 ms for Unlatch and 10,787 ms for Revo**.
 
 <details>
 <summary>See all six pairs and the scan timeline</summary>
 
 ![Individual results for six paired runs per metric, including launch to all 296 entries](assets/trials.svg)
 
-![Timing of the first and last distinct entry in each scan. Pairs 1, 4 and 5 missed the final quiet check in Revo.](assets/inventory.svg)
+![Time from the first registry entry to the last distinct entry for all six pairs](assets/inventory.svg)
 
 </details>
 
@@ -55,7 +55,7 @@ Three Revo runs fell short of the two-second quiet period after the final regist
 
 ## Unlatch component timings
 
-On one Windows 11 PC, Unlatch listed 135 registered apps in **8.52 ms** and backed up and removed a small test registry tree in **14.61 ms** at the median. The chart shows 31 measurements per operation after five warmups.
+On one Windows 11 PC, Unlatch listed 135 registered apps in **9.64 ms** and backed up and removed a small test registry tree in **16.56 ms** at the median. The chart shows 31 measurements per operation after five warmups.
 
 ![Unlatch median and 95th percentile operation times in milliseconds, including registry backup and restore and folder quarantine and deletion](assets/timings.svg)
 
@@ -92,7 +92,7 @@ Quarantined files live under `%LOCALAPPDATA%\Unlatch\Quarantine`. Encrypted regi
 
 ## Build from source
 
-Use a Windows x64 machine with a current stable Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. The desktop renderer uses OpenGL.
+Use a Windows x64 machine with a current stable Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. The desktop UI uses egui, winit and a software renderer that presents frames through Windows GDI.
 
 ```powershell
 git clone https://github.com/MoncefAfif/Unlatch.git

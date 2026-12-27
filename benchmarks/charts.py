@@ -76,8 +76,12 @@ def timings():
              label(34, 84, "Windows x64  ·  31 runs per operation  ·  Milliseconds", 17, muted),
              label(880, 119, "Median", 16, accent, 600, "end"),
              label(1002, 119, "95th pct.", 16, point, 600, "end")]
-    left, scale = 325, 22.5
-    for tick in range(0, 21, 5):
+    max_p95 = max(sorted(int(r[field]) for r in samples)[29] / 1000
+                  for field in samples[0] if field.endswith("_us"))
+    step = max(5, ceil(max_p95 / 20) * 5)
+    limit = 4 * step
+    left, scale = 325, 450 / limit
+    for tick in range(0, limit + 1, step):
         x = left + scale * tick
         marks += [rect(x, 131, 1, 261, "#39415f"),
                   label(x, 119, tick, 14, muted, 400, "middle")]
@@ -93,7 +97,7 @@ def timings():
         values = sorted(int(r[field + "_us"]) for r in samples)
         mid = median(values) / 1000
         p95 = values[ceil(.95 * len(values)) - 1] / 1000
-        assert 0 <= mid <= p95 <= 20
+        assert 0 <= mid <= p95 <= limit
         y = 151 + 44 * row
         marks += [label(34, y + 6, name, 18, ink, 500),
                   rect(left, y - 1, scale * p95, 2, "#6f7da7"),

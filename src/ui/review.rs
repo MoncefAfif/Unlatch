@@ -353,12 +353,7 @@ impl App {
                 ui.add_space(3.);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
-                    tile(
-                        ui.painter(),
-                        r,
-                        self.textures.get(&app.id).map(|t| t.id()),
-                        &app.name,
-                    );
+                    tile(ui.painter(), r, self.icons.get(&app.icon), &app.name);
                     ui.vertical(|ui| {
                         ui.set_max_width(411.);
                         ui.add(Label::new(RichText::new(&app.name).font(bold(17.))).truncate())

@@ -4,7 +4,7 @@ use crate::{
     model::{Job, Scope, Sort, human_bytes, reported},
     style::*,
 };
-use eframe::egui::*;
+use egui::*;
 
 mod review;
 
@@ -62,6 +62,7 @@ impl App {
                 }
             });
         self.dialogs(ctx);
+        self.icons.dispatch(ctx);
         if let Some(task) = &self.task {
             Modal::new(Id::new("busy")).frame(card()).show(ctx, |ui| {
                 ui.set_width(335.);
@@ -390,12 +391,9 @@ impl App {
                 }
                 let artwork =
                     Rect::from_center_size(row.left_center() + vec2(35., 0.), vec2(32., 32.));
-                tile(
-                    p,
-                    artwork,
-                    self.textures.get(&app.id).map(|t| t.id()),
-                    &app.name,
-                );
+                if ui.is_rect_visible(artwork) {
+                    tile(p, artwork, self.icons.get(&app.icon), &app.name);
+                }
                 let label = inset(row, 65., names - 81.);
                 text_line(
                     p,
