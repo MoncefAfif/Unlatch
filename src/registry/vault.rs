@@ -186,6 +186,14 @@ fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
 
 fn dpapi(id: &str, data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
     let context = format!("Unlatch.RegistryBackup.v1/{id}");
+    crypt(&context, data, protect)
+}
+
+pub(crate) fn crypt(context: &str, data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+    check_size(
+        data.len() as u64,
+        if protect { MAX_PLAIN } else { MAX_SEALED },
+    )?;
     let input = blob(data);
     let entropy = blob(context.as_bytes());
     let mut out = CRYPT_INTEGER_BLOB::default();
@@ -218,9 +226,7 @@ fn dpapi(id: &str, data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
         return Err(io::Error::last_os_error());
     }
     if out.pbData.is_null() {
-        return Err(io::Error::other(
-            "Windows returned no registry backup data.",
-        ));
+        return Err(io::Error::other("Windows returned no protected data."));
     }
     let limit = if protect { MAX_SEALED } else { MAX_PLAIN };
     let result = check_size(u64::from(out.cbData), limit).map(|()| {

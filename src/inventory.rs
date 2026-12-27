@@ -4,15 +4,16 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0},
+    Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetBinaryTypeW, GetDriveTypeW},
     System::{
         Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
         Environment::ExpandEnvironmentStringsW,
         SystemInformation::GetSystemDirectoryW,
-        Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject},
+        Threading::{GetExitCodeProcess, WaitForSingleObject},
         WindowsProgramming::{DRIVE_FIXED, SCS_32BIT_BINARY, SCS_64BIT_BINARY},
     },
     UI::{
@@ -45,6 +46,8 @@ pub struct Program {
     pub per_user: bool,
     /// Registry view. Some installers register multiple architectures together.
     pub is_32bit: bool,
+    /// Protect hidden registrations during cleanup without offering them for removal.
+    pub hidden: bool,
 }
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -54,9 +57,9 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn expand(s: String) -> String {
+fn expand(s: String) -> io::Result<String> {
     if !s.contains('%') {
-        return s;
+        return Ok(s);
     }
     let input = wide(&s);
     let mut buf = vec![0; 32768];
@@ -65,20 +68,32 @@ fn expand(s: String) -> String {
         unsafe { ExpandEnvironmentStringsW(input.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
             as usize;
     if len == 0 || len > buf.len() {
-        return String::new();
+        return Err(io::Error::other("Cannot expand a registered path."));
     }
-    String::from_utf16(&buf[..len - 1]).unwrap_or_default()
+    String::from_utf16(&buf[..len - 1]).map_err(io::Error::other)
+}
+
+// Missing optional roots (for example, HKCU's explicit WOW6432Node) and
+// absent values are normal. A key that vanished *during* enumeration is not.
+fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 // Read paths and commands strictly. Never substitute replacement characters into
 // an executable path or let an embedded NUL hide arguments in the confirmation.
-fn string_value(key: &RegKey, name: &str) -> Option<String> {
-    let raw = key.get_raw_value(name).ok()?;
+fn string_value(key: &RegKey, name: &str) -> io::Result<String> {
+    let Some(raw) = optional(key.get_raw_value(name))? else {
+        return Ok(String::new());
+    };
     if !matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ)
         || raw.bytes.len() % 2 != 0
         || raw.bytes.len() > 65536
     {
-        return None;
+        return Err(io::Error::other("Invalid registry string type or length."));
     }
     let words: Vec<_> = raw
         .bytes
@@ -87,15 +102,15 @@ fn string_value(key: &RegKey, name: &str) -> Option<String> {
         .iter()
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .collect();
-    let value = String::from_utf16(&words).ok()?;
+    let value = String::from_utf16(&words).map_err(io::Error::other)?;
     let value = value.trim_end_matches('\0').trim();
     if value.contains('\0') {
-        return None;
+        return Err(io::Error::other("Embedded NUL in a registry string."));
     }
     if raw.vtype == REG_EXPAND_SZ || matches!(name, "InstallLocation" | "DisplayIcon") {
-        Some(expand(value.to_owned()))
+        expand(value.to_owned())
     } else {
-        Some(value.to_owned())
+        Ok(value.to_owned())
     }
 }
 
@@ -112,37 +127,90 @@ fn install_date(raw: &str) -> String {
     format!("{year}-{month}-{day}")
 }
 
-fn entry(key: &RegKey, id: String, per_user: bool, is_32bit: bool) -> Option<Program> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Browse,
+    Verify,
+}
+
+impl Purpose {
+    // A partial list is useful for browsing, but unsafe for inferring that an
+    // app is gone. Avoid formatting paths on the startup hot path.
+    fn read<T>(
+        self,
+        result: io::Result<T>,
+        path: impl FnOnce() -> String,
+    ) -> Result<Option<T>, String> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(_) if self == Self::Browse => Ok(None),
+            Err(e) => Err(format!("Cannot read {}. {e}", path())),
+        }
+    }
+}
+
+fn entry(
+    key: &RegKey,
+    id: String,
+    per_user: bool,
+    is_32bit: bool,
+    purpose: Purpose,
+) -> Result<Option<Program>, String> {
+    // The name, publisher and each path participate in cleanup decisions.
+    // Missing or malformed cosmetic fields do not affect those checks.
+    let protected = |name: &str| {
+        purpose
+            .read(string_value(key, name), || format!(r"{id}\{name}"))
+            .map(Option::unwrap_or_default)
+    };
     let text = |name| string_value(key, name).unwrap_or_default();
     let number = |name| key.get_value::<u32, _>(name).unwrap_or_default();
-    let name = text("DisplayName");
-    if name.is_empty()
+    let mut name = protected("DisplayName")?;
+    let hidden = name.is_empty()
         || number("SystemComponent") != 0
         || number("NoRemove") != 0
         || !text("ParentKeyName").is_empty()
         || matches!(
             text("ReleaseType").to_ascii_lowercase().as_str(),
             "hotfix" | "security update" | "update" | "update rollup" | "service pack"
-        )
-    {
-        return None;
+        );
+    if hidden && purpose == Purpose::Browse {
+        return Ok(None);
     }
-    Some(Program {
-        id,
+    if name.is_empty() {
+        name = id.rsplit('\\').next().unwrap_or_default().to_owned();
+    }
+    Ok(Some(Program {
         name,
-        publisher: text("Publisher"),
+        publisher: protected("Publisher")?,
         version: text("DisplayVersion"),
         installed: install_date(&text("InstallDate")),
         size_kb: u64::from(number("EstimatedSize")),
-        location: text("InstallLocation").trim_matches('"').to_owned(),
-        command: text("UninstallString"),
-        icon: text("DisplayIcon"),
+        location: protected("InstallLocation")?.trim_matches('"').to_owned(),
+        command: protected("UninstallString")?,
+        icon: protected("DisplayIcon")?,
+        id,
         per_user,
         is_32bit,
-    })
+        hidden,
+    }))
+}
+
+pub fn visible(program: &Program) -> bool {
+    !program.hidden
 }
 
 pub fn list() -> Result<Vec<Program>, String> {
+    registrations(Purpose::Browse)
+}
+
+/// A complete inventory for cleanup. Keep hidden components in safety checks,
+/// then retain only visible entries before presenting the Installed page.
+pub fn checked_list() -> Result<Vec<Program>, String> {
+    registrations(Purpose::Verify)
+}
+
+fn registrations(purpose: Purpose) -> Result<Vec<Program>, String> {
     let mut programs = Vec::new();
     let mut opened = false;
     for per_user in [false, true] {
@@ -160,17 +228,23 @@ pub fn list() -> Result<Vec<Program>, String> {
             } else {
                 (physical, KEY_WOW64_64KEY)
             };
-            let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view)
-            else {
+            let root = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view);
+            let root_name = || format!(r"{prefix}\{physical}");
+            let Some(Some(root)) = purpose.read(optional(root), root_name)? else {
                 continue;
             };
             opened = true;
-            for subkey in root.enum_keys().flatten() {
-                let Ok(key) = root.open_subkey_with_flags(&subkey, KEY_READ | view) else {
+            for result in root.enum_keys() {
+                let Some(subkey) = purpose.read(result, root_name)? else {
+                    // A persistent enumeration error may recur for every index.
+                    break;
+                };
+                let key = root.open_subkey_with_flags(&subkey, KEY_READ | view);
+                let id = format!(r"{prefix}\{physical}\{subkey}");
+                let Some(key) = purpose.read(key, || id.clone())? else {
                     continue;
                 };
-                let id = format!(r"{prefix}\{physical}\{subkey}");
-                if let Some(program) = entry(&key, id, per_user, is_32bit) {
+                if let Some(program) = entry(&key, id, per_user, is_32bit, purpose)? {
                     programs.push(program);
                 }
             }
@@ -438,31 +512,57 @@ fn start(launch: Launch) -> Result<OwnedHandle, String> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum LaunchStatus {
+    Finished,
+    Restart,
+    /// Windows may still be running the vendor's process.
+    Stopped,
+}
+
 /// Called only after confirmation. Wait on a background thread, never the GUI.
-pub fn launch(program: &Program) -> Result<String, String> {
+pub fn launch_wait(program: &Program, stop: &AtomicBool) -> Result<LaunchStatus, String> {
     let launch = Launch::parse(program, &system_directory()?)?;
     if !list()?.contains(program) {
         return Err("The registration changed. Refresh and review the program again.".into());
     }
-    wait_for_exit(start(launch)?)
+    let process = start(launch)?;
+    wait_for_exit(&process, stop)
 }
 
-fn wait_for_exit(process: OwnedHandle) -> Result<String, String> {
+fn wait_for_exit(process: &OwnedHandle, stop: &AtomicBool) -> Result<LaunchStatus, String> {
     let mut code = 0;
-    // SAFETY: process owns the handle throughout the wait and exit-code query.
-    unsafe {
-        if WaitForSingleObject(process.as_raw_handle(), INFINITE) != WAIT_OBJECT_0
-            || GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0
-        {
-            return Err(format!(
-                "Could not track the uninstaller. {}",
-                io::Error::last_os_error()
-            ));
+    loop {
+        // Only release our own handle. Never terminate the vendor's process.
+        if stop.load(Ordering::Relaxed) {
+            return Ok(LaunchStatus::Stopped);
+        }
+        // SAFETY: the caller owns the handle for the duration of this function.
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 100) } {
+            WAIT_TIMEOUT => continue,
+            WAIT_OBJECT_0 => break,
+            _ => {
+                return Err(format!(
+                    "Could not track the uninstaller. {}",
+                    io::Error::last_os_error()
+                ));
+            }
         }
     }
+    // SAFETY: the process handle remains live and code is writable.
+    if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+        return Err(format!(
+            "Cannot read the uninstaller's exit code. {}",
+            io::Error::last_os_error()
+        ));
+    }
+    exit_status(code)
+}
+
+fn exit_status(code: u32) -> Result<LaunchStatus, String> {
     match code {
-        0 => Ok("Uninstaller closed. Check that the program was removed.".into()),
-        1641 | 3010 => Ok("Uninstaller finished. Windows needs a restart.".into()),
+        0 => Ok(LaunchStatus::Finished),
+        1641 | 3010 => Ok(LaunchStatus::Restart),
         1602 | ERROR_CANCELLED => Err("The uninstall was cancelled.".into()),
         _ => Err(format!(
             "Uninstaller exited with code {code}. Check the program before cleaning up."
@@ -497,7 +597,139 @@ mod tests {
             this_test_binary.display()
         );
         let handle = start(parse(&cmd).unwrap()).unwrap();
-        assert!(wait_for_exit(handle).is_ok());
+        assert_eq!(
+            wait_for_exit(&handle, &AtomicBool::new(false)),
+            Ok(LaunchStatus::Finished)
+        );
+    }
+
+    #[test]
+    fn restart_and_failure_exit_codes_do_not_start_cleanup() {
+        for code in [1641, 3010] {
+            assert_eq!(exit_status(code), Ok(LaunchStatus::Restart));
+        }
+        for code in [1602, ERROR_CANCELLED, 1603, 1, u32::MAX] {
+            assert!(exit_status(code).is_err());
+        }
+    }
+
+    #[test]
+    fn stopping_wait_leaves_the_vendor_process_running() {
+        use std::{os::windows::io::AsHandle, process::Command, thread, time::Duration};
+        // Use a bounded, harmless copy of this test as the vendor process.
+        const CHILD: &str = "UNLATCH_WAIT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            thread::sleep(Duration::from_millis(900));
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "inventory::tests::stopping_wait_leaves_the_vendor_process_running",
+            ])
+            .env(CHILD, "1")
+            .spawn()
+            .unwrap();
+        let handle = child.as_handle().try_clone_to_owned().unwrap();
+        let stop = AtomicBool::new(false);
+        let result = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(25));
+                stop.store(true, Ordering::Relaxed);
+            });
+            wait_for_exit(&handle, &stop)
+        });
+        drop(handle);
+        assert_eq!(result, Ok(LaunchStatus::Stopped));
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn only_optional_absences_are_safe_to_ignore_during_verification() {
+        let missing = || Err::<(), _>(io::Error::from(io::ErrorKind::NotFound));
+        let denied = || Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied));
+        let here = || "Fixture".to_owned();
+        assert_eq!(
+            Purpose::Verify.read(optional(missing()), here),
+            Ok(Some(None))
+        );
+        assert!(Purpose::Verify.read(missing(), here).is_err());
+        assert!(Purpose::Verify.read(optional(denied()), here).is_err());
+        assert!(
+            Purpose::Verify
+                .read(denied(), here)
+                .unwrap_err()
+                .contains("Fixture")
+        );
+        assert_eq!(Purpose::Browse.read(denied(), here), Ok(None));
+    }
+
+    fn with_registration(test: impl FnOnce(&RegKey)) {
+        // The fixture is outside the uninstall inventory and never committed.
+        let tx = winreg::transaction::Transaction::new().unwrap();
+        let path = format!(
+            r"Software\UnlatchTest-{}-{:p}",
+            std::process::id(),
+            tx.handle
+        );
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey_transacted(path, &tx)
+            .unwrap();
+        test(&key);
+        drop(key);
+        tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn hidden_and_path_only_registrations_still_protect_installed_files() {
+        with_registration(|key| {
+            let read = |purpose| entry(key, r"HKCU\Fixture".into(), true, false, purpose).unwrap();
+            key.set_value("InstallLocation", &r"C:\Fixture").unwrap();
+            assert!(read(Purpose::Browse).is_none());
+            let app = read(Purpose::Verify).unwrap();
+            assert!(!visible(&app));
+            assert_eq!(app.name, "Fixture");
+            assert_eq!(app.location, r"C:\Fixture");
+            key.set_value("DisplayName", &"Example").unwrap();
+            key.set_value("SystemComponent", &1u32).unwrap();
+            assert!(read(Purpose::Browse).is_none());
+            let app = read(Purpose::Verify).unwrap();
+            assert!(!visible(&app));
+            assert_eq!(app.name, "Example");
+        });
+    }
+
+    #[test]
+    fn malformed_guard_fields_block_verification_but_allow_browsing() {
+        with_registration(|key| {
+            let read = |purpose| entry(key, "Fixture".into(), true, false, purpose);
+            key.set_value("DisplayVersion", &123u32).unwrap();
+            key.set_value("DisplayName", &"Example").unwrap();
+            assert!(read(Purpose::Verify).unwrap().is_some());
+            for name in [
+                "Publisher",
+                "DisplayIcon",
+                "UninstallString",
+                "InstallLocation",
+                "DisplayName",
+            ] {
+                key.set_value(name, &123u32).unwrap();
+                assert!(read(Purpose::Verify).unwrap_err().contains(name));
+                assert!(read(Purpose::Browse).is_ok());
+                key.delete_value(name).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "live Windows inventory may intentionally block incomplete reads"]
+    fn checked_inventory_matches_visible_programs() {
+        let mut checked = checked_list().unwrap();
+        let total = checked.len();
+        checked.retain(visible);
+        println!("Verified {total} registrations, {} visible.", checked.len());
+        assert!(checked == list().unwrap());
     }
 
     #[test]

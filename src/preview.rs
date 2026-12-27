@@ -97,6 +97,61 @@ pub fn samples() -> Vec<Program> {
     .collect()
 }
 
+pub fn history() -> Vec<crate::history::Event> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    [
+        (
+            120,
+            "Alpine Studio",
+            "Back up and remove key",
+            r"HKCU\Software\Alpine Studio",
+            true,
+        ),
+        (
+            125,
+            "Alpine Studio",
+            "Move to recovery",
+            r"C:\Users\Demo\AppData\Local\Alpine Studio · 184 MB",
+            true,
+        ),
+        (
+            5400,
+            "Cedar Player",
+            "Restore folder",
+            r"C:\Users\Demo\AppData\Roaming\Cedar Player",
+            true,
+        ),
+        (
+            5500,
+            "Cedar Player",
+            "Restore folder",
+            r"C:\Users\Demo\AppData\Roaming\Cedar Player — The original folder already exists.",
+            false,
+        ),
+        (
+            86400,
+            "Cedar Player",
+            "Move to recovery",
+            r"C:\Users\Demo\AppData\Roaming\Cedar Player · 3.2 MB",
+            true,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(delay, app, action, detail, success)| crate::history::Event {
+            time: now.saturating_sub(delay),
+            app: app.into(),
+            action: action.into(),
+            detail: detail.into(),
+            success,
+        },
+    )
+    .collect()
+}
+
 /// Capture the actual software framebuffer, before any desktop composition.
 pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
     app.frame_count += 1;
@@ -107,6 +162,7 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
         Page::Installed => "assets/preview.png",
         Page::Leftovers => "assets/leftovers.png",
         Page::Recovery => "assets/recovery.png",
+        Page::History => "assets/history.png",
     };
     let mut png = png::Encoder::new(File::create(path).unwrap(), size[0] as u32, size[1] as u32);
     png.set_color(png::ColorType::Rgb);
@@ -123,7 +179,8 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
     app.page = match app.page {
         Page::Installed => Page::Leftovers,
         Page::Leftovers => Page::Recovery,
-        Page::Recovery => return true,
+        Page::Recovery => Page::History,
+        Page::History => return true,
     };
     false
 }

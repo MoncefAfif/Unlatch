@@ -10,11 +10,21 @@
 
 *Screenshots use fictional apps and sample paths.*
 
+## What's new in 0.4.0
+
+- **Keep reviewing after a change.** Move a folder or remove a key and the original scan refreshes. Remaining items stay available, with fresh confirmations and details of any failures.
+- **See what Unlatch skipped.** The scan explains why it skipped a folder or key. If Unlatch cannot verify installed programs, you can review results while cleanup stays disabled. Hidden registrations also protect files in use.
+- **Stop waiting safely.** Leave a vendor wizard running and come back to the scan later. After two minutes, Unlatch offers to keep waiting or stop tracking the process. It never kills the uninstaller.
+- **Find a backup.** Search Recovery by app or path and sort folders by date or size. Unverified backups are flagged and excluded from the verified total. Inspect the quarantine directory with **Open storage**.
+- **Review local history.** Search the last 200 cleanup and recovery actions, including failures. Clearing the log leaves backups intact.
+
+![Searchable cleanup history with completed actions and a failed restore](assets/history.png)
+
 ## Why choose Unlatch over Revo Uninstaller Free?
 
 If you want a small portable app for Windows desktop programs, Unlatch gives you **one executable, the full Rust source and per-key registry recovery** in the same free release.
 
-- **A 67.1% smaller download.** Unlatch 0.3.1 is a 4.12 MiB EXE. [Revo Uninstaller Free Portable 2.7.5](https://www.revouninstaller.com/start-freeware-download-portable/) is a 12.51 MiB ZIP that includes both x86 and x64 builds. Comparing the main x64 executables alone, Unlatch is 4.12 MiB and Revo is 21.09 MiB.
+- **A 67.1% smaller download in the 0.3.1 comparison.** Unlatch 0.3.1 was a 4.12 MiB EXE. [Revo Uninstaller Free Portable 2.7.5](https://www.revouninstaller.com/start-freeware-download-portable/) was a 12.51 MiB ZIP that included both x86 and x64 builds. The main x64 executables measured 4.12 MiB and 21.09 MiB respectively.
 - **Recover individual keys or folders.** Unlatch checks an encrypted backup before removing each selected key. You can restore a single tree from Recovery. Revo describes its [Backup Manager and automatic registry backups](https://www.revouninstaller.com/products/revo-uninstaller-free/) as features of its Pro product.
 - **Inspect and change the cleanup rules.** The [registry safeguards](src/registry.rs), [folder checks](src/cleanup.rs) and [uninstaller launcher](src/inventory.rs) are available under the MIT license. You can audit the code, build your own copy and contribute fixes.
 
@@ -24,7 +34,9 @@ If you want a small portable app for Windows desktop programs, Unlatch gives you
 
 [Package measurements, SHA-256 digests and reproduction steps](benchmarks/README.md#portable-package-sizes) · [Revo version history](https://www.revouninstaller.com/version-history/)
 
-## Unlatch vs Revo Free Portable benchmarks
+## Unlatch 0.3.1 vs Revo Free Portable benchmarks
+
+These measurements and the component timings below predate the 0.4.0 release. They describe the tested builds only.
 
 **Unlatch used 20.7% less private committed memory** at five seconds on this Windows 11 PC. It also had a smaller working set and reached a responsive window sooner in all six pairs. Each x64 app had one warm-up before measurement.
 
@@ -69,7 +81,7 @@ These timings cover individual Unlatch operations without the user interface or 
 1. Run `Unlatch.exe` as your regular Windows user. The portable build is unsigned, so Windows may show a publisher warning.
 2. Press **Ctrl+F** to search by name, publisher or version. Click an app to see its details or choose **Uninstall** to review the command. Only run a command you trust.
 3. Choose **Run uninstaller** and finish the vendor’s wizard. It can request administrator permission and remove files independently. Unlatch cannot undo changes made by that wizard.
-4. After a successful exit, Unlatch refreshes the inventory and scans for leftovers. If the app is still listed, finish the uninstall and choose **Scan again**. For a previously removed app, type its exact name in **Leftover scan**. **F5** repeats the scan or refreshes a list.
+4. After a successful exit, Unlatch refreshes the inventory and scans for leftovers. If you use **Stop waiting**, finish the wizard before choosing **Scan again**. If the wizard requests a restart, restart Windows first, then enter the exact app name in **Leftover scan**. **F5** repeats the scan or refreshes a list.
 
 ![Leftover scan showing a matching AppData folder, its size and a registry key ready for review](assets/leftovers.png)
 
@@ -93,6 +105,8 @@ These timings cover individual Unlatch operations without the user interface or 
 
 Quarantined files live under `%LOCALAPPDATA%\Unlatch\Quarantine`. Encrypted registry snapshots use `%LOCALAPPDATA%\Unlatch\RegistryBackups`. Neither expires automatically. Unlatch has no telemetry, resident service or online account.
 
+**History and privacy.** Windows DPAPI encrypts `%LOCALAPPDATA%\Unlatch\history.dat` for the current user. Entries include the app, action, time, path, outcome and any error summary. The log excludes registry value contents and uninstall commands. Use **History → Clear history** to erase the log. If history cannot be saved, check the current scan or Recovery before retrying an action.
+
 ## Build from source
 
 Use a Windows x64 machine with a current stable Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. The desktop UI uses egui, winit and a software renderer that presents frames through Windows GDI.
@@ -110,11 +124,13 @@ cargo build --release --locked
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
+# Include live read-only inventory checks, disposable workflow tests and timings
+cargo test --release --locked -- --include-ignored --test-threads=1
 ```
 
 Tests exercise command parsing, a harmless launch of the test executable, read-only Windows inventory, native icon handling, simulated UI clicks, disposable registry keys and isolated recovery folders. They never invoke a registered uninstaller.
 
-`cargo run --release --features preview` writes the three sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
+`cargo run --release --features preview` writes the four sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
 ## Share Unlatch
 

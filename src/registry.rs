@@ -1,7 +1,7 @@
 //! Exact-name cleanup only. The UI receives counts and a fingerprint, never
 //! the registry value data. Both cleanup and restore recheck their inputs.
 mod tree;
-mod vault;
+pub(crate) mod vault;
 
 use crate::{cleanup, inventory::Program};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,10 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn path(&self) -> String {
         self.scope.path(&self.name)
     }

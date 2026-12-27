@@ -5,6 +5,7 @@ use crate::{
     style::*,
 };
 use egui::*;
+use std::sync::atomic::Ordering;
 
 mod review;
 
@@ -47,8 +48,15 @@ impl App {
                 }
                 self.top(ui);
                 if let Some(message) = self.notice.clone() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(message).color(GREEN).size(14.));
+                        if self.page == Page::Leftovers
+                            && ui.small_button("View Recovery").clicked()
+                        {
+                            self.page = Page::Recovery;
+                            self.recovery_query.clear();
+                            self.refresh(ctx);
+                        }
                         if ui.small_button("Dismiss").clicked() {
                             self.notice = None;
                         }
@@ -58,18 +66,39 @@ impl App {
                 match self.page {
                     Page::Installed => self.installed(ui, focus),
                     Page::Leftovers => self.leftovers(ui, focus),
-                    Page::Recovery => self.recovery(ui),
+                    Page::Recovery => self.recovery(ui, focus),
+                    Page::History => self.activity(ui, focus),
                 }
             });
-        self.dialogs(ctx);
+        if self.task.is_none() {
+            self.dialogs(ctx);
+        }
         self.icons.dispatch(ctx);
-        if let Some(task) = &self.task {
+        if let Some(task) = &mut self.task {
             Modal::new(Id::new("busy")).frame(card()).show(ctx, |ui| {
                 ui.set_width(335.);
+                let timeout = task.wait.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs() >= 120);
+                if timeout { heading(ui,"Still waiting after 2 minutes",18.); }
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(task.label);
+                    ui.add(Label::new(task.label).wrap());
                 });
+                if let Some((stop, since)) = &mut task.wait {
+                    note(ui, "Stopping the wait leaves the vendor uninstaller running. You can scan later.");
+                    ui.horizontal(|ui| {
+                        if timeout && button(ui,"Keep waiting",false).clicked() {
+                            *since = std::time::Instant::now();
+                        }
+                        ui.add_enabled_ui(!stop.load(Ordering::Relaxed), |ui| {
+                            if button(ui,"Stop waiting",false).clicked() {
+                                stop.store(true, Ordering::Relaxed);
+                            }
+                        });
+                    });
+                }
+                if task.close_requested {
+                    note(ui, "Please close Unlatch again when this operation finishes.");
+                }
             });
         }
     }
@@ -78,6 +107,7 @@ impl App {
         let job = match self.page {
             Page::Installed => Job::Refresh,
             Page::Recovery => Job::Recovery,
+            Page::History => Job::History,
             Page::Leftovers => {
                 if self.target.trim().is_empty() {
                     return;
@@ -117,6 +147,7 @@ impl App {
             (Page::Installed, "\u{e71d}", "Installed apps"),
             (Page::Leftovers, "\u{e721}", "Leftover scan"),
             (Page::Recovery, "\u{e81c}", "Recovery"),
+            (Page::History, "\u{e823}", "History"),
         ]
         .into_iter()
         .enumerate()
@@ -146,7 +177,9 @@ impl App {
             if response.clicked() {
                 self.page = page;
                 self.notice = None;
-                if page == Page::Recovery {
+                if matches!(page, Page::Recovery | Page::History)
+                    || (page == Page::Leftovers && self.scan_stale)
+                {
                     self.refresh(ui.ctx());
                 }
             }
@@ -206,7 +239,11 @@ impl App {
             ),
             Page::Recovery => (
                 "Recovery",
-                "Manage quarantined folders and encrypted registry backups.".into(),
+                "Manage quarantined folders and registry backups.".into(),
+            ),
+            Page::History => (
+                "Cleanup history",
+                "Recent actions encrypted for this Windows account.".into(),
             ),
         };
         let header = row_rect(ui, 62.);

@@ -54,6 +54,7 @@ impl App {
             focus,
         ) {
             self.scan = None;
+            self.scan_stale = false;
             self.notice = None;
         }
         let scan = inset(bar, bar.width() - 118., 118.);
@@ -109,17 +110,28 @@ impl App {
             });
             return;
         };
-        if report.installed {
+        if let Some(reason) = &report.blocked {
             card()
                 .fill(Color32::from_rgb(255, 249, 234))
                 .show(ui, |ui| {
                     ui.set_width(width - 42.);
-                    heading(ui, "Windows still lists this app", 16.);
-                    note(
-                        ui,
-                        "Finish the uninstall and scan again to enable folder moves.",
-                    );
+                    heading(ui, "Review only", 16.);
+                    note(ui, reason);
                 });
+        }
+        if !report.warnings.is_empty() {
+            card()
+                .fill(Color32::from_rgb(255, 249, 234))
+                .show(ui, |ui| {
+                    ui.set_width(width - 42.);
+                    heading(ui, "Skipped items and warnings", 16.);
+                    for warning in &report.warnings {
+                        ui.add(Label::new(warning).wrap().selectable(true));
+                    }
+                });
+        }
+        if report.blocked.is_some() && report.found.is_empty() && report.registry.is_empty() {
+            return;
         }
         card().show(ui, |ui| {
             ui.set_width(width - 42.);
@@ -148,7 +160,7 @@ impl App {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.add_enabled(
-                            !report.installed,
+                            report.blocked.is_none(),
                             Checkbox::without_text(&mut self.selected[i]),
                         );
                         ui.vertical(|ui| {
@@ -169,7 +181,7 @@ impl App {
                 }
                 let n = self.selected.iter().filter(|v| **v).count();
                 ui.add_space(4.);
-                ui.add_enabled_ui(n > 0 && !report.installed, |ui| {
+                ui.add_enabled_ui(n > 0 && report.blocked.is_none(), |ui| {
                     if button(ui, &format!("Move to recovery ({n})"), true).clicked() {
                         self.dialog = Some(Dialog::Move);
                     }
@@ -185,9 +197,6 @@ impl App {
             );
             if report.registry.is_empty() && report.warnings.is_empty() {
                 note(ui, "No matching top-level Software keys found.");
-            }
-            for warning in &report.warnings {
-                note(ui, warning);
             }
             if !report.registry.is_empty() {
                 note(
@@ -205,7 +214,7 @@ impl App {
                             field(ui, "Registry path", &key.path());
                             note(ui, key.summary());
                         });
-                        ui.add_enabled_ui(!report.installed, |ui| {
+                        ui.add_enabled_ui(report.blocked.is_none(), |ui| {
                             if button(ui, "Review key", false).clicked() {
                                 self.acknowledged = false;
                                 self.dialog = Some(Dialog::RemoveKey(key.clone()));
@@ -216,7 +225,106 @@ impl App {
             }
         });
     }
-    pub(super) fn recovery(&mut self, ui: &mut Ui) {
+
+    pub(super) fn activity(&mut self, ui: &mut Ui, focus: bool) {
+        let bar = row_rect(ui, 42.);
+        search_input(
+            ui,
+            inset(bar, 0., bar.width() - 160.),
+            &mut self.history_query,
+            "Search history",
+            focus,
+        );
+        let rect = inset(bar, bar.width() - 145., 145.);
+        let mut actions = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        actions.add_enabled_ui(!self.history.is_empty() || self.history_failed, |ui| {
+            if danger_button(ui, "Clear history", false).clicked() {
+                self.dialog = Some(Dialog::ClearHistory);
+            }
+        });
+        ui.add_space(9.);
+        note(
+            ui,
+            "The last 200 cleanup and recovery actions stay on this PC. Clearing history keeps your backups.",
+        );
+        ui.add_space(5.);
+        if self.history_failed {
+            ui.label(RichText::new("Could not read history. Refresh to try again.").color(DANGER));
+            return;
+        }
+        let q = self.history_query.trim().to_lowercase();
+        ScrollArea::vertical().id_salt("local history").show(ui,|ui|{
+            let width=ui.available_width();
+            let mut count=0;
+            for event in &self.history {
+                if ![&event.app, &event.action, &event.detail].iter().any(|text| text.to_lowercase().contains(&q)){
+                    continue;
+                }
+                count+=1;
+                card().inner_margin(Margin::symmetric(18,14)).show(ui,|ui|{
+                    ui.set_width(width-38.);
+                    ui.horizontal_wrapped(|ui|{
+                        heading(ui,&event.app,16.);
+                        note(ui,format!("·   {}",event.action));
+                        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                            note(ui,age(event.time));
+                            let (status,color)=if event.success {("Completed",GREEN)} else {("Failed",DANGER)};
+                            ui.label(RichText::new(status).font(bold(13.)).color(color));
+                        });
+                    });
+                    ui.add(Label::new(RichText::new(&event.detail).color(MUTED)).wrap().selectable(true));
+                });
+            }
+            if count==0 {
+                card().show(ui,|ui|{
+                    ui.set_width(width-42.);
+                    if self.history.is_empty() {
+                        heading(ui,"No cleanup activity yet",17.);
+                        note(ui,"Folder moves, permanent deletions, registry removals and restores will appear here.");
+                    } else { note(ui,"No actions match this search."); }
+                });
+            }
+        });
+    }
+
+    pub(super) fn recovery(&mut self, ui: &mut Ui, focus: bool) {
+        let bar = row_rect(ui, 42.);
+        search_input(
+            ui,
+            inset(bar, 0., bar.width() - 160.),
+            &mut self.recovery_query,
+            "Search by app or path",
+            focus,
+        );
+        let rect = inset(bar, bar.width() - 146., 146.);
+        let r = press(ui, rect, "folder order").on_hover_text("Toggle folder sort order");
+        outlined(ui.painter(), rect, r.hovered() || r.has_focus());
+        ui.painter().text(
+            rect.center() - vec2(9., 0.),
+            Align2::CENTER_CENTER,
+            if self.largest_first {
+                "Largest first"
+            } else {
+                "Newest first"
+            },
+            bold(14.),
+            INK,
+        );
+        icon(
+            ui.painter(),
+            rect.right_center() - vec2(20., 0.),
+            "\u{e8cb}",
+            14.,
+            ACCENT,
+        );
+        if r.clicked() {
+            self.largest_first = !self.largest_first;
+        }
+        ui.add_space(10.);
         ScrollArea::vertical()
             .id_salt("recovery list")
             .show(ui, |ui| self.recovery_list(ui));
@@ -224,23 +332,34 @@ impl App {
     fn recovery_list(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         let items = &self.recovery_items;
-        for warning in &items.warnings {
-            ui.label(RichText::new(warning).color(DANGER));
-        }
-        let bytes = items
+        let q = self.recovery_query.trim().to_lowercase();
+        let mut folders: Vec<_> = items
             .folders
             .iter()
-            .fold(0u64, |n, f| n.saturating_add(f.bytes));
-        ui.horizontal(|ui| {
+            .filter(|b| {
+                b.app.to_lowercase().contains(&q)
+                    || b.original.to_string_lossy().to_lowercase().contains(&q)
+            })
+            .collect();
+        if self.largest_first {
+            folders.sort_by_key(|b| std::cmp::Reverse(b.bytes));
+        }
+        let registry: Vec<_> = items
+            .registry
+            .iter()
+            .filter(|b| b.item.path().to_lowercase().contains(&q))
+            .collect();
+        let bytes = folders.iter().fold(0u64, |n, f| n.saturating_add(f.bytes));
+        ui.horizontal_wrapped(|ui| {
             heading(
                 ui,
-                format!("Quarantined folders  ·  {}", items.folders.len()),
+                format!("Quarantined folders  ·  {}", folders.len()),
                 19.,
             );
             if bytes > 0 {
                 note(ui, human_bytes(bytes));
             }
-            if !items.folders.is_empty()
+            if (!items.folders.is_empty() || items.folder_warning)
                 && !cfg!(feature = "preview")
                 && button(ui, "Open storage", false).clicked()
                 && let Err(e) = crate::cleanup::show_storage()
@@ -248,10 +367,29 @@ impl App {
                 self.dialog = Some(Dialog::Error(e));
             }
         });
-        if items.folders.is_empty() {
-            note(ui, "Folders you move after a scan will appear here.");
+        if !items.warnings.is_empty() {
+            card().fill(Color32::from_rgb(255,249,234)).show(ui,|ui|{
+                ui.set_width(width-42.);
+                heading(ui,"Some backups need attention",16.);
+                note(ui,"Only verified entries are listed and counted. Unverified data may still take up space.");
+                for warning in &items.warnings {
+                    ui.add(Label::new(RichText::new(warning).color(DANGER)).wrap().selectable(true));
+                }
+            });
         }
-        for backup in &items.folders {
+        if folders.is_empty() {
+            note(
+                ui,
+                if !q.is_empty() {
+                    "No folders match this search."
+                } else if items.warnings.is_empty() {
+                    "Folders you move after a scan will appear here."
+                } else {
+                    "No verified folders to display."
+                },
+            );
+        }
+        for backup in folders {
             card().show(ui, |ui| {
                 ui.set_width(width - 42.);
                 heading(ui, &backup.app, 17.);
@@ -280,16 +418,15 @@ impl App {
             });
         }
         ui.add_space(10.);
-        heading(
-            ui,
-            format!("Registry backups  ·  {}", items.registry.len()),
-            19.,
-        );
+        heading(ui, format!("Registry backups  ·  {}", registry.len()), 19.);
         note(
             ui,
             "Encrypted for this Windows account. Restoring a key keeps the backup and never replaces an existing key.",
         );
-        for backup in &items.registry {
+        if registry.is_empty() && !q.is_empty() {
+            note(ui, "No registry backups match this search.");
+        }
+        for backup in registry {
             card().show(ui, |ui| {
                 ui.set_width(width - 42.);
                 ui.horizontal(|ui| {
@@ -462,7 +599,9 @@ impl App {
                     ui,
                     "These folders will leave their current locations. You can restore them from Recovery if the original paths are free. This does not free disk space.",
                 );
-                if let Some(report) = &self.scan {
+                if let Some(report) = &self.scan
+                    && report.blocked.is_none()
+                {
                     let app = report.app.clone();
                     let selected: Vec<_> = report
                         .found
@@ -565,7 +704,7 @@ impl App {
                         if danger_button(ui, "Back up and remove", true).clicked() {
                             dismiss = true;
                             if let Some(report) = &self.scan
-                                && !report.installed
+                                && report.blocked.is_none()
                                 && report.registry.contains(key)
                             {
                                 self.start(ctx, Job::RemoveKey(report.app.clone(), key.clone()));
@@ -590,6 +729,23 @@ impl App {
                     if button(ui, "Restore key", true).clicked() {
                         dismiss = true;
                         self.start(ctx, Job::RestoreKey(backup.clone()));
+                    }
+                });
+            }
+            Dialog::ClearHistory => {
+                heading(ui, "Clear cleanup history?", 22.);
+                note(
+                    ui,
+                    "This permanently erases the local activity log. Quarantined folders and registry backups stay in Recovery.",
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if button(ui, "Cancel", false).clicked() {
+                        dismiss = true;
+                    }
+                    if danger_button(ui, "Clear history", true).clicked() {
+                        self.start(ctx, Job::ClearHistory);
+                        dismiss = true;
                     }
                 });
             }

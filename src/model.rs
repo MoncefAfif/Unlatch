@@ -2,6 +2,7 @@
 //! submit changes to installed programs, AppData or the registry.
 use crate::{
     cleanup::{self, Backup, Finding},
+    history,
     inventory::{self, Program},
     registry,
 };
@@ -124,7 +125,19 @@ pub struct Report {
     pub found: Vec<Finding>,
     pub registry: Vec<registry::Item>,
     pub warnings: Vec<String>,
-    pub installed: bool,
+    pub blocked: Option<String>,
+}
+
+impl Report {
+    pub fn paused(app: Program, reason: String) -> Self {
+        Self {
+            app,
+            found: vec![],
+            registry: vec![],
+            warnings: vec![],
+            blocked: Some(reason),
+        }
+    }
 }
 
 fn still_installed(target: &Program, apps: &[Program]) -> bool {
@@ -152,6 +165,7 @@ fn in_use(folder: &std::path::Path, apps: &[Program]) -> bool {
 
 #[derive(Default)]
 pub struct Recovery {
+    pub folder_warning: bool,
     pub folders: Vec<Backup>,
     pub registry: Vec<registry::Backup>,
     pub warnings: Vec<String>,
@@ -160,12 +174,16 @@ pub struct Recovery {
 impl Recovery {
     fn load() -> Self {
         let mut result = Self::default();
-        match cleanup::backups() {
-            Ok(folders) => result.folders = folders,
+        match cleanup::backups_with_warnings() {
+            Ok((folders, warnings)) => {
+                result.folders = folders;
+                result.warnings = warnings;
+            }
             Err(e) => result
                 .warnings
                 .push(format!("Could not read quarantined folders. {e}")),
         }
+        result.folder_warning = !result.warnings.is_empty();
         match registry::backups() {
             Ok((items, failed)) => {
                 result.registry = items;
@@ -181,18 +199,63 @@ impl Recovery {
     }
 }
 
-fn scan(app: Program, apps: &[Program]) -> Result<Report, String> {
-    let (registry, warnings) = registry::scan(&app, apps);
-    Ok(Report {
-        installed: still_installed(&app, apps),
-        found: cleanup::scan(&app)?
-            .into_iter()
-            .filter(|item| !in_use(&item.path, apps))
-            .collect(),
+fn scan(app: Program, apps: &[Program], blocked: Option<String>) -> Report {
+    let (registry, mut warnings) = registry::scan(&app, apps);
+    let mut found = match cleanup::scan_with_warnings(&app) {
+        Ok((entries, notes)) => {
+            warnings.extend(notes);
+            entries
+        }
+        Err(e) => {
+            warnings.push(format!("Could not check AppData. {e}"));
+            vec![]
+        }
+    };
+    found.retain(|item| {
+        if in_use(&item.path, apps) {
+            warnings.push(format!(
+                "Skipped {}. Another installed program may use this folder.",
+                item.path.display()
+            ));
+            false
+        } else {
+            true
+        }
+    });
+    let blocked = blocked.or_else(|| still_installed(&app, apps).then(||
+        "Windows still lists this app. Finish uninstalling and scan again to enable cleanup.".into()));
+    Report {
+        app,
+        found,
         registry,
         warnings,
-        app,
-    })
+        blocked,
+    }
+}
+
+// Refresh after every cleanup attempt, even when some moves failed. Keep the
+// original registration so a publisher-specific folder is still discoverable.
+fn rescan(app: Program, notice: Option<String>, mut problems: Vec<String>) -> Done {
+    let (mut apps, blocked) = match inventory::checked_list() {
+        Ok(apps) => (apps, None),
+        Err(e) => {
+            let reason =
+                format!("Could not verify installed apps. {e} Scan again before making changes.");
+            match inventory::list() {
+                Ok(apps) => (apps, Some(reason)),
+                Err(_) => {
+                    let mut report = Report::paused(app, reason);
+                    report.warnings = problems;
+                    return Done::Scanned(Box::new(report), None, notice);
+                }
+            }
+        }
+    };
+    let mut report = scan(app, &apps, blocked);
+    problems.append(&mut report.warnings);
+    report.warnings = problems;
+    apps.retain(inventory::visible);
+    Done::Scanned(Box::new(report), Some(apps), notice)
 }
 
 pub enum Job {
@@ -205,16 +268,62 @@ pub enum Job {
     RemoveKey(Program, registry::Item),
     RestoreKey(registry::Backup),
     Recovery,
+    History,
+    ClearHistory,
 }
 
 pub enum Done {
     List(Vec<Program>),
-    Scanned(Box<Report>, Vec<Program>, Option<String>),
+    Scanned(Box<Report>, Option<Vec<Program>>, Option<String>),
     Changed(String),
     Backups(Recovery),
+    History(Vec<history::Event>, Option<String>),
+}
+
+// A logging failure must never turn a completed move or removal into a
+// retryable operation. Report it separately from the actual outcome.
+fn log_action(
+    app: &str,
+    action: &str,
+    detail: &str,
+    result: &Result<(), String>,
+) -> Option<String> {
+    let summary = match result {
+        Ok(()) => detail.to_owned(),
+        Err(err) => format!("{detail} — {err}"),
+    };
+    history::record(app, action, &summary, result.is_ok())
+        .err()
+        .map(|e| format!("Could not save history. {e}"))
+}
+
+fn recovered(
+    app: &str,
+    action: &str,
+    detail: String,
+    result: Result<(), String>,
+    mut message: String,
+) -> Result<Done, String> {
+    let warning = log_action(app, action, &detail, &result);
+    if let Some(w) = warning {
+        message.push_str(&format!(" {w}"));
+    }
+    result.map(|()| Done::Changed(message))
 }
 
 impl Job {
+    pub fn writing(&self) -> bool {
+        matches!(
+            self,
+            Self::Move(..)
+                | Self::RemoveKey(..)
+                | Self::Restore(_)
+                | Self::Purge(_)
+                | Self::RestoreKey(_)
+                | Self::ClearHistory
+        )
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Refresh => "Reading installed apps…",
@@ -228,78 +337,133 @@ impl Job {
             Self::RemoveKey(..) => "Verifying the backup before registry cleanup…",
             Self::RestoreKey(_) => "Restoring the registry backup…",
             Self::Recovery => "Reading folders and registry backups…",
+            Self::History => "Reading local cleanup history…",
+            Self::ClearHistory => "Clearing local cleanup history…",
         }
     }
 
-    pub fn run(self) -> Result<Done, String> {
+    pub fn run(self, stop: &std::sync::atomic::AtomicBool) -> Result<Done, String> {
         match self {
             Self::Refresh => inventory::list().map(Done::List),
             Self::Recovery => Ok(Done::Backups(Recovery::load())),
-            Self::Scan(app) => {
-                let apps = inventory::list()?;
-                Ok(Done::Scanned(Box::new(scan(app, &apps)?), apps, None))
-            }
-            Self::Uninstall(app) => {
-                let status = inventory::launch(&app)?;
-                let apps = inventory::list()?;
-                Ok(Done::Scanned(
-                    Box::new(scan(app, &apps)?),
-                    apps,
-                    Some(status),
+            Self::History => history::load().map(|events| Done::History(events, None)),
+            Self::ClearHistory => {
+                history::clear()?;
+                Ok(Done::History(
+                    vec![],
+                    Some("Cleanup history cleared. Recovery files were kept.".into()),
                 ))
             }
+            Self::Scan(app) => Ok(rescan(app, None, vec![])),
+            Self::Uninstall(app) => {
+                let status = inventory::launch_wait(&app, stop)?;
+                Ok(after_uninstall(app, status))
+            }
             Self::Move(app, findings) => {
-                let current = inventory::list()?;
-                if still_installed(&app, &current)
-                    || findings.iter().any(|item| in_use(&item.path, &current))
-                {
-                    return Err(
-                        "This app is still listed as installed. Scan again after uninstalling it."
-                            .into(),
-                    );
-                }
                 let mut errors = vec![];
                 let mut moved = 0;
                 for finding in findings {
-                    match cleanup::quarantine(&app, &finding) {
-                        Ok(_) => moved += 1,
+                    // Each move has its own check. The inventory can change
+                    // while the preceding folder is being verified.
+                    let result = inventory::checked_list().and_then(|current| {
+                        if still_installed(&app, &current) || in_use(&finding.path, &current) {
+                            return Err(
+                                "This folder may belong to an installed app. It was kept.".into()
+                            );
+                        }
+                        cleanup::quarantine(&app, &finding).map(|_| ())
+                    });
+                    let detail = format!(
+                        "{} · {}",
+                        finding.path.display(),
+                        human_bytes(finding.bytes)
+                    );
+                    if let Some(warning) =
+                        log_action(&app.name, "Move to recovery", &detail, &result)
+                    {
+                        errors.push(warning);
+                    }
+                    match result {
+                        Ok(()) => moved += 1,
                         Err(e) => errors.push(format!("{} — {e}", finding.path.display())),
                     }
                 }
-                let summary = format!("Moved {moved} folder(s) to recovery.");
-                if !errors.is_empty() {
-                    errors.insert(0, summary);
-                    return Err(errors.join("\n"));
-                }
-                Ok(Done::Changed(summary))
+                let summary = (moved > 0).then(|| format!("Moved {moved} folder(s) to Recovery."));
+                Ok(rescan(app, summary, errors))
             }
-            Self::Restore(backup) => cleanup::restore(&backup)
-                .map(|_| Done::Changed("Folder restored to its original location.".into())),
-            Self::Purge(backup) => {
-                cleanup::purge(&backup)?;
-                Ok(Done::Changed(format!(
+            Self::Restore(backup) => recovered(
+                &backup.app,
+                "Restore folder",
+                backup.original.display().to_string(),
+                cleanup::restore(&backup),
+                "Folder restored to its original location.".into(),
+            ),
+            Self::Purge(backup) => recovered(
+                &backup.app,
+                "Delete permanently",
+                format!(
+                    "{} · {}",
+                    backup.original.display(),
+                    human_bytes(backup.bytes)
+                ),
+                cleanup::purge(&backup),
+                format!(
                     "Permanently deleted {} of quarantined files.",
                     human_bytes(backup.bytes)
-                )))
-            }
+                ),
+            ),
             Self::RemoveKey(app, item) => {
-                let current = inventory::list()?;
-                if still_installed(&app, &current) {
-                    return Err("Windows still lists this application. The key was kept.".into());
-                }
-                registry::remove(&app, &current, &item)?;
-                Ok(Done::Changed(
-                    "Registry key removed. Its verified backup is available below.".into(),
-                ))
+                let result = inventory::checked_list().and_then(|current| {
+                    if still_installed(&app, &current) {
+                        return Err(
+                            "Windows still lists this application. The key was kept.".into()
+                        );
+                    }
+                    registry::remove(&app, &current, &item)
+                });
+                let mut errors: Vec<_> =
+                    log_action(&app.name, "Back up and remove key", &item.path(), &result)
+                        .into_iter()
+                        .collect();
+                let notice = match result {
+                    Ok(()) => {
+                        Some("Registry key removed. Its verified backup is in Recovery.".into())
+                    }
+                    Err(e) => {
+                        errors.push(e);
+                        None
+                    }
+                };
+                Ok(rescan(app, notice, errors))
             }
-            Self::RestoreKey(backup) => {
-                registry::restore(&backup)?;
-                Ok(Done::Changed(
-                    "Registry key restored. Its backup was retained.".into(),
-                ))
-            }
+            Self::RestoreKey(backup) => recovered(
+                backup.item.name(),
+                "Restore key",
+                backup.item.path(),
+                registry::restore(&backup),
+                "Registry key restored. Its backup was retained.".into(),
+            ),
         }
     }
+}
+
+fn after_uninstall(app: Program, status: inventory::LaunchStatus) -> Done {
+    let reason = match status {
+        inventory::LaunchStatus::Finished => {
+            return rescan(
+                app,
+                Some("Uninstaller closed. Check that the program was removed.".into()),
+                vec![],
+            );
+        }
+        inventory::LaunchStatus::Stopped => {
+            "Stopped waiting. The vendor uninstaller may still be running. Finish it, then select Scan again."
+        }
+        inventory::LaunchStatus::Restart => {
+            "The uninstaller requested a restart. Restart Windows, then scan for this app by name."
+        }
+    };
+    Done::Scanned(Box::new(Report::paused(app, reason.into())), None, None)
 }
 
 #[cfg(test)]
@@ -313,6 +477,22 @@ mod tests {
             size_kb: kb,
             per_user: personal,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn interrupted_or_restart_required_uninstalls_pause_cleanup() {
+        for status in [
+            inventory::LaunchStatus::Stopped,
+            inventory::LaunchStatus::Restart,
+        ] {
+            let target = program("Example", 0, true);
+            let Done::Scanned(report, None, None) = after_uninstall(target.clone(), status) else {
+                panic!("Expected a paused scan");
+            };
+            assert_eq!(report.app, target);
+            assert!(report.blocked.is_some());
+            assert!(report.found.is_empty() && report.registry.is_empty());
         }
     }
 

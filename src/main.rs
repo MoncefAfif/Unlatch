@@ -2,6 +2,7 @@
 
 mod cleanup;
 mod desktop;
+mod history;
 mod icon_cache;
 mod icons;
 mod inventory;
@@ -22,8 +23,13 @@ use egui::{Context, TextureHandle};
 use inventory::Program;
 use model::{Catalog, Done, Job, Report};
 use std::{
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        atomic::AtomicBool,
+        mpsc::{self, Receiver},
+    },
     thread,
+    time::Instant,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -36,6 +42,7 @@ enum Page {
     Installed,
     Leftovers,
     Recovery,
+    History,
 }
 
 enum Dialog {
@@ -46,6 +53,7 @@ enum Dialog {
     Purge(Backup),
     RemoveKey(registry::Item),
     RestoreKey(registry::Backup),
+    ClearHistory,
     About,
     Error(String),
 }
@@ -53,6 +61,9 @@ enum Dialog {
 struct Task {
     result: Receiver<Result<Done, String>>,
     label: &'static str,
+    wait: Option<(Arc<AtomicBool>, Instant)>,
+    writing: bool,
+    close_requested: bool,
 }
 
 struct App {
@@ -67,6 +78,12 @@ struct App {
     scan: Option<Report>,
     selected: Vec<bool>,
     recovery_items: model::Recovery,
+    recovery_query: String,
+    largest_first: bool,
+    history: Vec<history::Event>,
+    history_query: String,
+    history_failed: bool,
+    scan_stale: bool,
     acknowledged: bool,
     reset_scroll: bool,
     #[cfg(feature = "preview")]
@@ -93,6 +110,12 @@ impl App {
             scan: None,
             selected: vec![],
             recovery_items: model::Recovery::default(),
+            recovery_query: String::new(),
+            largest_first: false,
+            history: vec![],
+            history_query: String::new(),
+            history_failed: false,
+            scan_stale: false,
             acknowledged: false,
             reset_scroll: true,
             #[cfg(feature = "preview")]
@@ -109,11 +132,12 @@ impl App {
                 found: vec![cleanup::sample_finding()],
                 registry: vec![registry::example().item],
                 warnings: vec![],
-                installed: false,
+                blocked: None,
             });
             app.set_apps(ctx, samples);
             app.recovery_items.folders.push(cleanup::sample_backup());
             app.recovery_items.registry.push(registry::example());
+            app.history = preview::history();
         }
         #[cfg(not(feature = "preview"))]
         app.start(ctx, Job::Refresh);
@@ -131,11 +155,18 @@ impl App {
             return;
         }
         self.notice = None;
+        let writing = job.writing();
+        let stop = Arc::new(AtomicBool::new(false));
+        let wait = matches!(job, Job::Uninstall(_)).then(|| (stop.clone(), Instant::now()));
+        if matches!(job, Job::History) {
+            self.history.clear();
+            self.history_failed = false;
+        }
         let label = job.label();
         let (tx, result) = mpsc::channel();
         let repaint = ctx.clone();
         thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(|| job.run()).unwrap_or_else(|_| {
+            let outcome = std::panic::catch_unwind(|| job.run(&stop)).unwrap_or_else(|_| {
                 Err(
                     "The background operation stopped unexpectedly. Refresh to check its status."
                         .into(),
@@ -144,7 +175,13 @@ impl App {
             let _ = tx.send(outcome);
             repaint.request_repaint();
         });
-        self.task = Some(Task { label, result });
+        self.task = Some(Task {
+            label,
+            result,
+            wait,
+            writing,
+            close_requested: false,
+        });
     }
 
     fn set_apps(&mut self, _ctx: &Context, apps: Vec<Program>) {
@@ -162,12 +199,23 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err("Background task disconnected.".into()),
         };
+        let writing = task.writing;
         self.task = None;
         match result {
-            Err(e) => self.dialog = Some(Dialog::Error(e)),
+            Err(e) => {
+                if self.page == Page::History {
+                    self.history_failed = true;
+                } else if writing && self.page == Page::Recovery {
+                    self.start(ctx, Job::Recovery);
+                }
+                self.dialog = Some(Dialog::Error(e));
+            }
             Ok(Done::List(apps)) => self.set_apps(ctx, apps),
             Ok(Done::Scanned(report, apps, status)) => {
-                self.set_apps(ctx, apps);
+                if let Some(apps) = apps {
+                    self.set_apps(ctx, apps);
+                }
+                self.scan_stale = false;
                 self.page = Page::Leftovers;
                 self.selected = vec![false; report.found.len()];
                 self.target.clone_from(&report.app.name);
@@ -175,9 +223,14 @@ impl App {
                 self.notice = status;
             }
             Ok(Done::Backups(entries)) => self.recovery_items = entries,
+            Ok(Done::History(events, notice)) => {
+                self.history = events;
+                self.history_failed = false;
+                self.notice = notice;
+            }
             Ok(Done::Changed(message)) => {
                 self.page = Page::Recovery;
-                self.scan = None;
+                self.scan_stale = self.scan.is_some();
                 self.start(ctx, Job::Recovery);
                 self.notice = Some(message);
             }

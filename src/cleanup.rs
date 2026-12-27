@@ -87,7 +87,7 @@ struct Roots {
     roaming: PathBuf,
 }
 
-#[cfg(feature = "preview")]
+#[cfg(any(test, feature = "preview"))]
 pub fn sample_finding() -> Finding {
     let sample = sample_backup();
     Finding {
@@ -99,9 +99,9 @@ pub fn sample_finding() -> Finding {
     }
 }
 
-pub fn scan(app: &Program) -> Result<Vec<Finding>, String> {
+pub fn scan_with_warnings(app: &Program) -> Result<(Vec<Finding>, Vec<String>), String> {
     Roots::current()
-        .and_then(|roots| roots.scan(app))
+        .map(|roots| roots.scan(app))
         .map_err(|e| e.to_string())
 }
 
@@ -111,7 +111,7 @@ pub fn quarantine(app: &Program, finding: &Finding) -> Result<Backup, String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn backups() -> Result<Vec<Backup>, String> {
+pub fn backups_with_warnings() -> Result<(Vec<Backup>, Vec<String>), String> {
     Roots::current()
         .and_then(|roots| roots.backups())
         .map_err(|e| e.to_string())
@@ -151,7 +151,20 @@ pub fn purge(backup: &Backup) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PROFILE: std::cell::OnceCell<PathBuf> = const { std::cell::OnceCell::new() };
+}
+
 pub(crate) fn known_folder(csidl: u32) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(profile) = TEST_PROFILE.with(|cell| cell.get().cloned()) {
+        return Ok(profile.join(if csidl == CSIDL_LOCAL_APPDATA {
+            "Local"
+        } else {
+            "Roaming"
+        }));
+    }
     let mut buf = [0; 260];
     // SAFETY: SHGetFolderPathW receives a MAX_PATH-sized UTF-16 buffer.
     let hr = unsafe {
@@ -310,21 +323,28 @@ impl Roots {
         }
     }
 
-    fn scan(&self, app: &Program) -> io::Result<Vec<Finding>> {
+    fn scan(&self, app: &Program) -> (Vec<Finding>, Vec<String>) {
         let mut result = vec![];
-        for (path, reason) in self.candidates(&app.name, &app.publisher) {
-            // Ignore missing, unreadable, linked or oversized trees.
-            if let Ok((identity, tree)) = inspect(&path) {
-                result.push(Finding {
+        let mut warnings = vec![];
+        let candidates = self.candidates(&app.name, &app.publisher);
+        if candidates.is_empty() {
+            warnings
+                .push("Skipped AppData. The app name is shared or unsafe as a folder name.".into());
+        }
+        for (path, reason) in candidates {
+            match inspect(&path) {
+                Ok((identity, tree)) => result.push(Finding {
                     path,
                     reason: reason.into(),
                     bytes: tree.bytes,
                     identity,
                     fingerprint: tree.fingerprint,
-                });
+                }),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => warnings.push(format!("Skipped {}. {e}", path.display())),
             }
         }
-        Ok(result)
+        (result, warnings)
     }
 
     fn vault(&self) -> PathBuf {
@@ -376,18 +396,28 @@ impl Roots {
         Ok(backup)
     }
 
-    fn read_backup(&self, slot: &Path) -> io::Result<Backup> {
+    // Pin the slot and data directory while checking the manifest and the
+    // current tree. Reading Recovery never requests deletion rights.
+    fn read_backup(&self, slot: &Path, movable: bool) -> io::Result<(Backup, File)> {
         let _slot = directory(slot, false)?;
-        let data = directory(&slot.join("data"), false)?;
+        check_slot(slot)?;
+        let path = slot.join("data");
+        let data = directory(&path, movable)?;
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(slot.join("manifest.json"))?;
         let mut backup = self.read_manifest(slot, &data, &file)?;
+        let tree = inspect_tree(&path, false)?;
         if backup.fingerprint.is_none() {
-            backup.fingerprint = Some(inspect_tree(&slot.join("data"), false)?.fingerprint);
+            backup.fingerprint = Some(tree.fingerprint);
         }
-        Ok(backup)
+        if !tree.matches(backup.bytes, backup.fingerprint) {
+            return Err(io::Error::other(
+                "The saved folder changed after quarantine.",
+            ));
+        }
+        Ok((backup, data))
     }
 
     fn read_manifest(&self, slot: &Path, data: &File, file: &File) -> io::Result<Backup> {
@@ -406,33 +436,45 @@ impl Roots {
         Ok(backup)
     }
 
-    fn backups(&self) -> io::Result<Vec<Backup>> {
+    fn backups(&self) -> io::Result<(Vec<Backup>, Vec<String>)> {
         let vault = self.vault();
         let _guard = match guard_path(&vault) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
             guard => guard?,
         };
         let mut result = vec![];
-        let mut damaged = false;
+        let mut warnings = vec![];
         for entry in fs::read_dir(&vault)? {
-            let entry = entry?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    warnings.push(format!(
+                        "Could not read an entry in {}. {e}",
+                        vault.display()
+                    ));
+                    continue;
+                }
+            };
+            let path = entry.path();
             if !valid_id(&entry.file_name().to_string_lossy()) {
+                if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    warnings.push(format!(
+                        "Unrecognized folder {}. Inspect it with Open storage.",
+                        path.display()
+                    ));
+                }
                 continue;
             }
-            match self.read_backup(&entry.path()) {
-                Ok(backup) => result.push(backup),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(_) => damaged = true,
+            match self.read_backup(&path, false) {
+                Ok((backup, _)) => result.push(backup),
+                Err(e) => warnings.push(format!(
+                    "Unverified backup at {}. {e} Inspect it with Open storage.",
+                    path.display()
+                )),
             }
         }
-        if result.is_empty() && damaged {
-            return Err(io::Error::other(format!(
-                "Unrecognized backup. Inspect {} manually.",
-                vault.display()
-            )));
-        }
         result.sort_by(|a, b| b.id.cmp(&a.id));
-        Ok(result)
+        Ok((result, warnings))
     }
 
     fn restore(&self, backup: &Backup) -> io::Result<()> {
@@ -441,23 +483,16 @@ impl Roots {
         }
         let slot = self.vault().join(&backup.id);
         let slot_guard = guard_path(&slot)?;
-        if self.read_backup(&slot)? != *backup {
-            return Err(io::Error::other("The backup changed. Refresh the list."));
-        }
+        self.validate(&backup.app, &backup.publisher, &backup.original)?;
         let _parents = guard_parents(&backup.original)?;
         if backup.original.try_exists()? {
             return Err(io::Error::other(
                 "The original path already exists. Nothing was overwritten.",
             ));
         }
-        let data = slot.join("data");
-        let source = directory(&data, true)?;
-        if identity(&source)? != backup.identity
-            || !inspect_tree(&data, false)?.matches(backup.bytes, backup.fingerprint)
-        {
-            return Err(io::Error::other(
-                "The saved folder changed. Restore it manually.",
-            ));
+        let (stored, source) = self.read_backup(&slot, true)?;
+        if stored != *backup {
+            return Err(io::Error::other("The backup changed. Refresh the list."));
         }
         move_folder(&source, &backup.original)?;
         // Restore only removes our metadata and an empty slot.
@@ -477,14 +512,7 @@ impl Roots {
         let _vault = guard_path(&vault)?;
         let slot = vault.join(&backup.id);
         let slot_handle = deletion_handle(&slot, true, false)?;
-        for item in fs::read_dir(&slot)? {
-            let name = item?.file_name();
-            if name != "manifest.json" && name != "data" {
-                return Err(io::Error::other(
-                    "Unexpected files in this recovery slot. Inspect it manually.",
-                ));
-            }
-        }
+        check_slot(&slot)?;
         let manifest = deletion_handle(&slot.join("manifest.json"), false, true)?;
         let path = slot.join("data");
         let data = deletion_handle(&path, true, false)?;
@@ -517,6 +545,28 @@ impl Roots {
 }
 
 const MANIFEST_LIMIT: u64 = 64 * 1024;
+
+fn check_slot(slot: &Path) -> io::Result<()> {
+    let mut manifest = false;
+    let mut data = false;
+    for item in fs::read_dir(slot)? {
+        let name = item?.file_name();
+        if name == "manifest.json" {
+            manifest = true;
+        } else if name == "data" {
+            data = true;
+        } else {
+            return Err(io::Error::other("Unexpected files in this recovery slot."));
+        }
+    }
+    if !manifest {
+        return Err(io::Error::other("Missing manifest.json."));
+    }
+    if !data {
+        return Err(io::Error::other("Missing data folder."));
+    }
+    Ok(())
+}
 
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -558,10 +608,12 @@ fn directory(path: &Path, movable: bool) -> io::Result<File> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_dir()
-        || linked(&meta)
-        || (movable && meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0)
-    {
+    if linked(&meta) {
+        return Err(io::Error::other(
+            "The path contains a link or reparse point.",
+        ));
+    }
+    if !meta.is_dir() || (movable && meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0) {
         return Err(io::Error::other("Expected an ordinary directory."));
     }
     Ok(file)
@@ -599,10 +651,19 @@ fn inspect(path: &Path) -> io::Result<(Identity, Tree)> {
     if folder.metadata()?.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0 {
         return Err(io::Error::other("System folder."));
     }
-    Ok((identity(&folder)?, inspect_tree(path, false)?))
+    // Only missing candidate folders are expected. Once a folder has been
+    // opened, a disappearing child means the scan did not finish.
+    let tree = inspect_tree(path, false).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            io::Error::other("An item disappeared during inspection. Scan again.")
+        } else {
+            e
+        }
+    })?;
+    Ok((identity(&folder)?, tree))
 }
 
-fn deletion_handle(path: &Path, directory: bool, read: bool) -> io::Result<File> {
+pub(crate) fn deletion_handle(path: &Path, directory: bool, read: bool) -> io::Result<File> {
     let file = OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES | if read { FILE_READ_DATA } else { 0 })
         .share_mode(FILE_SHARE_READ)
@@ -624,7 +685,7 @@ fn deletion_handle(path: &Path, directory: bool, read: bool) -> io::Result<File>
     Ok(file)
 }
 
-fn delete_open(file: File) -> io::Result<()> {
+pub(crate) fn delete_open(file: File) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: the file stays open through the call, which takes an input
     // FILE_DISPOSITION_INFO. Dropping the handle completes deletion.
@@ -668,7 +729,9 @@ fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
         let mut children = Vec::new();
         for entry in fs::read_dir(path)? {
             if walk.remaining == 0 || depth == 0 {
-                return Err(io::Error::other("Folder exceeds the scan limits."));
+                return Err(io::Error::other(
+                    "Folder exceeds the scan limit of 100,000 items or 64 levels.",
+                ));
             }
             walk.remaining -= 1;
             children.push(entry?.file_name());
@@ -736,9 +799,13 @@ fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
     })
 }
 
-// Rename the open directory itself, never whatever currently occupies a path.
-// A zeroed ReplaceIfExists forbids overwrites even if a target appears mid-move.
+// Folder moves never overwrite, even if a target appears mid-move.
 fn move_folder(source: &File, destination: &Path) -> io::Result<()> {
+    rename_handle(source, destination, false)
+}
+
+// Rename the open object itself, never whatever currently occupies a path.
+pub(crate) fn rename_handle(source: &File, destination: &Path, replace: bool) -> io::Result<()> {
     let name: Vec<_> = destination.as_os_str().encode_wide().collect();
     if name.len() > 32_760 || name.contains(&0) {
         return Err(io::Error::other("Unsupported destination path."));
@@ -750,6 +817,7 @@ fn move_folder(source: &File, destination: &Path) -> io::Result<()> {
     // SAFETY: the zeroed allocation has pointer alignment and room for the full
     // header plus UTF-16 payload. Both the buffer and handle outlive the call.
     let ok = unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace;
         (*info).FileNameLength = name_bytes as u32;
         let target = info
             .cast::<u8>()
@@ -811,6 +879,18 @@ mod tests {
         }
     }
 
+    fn scan_clean(roots: &Roots, app: &Program) -> Vec<Finding> {
+        let (found, warnings) = roots.scan(app);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        found
+    }
+
+    fn verified_backups(roots: &Roots) -> Vec<Backup> {
+        let (backups, warnings) = roots.backups().unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        backups
+    }
+
     #[test]
     #[ignore = "Local timing benchmark using disposable 1 MiB folders"]
     fn bench_quarantine() {
@@ -825,7 +905,7 @@ mod tests {
             for index in 0..32 {
                 fs::write(folder.join(format!("sample-{index:02}.bin")), &payload).unwrap();
             }
-            let finding = roots.scan(&app).unwrap().remove(0);
+            let finding = scan_clean(&roots, &app).remove(0);
             assert_eq!(finding.path, folder);
             assert_eq!(finding.bytes, 1024 * 1024);
 
@@ -853,13 +933,127 @@ mod tests {
         fs::create_dir(roots.local.join("Sample App Pro")).unwrap();
         fs::create_dir_all(roots.roaming.join("Example Co/Sample App")).unwrap();
         app.name.push_str(" (x64)");
-        let found = roots.scan(&app).unwrap();
+        let found = scan_clean(&roots, &app);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].bytes, 3);
         assert_eq!(found[1].path, roots.roaming.join("Example Co/Sample App"));
         app.publisher.clear();
-        assert_eq!(roots.scan(&app).unwrap().len(), 1);
+        assert_eq!(scan_clean(&roots, &app).len(), 1);
         assert!(!roots.vault().exists());
+    }
+
+    #[test]
+    #[ignore = "integration with live read-only inventory and a disposable profile"]
+    fn cleanup_jobs_reconcile_partial_moves_and_history() {
+        use crate::model::{Done, Job};
+        // The isolated thread exits with its test-only profile override.
+        std::thread::spawn(|| {
+            let app = Program {
+                name: format!("Unlatch Fixture {}", std::process::id()),
+                publisher: "Northwind Tools".into(),
+                ..Default::default()
+            };
+            let dir = std::env::temp_dir().join(format!(
+                "ul-flow-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&dir).unwrap();
+            TEST_PROFILE.with(|cell| cell.set(dir.clone()).unwrap());
+            let roots = Roots::current().unwrap();
+            assert_eq!(roots.local, dir.join("Local"));
+            assert_eq!(roots.roaming, dir.join("Roaming"));
+            let first = roots.local.join(&app.name);
+            let second = roots.roaming.join(&app.publisher).join(&app.name);
+            for path in [&first, &second] {
+                fs::create_dir_all(path).unwrap();
+                fs::write(path.join("sample.txt"), b"original").unwrap();
+            }
+            let run = |job: Job| job.run(&std::sync::atomic::AtomicBool::new(false)).unwrap();
+            let Done::Scanned(before, _, _) = run(Job::Scan(app.clone())) else {
+                panic!()
+            };
+            assert!(before.blocked.is_none(), "{:?}", before.blocked);
+            assert_eq!(before.found.len(), 2);
+            fs::write(second.join("sample.txt"), b"changed since scan").unwrap();
+            let Done::Scanned(after, _, Some(_)) = run(Job::Move(app.clone(), before.found)) else {
+                panic!()
+            };
+            assert_eq!(after.app.publisher, app.publisher);
+            assert_eq!(after.found.len(), 1);
+            assert_eq!(after.found[0].path, second);
+            assert!(
+                after
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(&second.display().to_string()))
+            );
+            assert!(!first.exists());
+            let Done::History(events, _) = run(Job::History) else {
+                panic!()
+            };
+            assert_eq!(events.len(), 2);
+            assert!(!events[0].success && events[1].success);
+            let Done::Backups(recovery) = run(Job::Recovery) else {
+                panic!()
+            };
+            assert_eq!(recovery.folders.len(), 1);
+            run(Job::ClearHistory);
+            run(Job::Restore(recovery.folders[0].clone()));
+            assert_eq!(fs::read(first.join("sample.txt")).unwrap(), b"original");
+            run(Job::Move(app, after.found));
+            let Done::Backups(mut recovery) = run(Job::Recovery) else {
+                panic!()
+            };
+            assert_eq!(recovery.folders.len(), 1);
+            assert_eq!(recovery.folders[0].original, second);
+            run(Job::Purge(recovery.folders.pop().unwrap()));
+            let Done::History(events, _) = run(Job::History) else {
+                panic!()
+            };
+            assert_eq!(events.len(), 3);
+            assert!(events.iter().all(|e| e.success));
+            assert_eq!(events[0].action, "Delete permanently");
+            assert_eq!(events[2].action, "Restore folder");
+            assert!(backups_with_warnings().unwrap().0.is_empty());
+            fs::remove_dir_all(dir).unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn partial_scan_explains_skips_without_reporting_absent_folders() {
+        let (_temp, roots, app) = Fixture::new();
+        let ordinary_file = roots.roaming.join(&app.name);
+        fs::write(&ordinary_file, b"keep").unwrap();
+        let too_deep = roots.roaming.join(&app.publisher).join(&app.name);
+        let nested = (0..65).fold(too_deep.clone(), |path, _| path.join("d"));
+        fs::create_dir_all(nested).unwrap();
+
+        let (found, warnings) = roots.scan(&app);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, roots.local.join(&app.name));
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains(&ordinary_file.display().to_string()));
+        assert!(warnings[0].contains("ordinary directory"));
+        assert!(warnings[1].contains(&too_deep.display().to_string()));
+        assert!(warnings[1].contains("64 levels"));
+        assert_eq!(fs::read(ordinary_file).unwrap(), b"keep");
+        assert!(!roots.vault().exists());
+    }
+
+    #[test]
+    fn shared_app_names_explain_why_no_folders_were_scanned() {
+        let (_temp, roots, mut app) = Fixture::new();
+        app.publisher.clone_from(&app.name);
+        let (found, warnings) = roots.scan(&app);
+        assert!(found.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("shared"));
     }
 
     #[test]
@@ -906,23 +1100,23 @@ mod tests {
     #[test]
     fn round_trip_preserves_content_and_refuses_overwrites() {
         let (_temp, roots, app) = Fixture::new();
-        let found = roots.scan(&app).unwrap().remove(0);
+        let found = scan_clean(&roots, &app).remove(0);
         let backup = roots.quarantine(&app, &found).unwrap();
         assert!(!found.path.exists());
-        assert_eq!(roots.backups().unwrap(), vec![backup.clone()]);
+        assert_eq!(verified_backups(&roots), vec![backup.clone()]);
         fs::create_dir(&found.path).unwrap();
         assert!(roots.restore(&backup).is_err());
-        assert_eq!(roots.backups().unwrap().len(), 1);
+        assert_eq!(verified_backups(&roots).len(), 1);
         fs::remove_dir(&found.path).unwrap();
         roots.restore(&backup).unwrap();
         assert_eq!(fs::read(found.path.join("settings/data")).unwrap(), b"abc");
-        assert!(roots.backups().unwrap().is_empty());
+        assert!(verified_backups(&roots).is_empty());
     }
 
     #[test]
     fn stale_finding_rejects_replacement_even_with_equal_size() {
         let (_temp, roots, app) = Fixture::new();
-        let mut found = roots.scan(&app).unwrap().remove(0);
+        let mut found = scan_clean(&roots, &app).remove(0);
         fs::rename(&found.path, roots.local.join("Previous")).unwrap();
         fs::create_dir(&found.path).unwrap();
         fs::write(found.path.join("other"), b"xyz").unwrap();
@@ -933,9 +1127,64 @@ mod tests {
     }
 
     #[test]
+    fn recovery_lists_good_backups_alongside_damaged_and_incomplete_slots() {
+        let (_temp, roots, app) = Fixture::new();
+        let found = scan_clean(&roots, &app).remove(0);
+        let good = roots.quarantine(&app, &found).unwrap();
+        let missing = roots.vault().join("a".repeat(32));
+        let corrupt = roots.vault().join("b".repeat(32));
+        let incomplete = roots.vault().join("c".repeat(32));
+        for slot in [&missing, &corrupt] {
+            fs::create_dir_all(slot.join("data")).unwrap();
+            fs::write(slot.join("data/keep"), b"untouched").unwrap();
+        }
+        fs::write(corrupt.join("manifest.json"), b"{").unwrap();
+        fs::create_dir(&incomplete).unwrap();
+        fs::write(incomplete.join("manifest.json"), b"{}").unwrap();
+
+        let (backups, warnings) = roots.backups().unwrap();
+        assert_eq!(backups, vec![good.clone()]);
+        assert_eq!(warnings.len(), 3);
+        for slot in [&missing, &corrupt, &incomplete] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains(&slot.display().to_string()))
+            );
+        }
+        assert!(warnings.iter().any(|w| w.contains("Missing manifest.json")));
+        assert!(warnings.iter().any(|w| w.contains("Missing data folder")));
+
+        roots.restore(&good).unwrap();
+        let (backups, warnings) = roots.backups().unwrap();
+        assert!(backups.is_empty());
+        assert_eq!(warnings.len(), 3);
+        assert!(guard_path(&roots.vault()).is_ok());
+        for slot in [&missing, &corrupt] {
+            assert_eq!(fs::read(slot.join("data/keep")).unwrap(), b"untouched");
+        }
+    }
+
+    #[test]
+    fn changed_data_is_withheld_even_if_the_manifest_parses() {
+        let (_temp, roots, app) = Fixture::new();
+        let found = scan_clean(&roots, &app).remove(0);
+        let backup = roots.quarantine(&app, &found).unwrap();
+        let path = roots.vault().join(&backup.id).join("data/settings/data");
+        fs::write(&path, b"changed").unwrap();
+        let (backups, warnings) = roots.backups().unwrap();
+        assert!(backups.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("changed"));
+        assert!(roots.restore(&backup).is_err());
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"changed");
+    }
+
+    #[test]
     fn rejects_changed_manifests_and_traversal_ids() {
         let (_temp, roots, app) = Fixture::new();
-        let found = roots.scan(&app).unwrap().remove(0);
+        let found = scan_clean(&roots, &app).remove(0);
         let mut backup = roots.quarantine(&app, &found).unwrap();
         let slot = roots.vault().join(&backup.id);
         backup.original = roots.local.join("../forged");
@@ -944,7 +1193,10 @@ mod tests {
             serde_json::to_vec(&backup).unwrap(),
         )
         .unwrap();
-        assert!(roots.backups().is_err());
+        let (backups, warnings) = roots.backups().unwrap();
+        assert!(backups.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(&backup.id));
         assert!(roots.restore(&backup).is_err());
         assert!(roots.purge(&backup).is_err());
         backup.id = "../forged".into();
@@ -958,7 +1210,7 @@ mod tests {
         let (_temp, roots, app) = Fixture::new();
         fs::create_dir_all(roots.roaming.join("Sample App")).unwrap();
         fs::write(roots.roaming.join("Sample App/other"), b"keep").unwrap();
-        let findings = roots.scan(&app).unwrap();
+        let findings = scan_clean(&roots, &app);
         let first = roots.quarantine(&app, &findings[0]).unwrap();
         let other = roots.quarantine(&app, &findings[1]).unwrap();
         fs::create_dir(&first.original).unwrap();
@@ -970,7 +1222,7 @@ mod tests {
             fs::read(first.original.join("new")).unwrap(),
             b"reinstalled"
         );
-        assert_eq!(roots.backups().unwrap(), vec![other.clone()]);
+        assert_eq!(verified_backups(&roots), vec![other.clone()]);
         roots.restore(&other).unwrap();
         assert_eq!(fs::read(other.original.join("other")).unwrap(), b"keep");
     }
@@ -978,7 +1230,7 @@ mod tests {
     #[test]
     fn purge_rejects_unknown_files_and_equal_size_replacements() {
         let (_temp, roots, app) = Fixture::new();
-        let found = roots.scan(&app).unwrap().remove(0);
+        let found = scan_clean(&roots, &app).remove(0);
         let backup = roots.quarantine(&app, &found).unwrap();
         let slot = roots.vault().join(&backup.id);
         let item = slot.join("data/settings/data");
@@ -998,7 +1250,7 @@ mod tests {
     fn purge_preflights_hard_links_and_locked_files_before_deleting_anything() {
         let (_temp, roots, app) = Fixture::new();
         fs::write(roots.local.join("Sample App/first"), b"keep").unwrap();
-        let found = roots.scan(&app).unwrap().remove(0);
+        let found = scan_clean(&roots, &app).remove(0);
         let backup = roots.quarantine(&app, &found).unwrap();
         let data = roots.vault().join(&backup.id).join("data");
         let item = data.join("settings/data");
@@ -1021,7 +1273,7 @@ mod tests {
     #[test]
     fn older_manifests_are_rechecked_against_the_reviewed_tree() {
         let (_temp, roots, app) = Fixture::new();
-        let found = roots.scan(&app).unwrap().remove(0);
+        let found = scan_clean(&roots, &app).remove(0);
         let mut backup = roots.quarantine(&app, &found).unwrap();
         let slot = roots.vault().join(&backup.id);
         backup.fingerprint = None;
@@ -1030,14 +1282,14 @@ mod tests {
             serde_json::to_vec(&backup).unwrap(),
         )
         .unwrap();
-        let reviewed = roots.backups().unwrap().remove(0);
+        let reviewed = verified_backups(&roots).remove(0);
         assert!(reviewed.fingerprint.is_some());
         let item = slot.join("data/settings/data");
         fs::rename(&item, roots.local.join("previous")).unwrap();
         fs::write(&item, b"xyz").unwrap();
         assert!(roots.purge(&reviewed).is_err());
         assert_eq!(fs::read(&item).unwrap(), b"xyz");
-        let reviewed = roots.backups().unwrap().remove(0);
+        let reviewed = verified_backups(&roots).remove(0);
         roots.purge(&reviewed).unwrap();
         assert!(!slot.exists());
     }

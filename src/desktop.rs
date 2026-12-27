@@ -166,6 +166,12 @@ impl ApplicationHandler<Instant> for Host {
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
+            WindowEvent::CloseRequested if self.app.task.as_ref().is_some_and(|t| t.writing) => {
+                if let Some(task) = &mut self.app.task {
+                    task.close_requested = true;
+                    self.ctx.request_repaint();
+                }
+            }
             WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
             WindowEvent::RedrawRequested => self.draw(events),
             _ => {
