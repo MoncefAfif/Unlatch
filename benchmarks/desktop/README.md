@@ -13,6 +13,8 @@ Each cell shows the median followed by the minimum and maximum of six measured r
 | Responsive window, ms | 698 (589–1,226) | 648 (564–1,138) |
 | Working set at 5 s, MiB | 106.6 (48.9–110.0) | 38.0 (36.9–40.2) |
 | Mean CPU in first 5 s, % of machine | 1.50 (1.15–1.72) | 5.59 (3.55–6.45) |
+| Launch to all 296 uninstall entries, ms | 322 (242–541) | 7,634 (3,695–8,385) |
+| First to last distinct entry, ms | 29.9 (13.6–68.3) | 6,946.2 (2,996.9–7,645.9) |
 
 ![All six paired observations for each metric, with Unlatch running first in odd pairs and Revo first in even pairs](../../assets/trials.svg)
 
@@ -28,9 +30,34 @@ The runner opened one app at a time. Pair 0 warmed the caches and was excluded. 
 
 The `SCAN` lines in the resource log are diagnostics taken **after** each resource sample. Activity in that 2.5-second interval could still be part of startup. In a separate check after the apps settled, a posted F5 produced no observed registry opens in Revo during seven 15-second windows. We excluded every F5 timing for both products.
 
+### Initial installed-program scan
+
+[Original trace summary](launch.txt) · [Six measured pairs](scan.csv) · [Windows collector](LaunchScan.cpp)
+
+![Times and durations of the registry scans for all six pairs, with pairs 1, 4 and 5 marked for the quiet-period check](../../assets/inventory.svg)
+
+The scan test used fresh processes in a separate series, with the same elevation and alternating order as the resource test. Pair 0 was a warm-up. A Windows Event Tracing (ETW) session started before each launch. The collector filtered events by process ID, recorded successful registry key opens and used the event timestamps for timing. It saved counts and timings only. No app names from the inventory, registry paths, values or screenshots are in the logs.
+
+**What counted.** Before launch, the collector indexed 296 distinct uninstall subkey names with a string `DisplayName` longer than the terminator. It checked both current-user and machine registrations, including 32-bit views. Identical names across views counted once. The count includes registrations an app may hide. It therefore differs from the 135 visible apps in the [separate component test](../README.md#unlatch-timings).
+
+An event qualified if it gave a path under an uninstall root or a relative name with an observed uninstall root as its parent. Every measured process opened all 296 indexed names with zero reported trace loss. Unlatch made 296 matching opens per launch, Revo 592. Reopening a name did not advance the count.
+
+- **Launch to all entries** (`covered_ms`) starts immediately before process creation and ends when the app first opens the last distinct indexed entry. Unlatch can access the registry before its window responds. Revo can keep reading after its window responds.
+- **First to last distinct entry** (`span_ms`) uses the same endpoint and starts with the first matching open (`first_ms`). This elapsed time includes any intervening work. The two measurements overlap.
+- **Scope.** Opening a key does not prove the app read every value or displayed the entry. The timings cannot tell us when the full list was ready, whether the apps performed equal work or how quickly they could find leftovers after an uninstall.
+
+**Quiet-period check.** The runner tried to observe two seconds without a matching open and one second of low CPU activity. It rechecked the timestamps after flushing pending ETW events. Revo trials 1, 4 and 5 had only 1.98, 1.60 and 1.82 seconds respectively after the final matching open. Their original validity flags remain zero in the log and `collector_valid` column.
+
+For the first-access measurements above we used all six pairs because each process had already opened the entire independently indexed set. A later repeat cannot change when each name was first opened. We did not use these runs to estimate when activity ended. The table below also gives the medians for pairs 2, 3 and 6 alone, which passed the full quiet check in both apps.
+
+| Pairs passing both checks | Unlatch | Revo Free Portable |
+| --- | ---: | ---: |
+| Launch to all 296 entries | 314 ms | 7,489 ms |
+| First to last distinct entry | 31.2 ms | 6,795.6 ms |
+
 ## Reproduce the charts
 
-From the repository root, use Python 3.10 or newer. The scripts need only the standard library. [analyze.py](analyze.py) validates the logs and rebuilds the CSV file. [charts.py](charts.py) reads the same logs and redraws both SVGs.
+From the repository root, use Python 3.10 or newer. The scripts need only the standard library. [analyze.py](analyze.py) validates the logs and rebuilds the CSVs. [charts.py](charts.py) reads the same logs and redraws all three SVGs.
 
 ```powershell
 python benchmarks/desktop/analyze.py
@@ -46,14 +73,16 @@ Use an isolated Windows x64 desktop with a representative inventory. Review the 
 
    ```bat
    cl /nologo /std:c++17 /EHsc /O2 /MT /W4 Measure.cpp
+   cl /nologo /std:c++17 /EHsc /O2 /MT /W4 LaunchScan.cpp
    ```
 
 3. Close other instances of both apps. In an elevated terminal in that directory, run each test once and let it finish. Leave the windows alone. The runners check SHA-256 digests, open and close the apps, and measure the processes. The resource runner also posts F5 to its own test windows. No uninstaller, backup or deletion action is selected.
 
    ```powershell
    .\Measure.exe pair
+   .\LaunchScan.exe pair
    ```
 
-4. Use the completed `trial-*.txt` log in a separate copy of this benchmark directory as `raw.txt`. Regenerate the CSV and charts there. Adjust the graph bounds if necessary. Different hardware, caching, security software, registry contents, window sizes and background tasks can produce very different results.
+4. Use the completed `trial-*.txt` and `launch-*.txt` logs in a separate copy of this benchmark directory as `raw.txt` and `launch.txt`. Regenerate the CSVs and charts there. Adjust the graph bounds if necessary. Different hardware, caching, security software, registry contents, window sizes and background tasks can produce very different results.
 
 For the excluded refresh diagnostic, [ListScan.cpp](ListScan.cpp) builds separately with the same compiler flags. Its [log](refresh-check.txt) records aggregate counts only. It is optional and does not contribute to the charts.

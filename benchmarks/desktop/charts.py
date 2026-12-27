@@ -5,7 +5,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 import sys
 
-from analyze import APPS, HERE, resources
+from analyze import APPS, HERE, resources, scans
 
 INK = "#191c36"
 MUTED = "#505872"
@@ -56,7 +56,7 @@ def render(panels, individual):
             for n in range(5):
                 at = left + n * span/4
                 rect(at, y+86, 1.4, 143, "#e4e7f2")
-                label(at, y+251, f"{limit*n/4:g}", 16, 500, MUTED, "middle")
+                label(at, y+251, f"{limit*n/4:,g}", 16, 500, MUTED, "middle")
             for k in range(6):
                 yy = y+99+23*k
                 label(x+24, yy+6, str(k+1), 16, 500, MUTED)
@@ -71,15 +71,54 @@ def render(panels, individual):
                 label(x+23, yy+7, APPS[app], 19, 600)
                 rect(x+112, yy-11, 239, 22, "#eceef7", 4)
                 rect(x+112, yy-11, 239*v/max(values), 22, COLORS[app], 4)
-                label(x+480, yy+7, f"{v:.{decimals}f}{unit}", 20, 700, INK, "end")
-    rect(550, y, 502, 267 if individual else 202, "#ffffff", 16)
-    label(573, y+40, "Installed-program refresh", 25, 700)
-    label(573, y+82, "No comparable timing", 21, 600, MUTED)
-    label(573, y+120, "F5 produced no registry opens in Revo", 19, 400, MUTED)
-    label(573, y+148, "within the 15-second observation window.", 19, 400, MUTED)
+                label(x+480, yy+7, f"{v:,.{decimals}f}{unit}", 20, 700, INK, "end")
     label(35, height-23, "Each row is one pair. Unlatch ran first in odd pairs, Revo first in even pairs."
           if individual else "Bars start at zero. Each metric has its own scale. Lower values mean less time, memory or CPU.",
           18, 400, MUTED)
+    out.append("</g></svg>")
+    svg = "\n".join(out) + "\n"
+    ElementTree.fromstring(svg)
+    return svg
+
+
+def timeline(scan):
+    """Show the measured interval on one time axis and print its duration."""
+    count = scan[0]["common"]
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="492" '
+           'viewBox="0 0 1080 492" role="img" aria-labelledby="title desc">',
+           f'<title id="title">Opening {count} uninstall entries at launch</title>',
+           '<desc id="desc">Each segment starts at the first indexed entry and ends at the first '
+           'open of the last distinct entry. Duration is listed for both apps in milliseconds.</desc>',
+           '<rect width="1080" height="492" rx="24" fill="#f4f5fc"/>',
+           '<rect x="27" y="104" width="1026" height="328" rx="16" fill="white"/>',
+           f'<g font-family="{FONT}">']
+
+    def text(x, y, value, size=18, weight=400, color=MUTED, anchor="start"):
+        out.append(f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" '
+                   f'fill="{color}" text-anchor="{anchor}">{escape(value)}</text>')
+
+    text(34, 47, f"Opening {count} uninstall entries at launch", 30, 700, INK)
+    text(35, 80, "Each line starts at the first entry and ends when the app has opened every entry once.", 19)
+    text(49, 140, "Pair", 18, 600)
+    text(119, 140, "Time since launch", 18, 600)
+    text(888, 140, "Unlatch", 19, 700, COLORS[0], "end")
+    text(1024, 140, "Revo", 19, 700, COLORS[1], "end")
+    for tick in range(0, 11, 2):
+        x = 119 + tick * 60
+        out.append(f'<path d="M{x} 155v233" stroke="#e0e4f2" stroke-width="1.5"/>')
+        text(x, 414, f"{tick} s", 17, 500, anchor="middle")
+    for i in range(6):
+        y = 173 + i*39
+        rows = [next(r for r in scan if r["app"] == app and int(r["pair"]) == i+1) for app in APPS]
+        flag = "*" if any(r["collector_valid"] == "0" for r in rows) else ""
+        text(60, y+6, f"{i+1}{flag}", 18, 600, INK)
+        for a, row in enumerate(rows):
+            start, end = [119 + float(row[col]) * .06 for col in ("first_ms", "covered_ms")]
+            if not 119 <= start < end <= 719:
+                raise ValueError("Scan outside chart range")
+            out.append(f'<path d="M{start:.3f} {y}H{end:.3f}" stroke="{COLORS[a]}" stroke-width="11"/>')
+            text((888, 1024)[a], y+6, f"{float(row['span_ms']):,.1f} ms", 19, 600, COLORS[a], "end")
+    text(35, 470, "* The trace covered all entries, but one app missed the two-second quiet check after its final open.")
     out.append("</g></svg>")
     svg = "\n".join(out) + "\n"
     ElementTree.fromstring(svg)
@@ -90,11 +129,13 @@ def series(rows, column, scale=1):
     return [[float(r[column])/scale for r in rows if r["app"] == app] for app in APPS]
 
 
-def panels(desktop, individual):
+def panels(desktop, scan, individual):
     specs = [
         ("Startup", "First responsive window", desktop, "launch_ms", 1, " ms", 0, 1400),
         ("RAM at 5 seconds", "Main process working set", desktop, "working_set_bytes", 2**20, " MiB", 1, 120),
         ("CPU over 5 seconds", "Average share of total CPU capacity", desktop, "cpu_pct", 1, "%", 2, 8),
+        ("Installed-program scan", f"Launch to opening all {scan[0]['common']} registry entries",
+         scan, "covered_ms", 1, " ms", 0, 10000),
     ]
     for title, desc, rows, col, divisor, unit, precision, upper in specs:
         data = series(rows, col, divisor)
@@ -107,6 +148,8 @@ def panels(desktop, individual):
 if __name__ == "__main__":
     output = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parents[1]/"assets"
     desktop = resources(HERE/"raw.txt")
+    scan = scans(HERE/"launch.txt")
     for name, individual in [("desktop", False), ("trials", True)]:
-        svg = render(panels(desktop, individual), individual)
+        svg = render(panels(desktop, scan, individual), individual)
         (output/f"{name}.svg").write_bytes(svg.encode("utf-8"))
+    (output/"inventory.svg").write_bytes(timeline(scan).encode("utf-8"))

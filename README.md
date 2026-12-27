@@ -28,24 +28,30 @@ If you want a small portable app for Windows desktop programs, Unlatch gives you
 
 We ran both x64 releases on the same Windows 11 PC. In all six pairs, **Unlatch used less CPU** over the first five seconds and **Revo used less RAM** at the five-second mark. Revo’s median startup was 50 ms quicker, but the times varied by hundreds of milliseconds between runs.
 
-![Startup, RAM and CPU in six launches per app. No valid refresh comparison was observed.](assets/desktop.svg)
+![Medians for startup, RAM, CPU and time from launch to open 296 installed-program registry entries](assets/desktop.svg)
 
 | Median of six runs | Unlatch 0.2.0 | Revo Free Portable 2.7.5 |
 | --- | ---: | ---: |
 | Startup to a responsive window | 698 ms | 648 ms |
 | RAM at 5 seconds (working set) | 106.6 MiB | 38.0 MiB |
 | CPU over the first 5 seconds | 1.50% | 5.59% |
+| Launch to opening all 296 uninstall entries | 322 ms | 7,634 ms |
+| First to last distinct entry opened | 29.9 ms | 6,946.2 ms |
 
-**Scanning speed remains unverified.** F5 triggered registry access in Unlatch, but the same test produced no observed registry opens in Revo, even with 15 seconds per attempt. We excluded both refresh timings. The test did not measure post-uninstall leftover detection.
+**What the scan measures.** In a separate set of six paired launches, both apps opened all 296 indexed uninstall entries. Unlatch reached the last distinct entry sooner in every pair. The last two rows share an endpoint. They measure registry access during startup, which can include other work between reads. They don’t measure when the list finished drawing or how quickly either product finds leftovers after an uninstall.
+
+Three Revo runs fell short of the two-second quiet period after the final registry open. All 296 entries had already been opened. Using only the three pairs that passed both quiet checks, median time from launch was **314 ms for Unlatch and 7,489 ms for Revo**.
 
 <details>
-<summary>See all six pairs for each metric</summary>
+<summary>See all six pairs and the scan timeline</summary>
 
-![Individual results for six paired runs of Unlatch and Revo, showing the spread in startup time and resource use](assets/trials.svg)
+![Individual results for six paired runs per metric, including launch to all 296 entries](assets/trials.svg)
+
+![Timing of the first and last distinct entry in each scan. Pairs 1, 4 and 5 missed the final quiet check in Revo.](assets/inventory.svg)
 
 </details>
 
-[Method and raw data](benchmarks/desktop/README.md) · [Launch samples](benchmarks/desktop/desktop.csv) · [Refresh diagnostics](benchmarks/desktop/refresh-check.txt)
+[Method and raw data](benchmarks/desktop/README.md) · [Launch samples](benchmarks/desktop/desktop.csv) · [Scan samples](benchmarks/desktop/scan.csv)
 
 ## Unlatch component timings
 

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="492" viewBox="0 0 1080 492" role="img" aria-labelledby="title desc">
+<title id="title">Opening 296 uninstall entries at launch</title>
+<desc id="desc">Each segment starts at the first indexed entry and ends at the first open of the last distinct entry. Duration is listed for both apps in milliseconds.</desc>
+<rect width="1080" height="492" rx="24" fill="#f4f5fc"/>
+<rect x="27" y="104" width="1026" height="328" rx="16" fill="white"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<text x="34" y="47" font-size="30" font-weight="700" fill="#191c36" text-anchor="start">Opening 296 uninstall entries at launch</text>
+<text x="35" y="80" font-size="19" font-weight="400" fill="#505872" text-anchor="start">Each line starts at the first entry and ends when the app has opened every entry once.</text>
+<text x="49" y="140" font-size="18" font-weight="600" fill="#505872" text-anchor="start">Pair</text>
+<text x="119" y="140" font-size="18" font-weight="600" fill="#505872" text-anchor="start">Time since launch</text>
+<text x="888" y="140" font-size="19" font-weight="700" fill="#594ad5" text-anchor="end">Unlatch</text>
+<text x="1024" y="140" font-size="19" font-weight="700" fill="#108377" text-anchor="end">Revo</text>
+<path d="M119 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
+<text x="119" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">0 s</text>
+<path d="M239 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
+<text x="239" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">2 s</text>
+<path d="M359 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
+<text x="359" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">4 s</text>
+<path d="M479 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
+<text x="479" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">6 s</text>
+<path d="M599 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
+<text x="599" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">8 s</text>
+<path d="M719 155v233" stroke="#e0e4f2" stroke-width="1.5"/>
+<text x="719" y="414" font-size="17" font-weight="500" fill="#505872" text-anchor="middle">10 s</text>
+<text x="60" y="179" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">1*</text>
+<path d="M132.706 173H133.522" stroke="#594ad5" stroke-width="11"/>
+<text x="888" y="179" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">13.6 ms</text>
+<path d="M158.520 173H341.945" stroke="#108377" stroke-width="11"/>
+<text x="1024" y="179" font-size="19" font-weight="600" fill="#108377" text-anchor="end">3,057.1 ms</text>
+<text x="60" y="218" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">2</text>
+<path d="M135.907 212H137.669" stroke="#594ad5" stroke-width="11"/>
+<text x="888" y="218" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">29.4 ms</text>
+<path d="M160.902 212H340.716" stroke="#108377" stroke-width="11"/>
+<text x="1024" y="218" font-size="19" font-weight="600" fill="#108377" text-anchor="end">2,996.9 ms</text>
+<text x="60" y="257" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">3</text>
+<path d="M135.944 251H137.815" stroke="#594ad5" stroke-width="11"/>
+<text x="888" y="257" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">31.2 ms</text>
+<path d="M160.625 251H568.363" stroke="#108377" stroke-width="11"/>
+<text x="1024" y="257" font-size="19" font-weight="600" fill="#108377" text-anchor="end">6,795.6 ms</text>
+<text x="60" y="296" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">4*</text>
+<path d="M138.124 290H139.593" stroke="#594ad5" stroke-width="11"/>
+<text x="888" y="296" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">24.5 ms</text>
+<path d="M159.921 290H592.801" stroke="#108377" stroke-width="11"/>
+<text x="1024" y="296" font-size="19" font-weight="600" fill="#108377" text-anchor="end">7,214.7 ms</text>
+<text x="60" y="335" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">5*</text>
+<path d="M137.040 329H138.868" stroke="#594ad5" stroke-width="11"/>
+<text x="888" y="335" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">30.5 ms</text>
+<path d="M159.938 329H585.740" stroke="#108377" stroke-width="11"/>
+<text x="1024" y="335" font-size="19" font-weight="600" fill="#108377" text-anchor="end">7,096.7 ms</text>
+<text x="60" y="374" font-size="18" font-weight="600" fill="#191c36" text-anchor="start">6</text>
+<path d="M147.377 368H151.476" stroke="#594ad5" stroke-width="11"/>
+<text x="888" y="374" font-size="19" font-weight="600" fill="#594ad5" text-anchor="end">68.3 ms</text>
+<path d="M163.336 368H622.090" stroke="#108377" stroke-width="11"/>
+<text x="1024" y="374" font-size="19" font-weight="600" fill="#108377" text-anchor="end">7,645.9 ms</text>
+<text x="35" y="470" font-size="18" font-weight="400" fill="#505872" text-anchor="start">* The trace covered all entries, but one app missed the two-second quiet check after its final open.</text>
+</g></svg>

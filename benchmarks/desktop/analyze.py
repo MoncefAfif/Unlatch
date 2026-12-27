@@ -61,8 +61,77 @@ def report(data, columns):
             print(col, app, "min", min(values), "median", median(values), "max", max(values))
 
 
+DETAIL = ("pair app observed_ms matched absolute relative unchecked total_opens "
+          "status lost last_match_ms last_open_ms cpu_quiet_ms valid roots candidates").split()
+ACCESS = "pair app common first_ms covered_ms span_ms valid".split()
+OUTPUT = ACCESS[:-1] + ["indexed", "matched", "observed_ms", "last_match_ms",
+                        "cpu_quiet_ms", "lost", "collector_valid"]
+
+
+def scans(path):
+    lines = read_run(path)
+    require(len(lines) == 28 and lines[0].startswith("INDEX,") and lines[15].startswith("COMMON,"),
+            "incomplete scan log")
+    indexed = int(lines[0].split(",")[1])
+    common = int(lines[15].split(",")[1])
+    # Require the entire independently indexed set. An intersection alone
+    # cannot rule out an unexpected early end to the recording.
+    require(30 <= common == indexed, "missing indexed records")
+    details = {}
+    for key, line in zip(ORDER, lines[1:15]):
+        kind, *values = line.split(",")
+        require(kind == "DETAIL" and len(values) == len(DETAIL) and tuple(values[:2]) == key,
+                "invalid detail record or launch order")
+        info = dict(zip(DETAIL, values))
+        if key[0] == "0":
+            continue
+        require(info["status"] == info["lost"] == "0", "trace failure or lost events")
+        require(info["valid"] in ("0", "1"), "invalid collector flag")
+        require(common <= int(info["matched"]) <= indexed, "impossible record count")
+        require(int(info["matched"]) <= int(info["absolute"]) + int(info["relative"])
+                <= int(info["total_opens"]),
+                "insufficient verified opens")
+        # The runner's quiet check includes repeated opens. Preserve its
+        # result separately from the time to first open the full index.
+        elapsed = float(info["observed_ms"])
+        last = float(info["last_match_ms"])
+        require(math.isfinite(elapsed) and elapsed >= last > 0 and
+                999 <= float(info["cpu_quiet_ms"]) <= elapsed, "invalid observation interval")
+        require((info["valid"] == "1") == (elapsed - last >= 1999),
+                "quiet check inconsistent with observation interval")
+        details[key] = info
+    result = {}
+    for line in lines[16:]:
+        kind, *values = line.split(",")
+        key = tuple(values[:2])
+        require(kind == "ACCESS" and len(values) == len(ACCESS) and key in details and key not in result,
+                "unpaired scan")
+        info = details[key]
+        r = dict(zip(ACCESS, values))
+        require(r["valid"] == info["valid"] and int(r["common"]) == common, "inconsistent common set")
+        first, covered, span = (float(r[k]) for k in ("first_ms", "covered_ms", "span_ms"))
+        require(0 < first < covered <= float(info["last_match_ms"]) <= float(info["observed_ms"])
+                and abs(covered - first - span) < 0.002, "invalid elapsed time")
+        merged = dict(info, **r, indexed=indexed, collector_valid=r["valid"])
+        result[key] = {col: merged[col] for col in OUTPUT}
+    return [result[key] for key in ORDER[2:]]
+
+
+def quiet_pairs(scan):
+    excluded = {row["pair"] for row in scan if row["collector_valid"] != "1"}
+    return [row for row in scan if row["pair"] not in excluded]
+
+
 if __name__ == "__main__":
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE/"raw.txt"
-    desktop = resources(path)
+    if len(sys.argv) not in (1, 3):
+        raise SystemExit("Usage: python analyze.py [resource-log scan-log]")
+    source, trace = map(Path, sys.argv[1:]) if len(sys.argv) == 3 else (HERE/"raw.txt", HERE/"launch.txt")
+    desktop, scan = resources(source), scans(trace)
     write_csv(HERE/"desktop.csv", RESOURCE, desktop)
+    write_csv(HERE/"scan.csv", OUTPUT, scan)
     report(desktop, [("launch_ms", 1), ("working_set_bytes", 2**20), ("cpu_pct", 1)])
+    report(scan, [("first_ms", 1), ("covered_ms", 1), ("span_ms", 1)])
+    quiet = quiet_pairs(scan)
+    print("Pairs passing both post-scan quiet checks", len(quiet)//2)
+    if quiet:
+        report(quiet, [("covered_ms", 1), ("span_ms", 1)])
