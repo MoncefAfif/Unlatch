@@ -9,7 +9,9 @@
 [![VirusTotal report for Unlatch v0.4.1](https://img.shields.io/badge/VirusTotal-v0.4.1%20report-D97706?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection)
 
 > [!WARNING]
-> On December 27, 2026, [VirusTotal](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) reported that **2 of 70 vendors** flagged the unsigned Windows x64 executable for v0.4.1. Kaspersky reported `VHO:HackTool.Win64.FreshyCalls.gen` and SecureAge reported `Malicious`. These detections are unresolved. Review the current report before running the file.
+> **Two antivirus detections remain unresolved for v0.4.1.** On December 27, 2026, [VirusTotal](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) reported that **2 of 70 vendors** flagged the unsigned Windows x64 executable. Kaspersky reported `VHO:HackTool.Win64.FreshyCalls.gen` and SecureAge reported `Malicious`.
+>
+> [Kaspersky OpenTIP](https://opentip.kaspersky.com/75B75C828154F2168FC346591377CFB128F679ADBBC5E2274899A469127BC001/results) rated the same file **Clean** with zero detections and one low-severity activity. A second VirusTotal scan still showed both flags. If your antivirus blocks the file, keep it blocked while the discrepancy is under review.
 
 <details>
 <summary>Verify the v0.4.1 download in PowerShell</summary>
