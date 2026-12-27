@@ -1,10 +1,10 @@
 //! Work performed off the event loop. Only the confirmation dialogs can
-//! submit Uninstall, Move or Restore jobs.
+//! submit changes to installed programs, AppData or the registry.
 use crate::{
     cleanup::{self, Backup, Finding},
     inventory::{self, Program},
+    registry,
 };
-use winreg::{RegKey, enums::*};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -122,7 +122,8 @@ pub fn reported(kb: u64) -> String {
 pub struct Report {
     pub app: Program,
     pub found: Vec<Finding>,
-    pub registry: Vec<String>,
+    pub registry: Vec<registry::Item>,
+    pub warnings: Vec<String>,
     pub installed: bool,
 }
 
@@ -149,43 +150,47 @@ fn in_use(folder: &std::path::Path, apps: &[Program]) -> bool {
     })
 }
 
-// These are hints for manual inspection. There is intentionally no registry
-// write operation and no recursive or fuzzy search.
-fn registry_hints(name: &str) -> Vec<String> {
-    let name = cleanup::app_folder(name);
-    if name.is_empty() || name.len() > 200 || name.contains(['\\', '/', '\0']) {
-        return vec![];
-    }
-    let mut result = Vec::new();
-    for (hive, prefix, view, suffix) in [
-        (HKEY_CURRENT_USER, "HKCU", KEY_WOW64_64KEY, ""),
-        (HKEY_LOCAL_MACHINE, "HKLM", KEY_WOW64_64KEY, ""),
-        (
-            HKEY_LOCAL_MACHINE,
-            "HKLM",
-            KEY_WOW64_32KEY,
-            " (32-bit view)",
-        ),
-    ] {
-        let path = format!(r"Software\{name}");
-        if RegKey::predef(hive)
-            .open_subkey_with_flags(&path, KEY_READ | view)
-            .is_ok()
-        {
-            result.push(format!(r"{prefix}\{path}{suffix}"));
+#[derive(Default)]
+pub struct Recovery {
+    pub folders: Vec<Backup>,
+    pub registry: Vec<registry::Backup>,
+    pub warnings: Vec<String>,
+}
+
+impl Recovery {
+    fn load() -> Self {
+        let mut result = Self::default();
+        match cleanup::backups() {
+            Ok(folders) => result.folders = folders,
+            Err(e) => result
+                .warnings
+                .push(format!("Could not read quarantined folders. {e}")),
         }
+        match registry::backups() {
+            Ok((items, failed)) => {
+                result.registry = items;
+                if failed > 0 {
+                    result.warnings.push(format!("Could not verify {failed} registry backup(s). Check the Windows account and backup files."));
+                }
+            }
+            Err(e) => result
+                .warnings
+                .push(format!("Could not read registry backups. {e}")),
+        }
+        result
     }
-    result
 }
 
 fn scan(app: Program, apps: &[Program]) -> Result<Report, String> {
+    let (registry, warnings) = registry::scan(&app, apps);
     Ok(Report {
         installed: still_installed(&app, apps),
         found: cleanup::scan(&app)?
             .into_iter()
             .filter(|item| !in_use(&item.path, apps))
             .collect(),
-        registry: registry_hints(&app.name),
+        registry,
+        warnings,
         app,
     })
 }
@@ -196,15 +201,17 @@ pub enum Job {
     Uninstall(Program),
     Move(Program, Vec<Finding>),
     Restore(Backup),
+    Purge(Backup),
+    RemoveKey(Program, registry::Item),
+    RestoreKey(registry::Backup),
     Recovery,
 }
 
 pub enum Done {
     List(Vec<Program>),
     Scanned(Box<Report>, Vec<Program>, Option<String>),
-    Moved(String),
-    Restored,
-    Backups(Vec<Backup>),
+    Changed(String),
+    Backups(Recovery),
 }
 
 impl Job {
@@ -217,14 +224,17 @@ impl Job {
             }
             Self::Move(..) => "Moving selected folders to recovery…",
             Self::Restore(_) => "Restoring the original folder…",
-            Self::Recovery => "Reading recovery folders…",
+            Self::Purge(_) => "Permanently deleting the selected quarantine copy…",
+            Self::RemoveKey(..) => "Verifying the backup before registry cleanup…",
+            Self::RestoreKey(_) => "Restoring the registry backup…",
+            Self::Recovery => "Reading folders and registry backups…",
         }
     }
 
     pub fn run(self) -> Result<Done, String> {
         match self {
             Self::Refresh => inventory::list().map(Done::List),
-            Self::Recovery => cleanup::backups().map(Done::Backups),
+            Self::Recovery => Ok(Done::Backups(Recovery::load())),
             Self::Scan(app) => {
                 let apps = inventory::list()?;
                 Ok(Done::Scanned(Box::new(scan(app, &apps)?), apps, None))
@@ -261,9 +271,33 @@ impl Job {
                     errors.insert(0, summary);
                     return Err(errors.join("\n"));
                 }
-                Ok(Done::Moved(summary))
+                Ok(Done::Changed(summary))
             }
-            Self::Restore(backup) => cleanup::restore(&backup).map(|_| Done::Restored),
+            Self::Restore(backup) => cleanup::restore(&backup)
+                .map(|_| Done::Changed("Folder restored to its original location.".into())),
+            Self::Purge(backup) => {
+                cleanup::purge(&backup)?;
+                Ok(Done::Changed(format!(
+                    "Permanently deleted {} of quarantined files.",
+                    human_bytes(backup.bytes)
+                )))
+            }
+            Self::RemoveKey(app, item) => {
+                let current = inventory::list()?;
+                if still_installed(&app, &current) {
+                    return Err("Windows still lists this application. The key was kept.".into());
+                }
+                registry::remove(&app, &current, &item)?;
+                Ok(Done::Changed(
+                    "Registry key removed. Its verified backup is available below.".into(),
+                ))
+            }
+            Self::RestoreKey(backup) => {
+                registry::restore(&backup)?;
+                Ok(Done::Changed(
+                    "Registry key restored. Its backup was retained.".into(),
+                ))
+            }
         }
     }
 }

@@ -97,7 +97,7 @@ pub fn samples() -> Vec<Program> {
     .collect()
 }
 
-pub fn capture(ctx: &Context, count: &mut u32) {
+pub fn capture(ctx: &Context, count: &mut u32, page: &mut crate::Page) {
     *count += 1;
     if *count == 12 {
         ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
@@ -107,7 +107,12 @@ pub fn capture(ctx: &Context, count: &mut u32) {
         for event in &input.events {
             if let Event::Screenshot { image, .. } = event {
                 let mut png = png::Encoder::new(
-                    File::create("assets/preview.png").unwrap(),
+                    File::create(match *page {
+                        crate::Page::Installed => "assets/preview.png",
+                        crate::Page::Leftovers => "assets/leftovers.png",
+                        crate::Page::Recovery => "assets/recovery.png",
+                    })
+                    .unwrap(),
                     image.width() as u32,
                     image.height() as u32,
                 );
@@ -124,6 +129,14 @@ pub fn capture(ctx: &Context, count: &mut u32) {
         false
     });
     if captured {
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+        if *page == crate::Page::Installed {
+            *page = crate::Page::Leftovers;
+            *count = 0;
+        } else if *page == crate::Page::Leftovers {
+            *page = crate::Page::Recovery;
+            *count = 0;
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
     }
 }

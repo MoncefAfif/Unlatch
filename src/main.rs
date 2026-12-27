@@ -3,9 +3,12 @@
 mod cleanup;
 mod icons;
 mod inventory;
+#[cfg(test)]
+mod metrics;
 mod model;
 #[cfg(feature = "preview")]
 mod preview;
+mod registry;
 mod style;
 mod ui;
 #[cfg(test)]
@@ -53,6 +56,9 @@ enum Dialog {
     Uninstall(Program),
     Move,
     Restore(Backup),
+    Purge(Backup),
+    RemoveKey(registry::Item),
+    RestoreKey(registry::Backup),
     About,
     Error(String),
 }
@@ -74,7 +80,8 @@ struct App {
     target: String,
     scan: Option<Report>,
     selected: Vec<bool>,
-    backups: Vec<Backup>,
+    recovery_items: model::Recovery,
+    acknowledged: bool,
     reset_scroll: bool,
     #[cfg(feature = "preview")]
     frame_count: u32,
@@ -100,13 +107,29 @@ impl App {
             target: String::new(),
             scan: None,
             selected: vec![],
-            backups: vec![],
+            recovery_items: model::Recovery::default(),
+            acknowledged: false,
             reset_scroll: true,
             #[cfg(feature = "preview")]
             frame_count: 0,
         };
         #[cfg(feature = "preview")]
-        app.set_apps(ctx, preview::samples());
+        {
+            let mut samples = preview::samples();
+            let removed = samples.remove(0);
+            app.target = removed.name.clone();
+            app.selected = vec![true];
+            app.scan = Some(Report {
+                app: removed,
+                found: vec![cleanup::sample_finding()],
+                registry: vec![registry::example().item],
+                warnings: vec![],
+                installed: false,
+            });
+            app.set_apps(ctx, samples);
+            app.recovery_items.folders.push(cleanup::sample_backup());
+            app.recovery_items.registry.push(registry::example());
+        }
         #[cfg(not(feature = "preview"))]
         app.start(ctx, Job::Refresh);
         app
@@ -185,15 +208,12 @@ impl App {
                 self.scan = Some(*report);
                 self.notice = status;
             }
-            Ok(Done::Backups(entries)) => self.backups = entries,
-            Ok(done @ (Done::Moved(_) | Done::Restored)) => {
+            Ok(Done::Backups(entries)) => self.recovery_items = entries,
+            Ok(Done::Changed(message)) => {
                 self.page = Page::Recovery;
                 self.scan = None;
                 self.start(ctx, Job::Recovery);
-                self.notice = Some(match done {
-                    Done::Moved(msg) => msg,
-                    _ => "Folder restored to its original location.".into(),
-                });
+                self.notice = Some(message);
             }
         }
     }
@@ -204,6 +224,6 @@ impl eframe::App for App {
         self.receive(ctx);
         self.draw(ctx);
         #[cfg(feature = "preview")]
-        preview::capture(ctx, &mut self.frame_count);
+        preview::capture(ctx, &mut self.frame_count, &mut self.page);
     }
 }

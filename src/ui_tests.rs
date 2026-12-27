@@ -54,6 +54,74 @@ impl Harness {
 }
 
 #[test]
+fn removing_a_registry_key_requires_a_fresh_confirmation() {
+    let mut h = Harness::new();
+    h.app.page = Page::Leftovers;
+    h.app.target = "Alpine Studio".into();
+    h.app.scan = Some(model::Report {
+        app: Program {
+            name: h.app.target.clone(),
+            ..Default::default()
+        },
+        found: vec![],
+        registry: vec![registry::example().item],
+        warnings: vec![],
+        installed: false,
+    });
+    h.app.acknowledged = true;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    // Find the actual button label, including any wrapping due to system fonts.
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1130., 752.))),
+        ..Default::default()
+    };
+    let out = h.ctx.run(input, |ctx| h.app.draw(ctx));
+    let pos = out
+        .shapes
+        .iter()
+        .find_map(|s| {
+            if let egui::Shape::Text(t) = &s.shape
+                && t.galley.text().trim() == "Review key"
+            {
+                Some(t.pos + t.galley.size() / 2.)
+            } else {
+                None
+            }
+        })
+        .expect("Review key action");
+    h.click(pos.x, pos.y);
+    assert!(matches!(h.app.dialog, Some(Dialog::RemoveKey(_))));
+    assert!(!h.app.acknowledged);
+    assert!(h.app.task.is_none());
+    h.click(71., 413.);
+    assert!(h.app.dialog.is_none());
+    assert!(h.app.task.is_none());
+}
+
+#[test]
+fn quarantine_delete_requires_separate_confirmation() {
+    let mut h = Harness::new();
+    h.app.page = Page::Recovery;
+    h.app.recovery_items.folders = vec![cleanup::sample_backup()];
+    h.app.recovery_items.registry = vec![registry::example()];
+    h.app.acknowledged = true;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(445., 270.);
+    assert!(matches!(h.app.dialog, Some(Dialog::Purge(_))));
+    assert!(!h.app.acknowledged);
+    assert!(h.app.task.is_none());
+    h.click(75., 425.);
+    assert!(h.app.dialog.is_none());
+    assert_eq!(h.app.recovery_items.folders.len(), 1);
+    assert_eq!(h.app.recovery_items.registry.len(), 1);
+    h.click(966., 433.);
+    assert!(matches!(h.app.dialog, Some(Dialog::RestoreKey(_))));
+    assert!(h.app.task.is_none());
+}
+
+#[test]
 fn uninstall_click_only_opens_a_confirmation() {
     let mut h = Harness::new();
     h.click(1026., 240.);

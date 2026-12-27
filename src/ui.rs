@@ -205,7 +205,7 @@ impl App {
             ),
             Page::Recovery => (
                 "Recovery",
-                "Restore folders that you moved out of AppData.".into(),
+                "Manage quarantined folders and encrypted registry backups.".into(),
             ),
         };
         let header = row_rect(ui, 62.);

@@ -1,5 +1,32 @@
 use super::*;
 
+fn age(created: u64) -> String {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_sub(created);
+    match elapsed {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", elapsed / 60),
+        3600..86400 => format!("{} h ago", elapsed / 3600),
+        _ => format!("{} d ago", elapsed / 86400),
+    }
+}
+
+fn danger_button(ui: &mut Ui, title: &str, solid: bool) -> Response {
+    let label = RichText::new(format!("  {title}  "))
+        .font(bold(14.))
+        .color(if solid { WHITE } else { DANGER });
+    ui.add(
+        Button::new(label)
+            .min_size(vec2(60., 36.))
+            .corner_radius(7)
+            .fill(if solid { DANGER } else { WHITE })
+            .stroke((1., if solid { DANGER } else { EDGE })),
+    )
+}
+
 impl App {
     pub(super) fn scan_target(&self) -> Program {
         if let Some(report) = &self.scan {
@@ -75,8 +102,8 @@ impl App {
                 note(
                     ui,
                     concat!(
-                        "Scanning is read-only. Review the results before moving any folders to ",
-                        "Recovery. Files in Recovery still take up disk space."
+                        "Scan without making changes. Review each match before moving folders ",
+                        "or removing a key. Unlatch verifies a registry backup before removal."
                     ),
                 );
             });
@@ -156,81 +183,137 @@ impl App {
                 format!("Registry keys  ·  {}", report.registry.len()),
                 18.,
             );
-            if report.registry.is_empty() {
+            if report.registry.is_empty() && report.warnings.is_empty() {
                 note(ui, "No matching top-level Software keys found.");
-            } else {
+            }
+            for warning in &report.warnings {
+                note(ui, warning);
+            }
+            if !report.registry.is_empty() {
                 note(
                     ui,
-                    "Read-only results. A matching key might be shared with other apps.",
+                    concat!(
+                        "A key can hold shared settings. Unlatch creates an encrypted ",
+                        "backup before removing it."
+                    ),
                 );
                 for key in &report.registry {
-                    ui.add(Label::new(key).wrap().selectable(true));
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(width - 227.);
+                            field(ui, "Registry path", &key.path());
+                            note(ui, key.summary());
+                        });
+                        ui.add_enabled_ui(!report.installed, |ui| {
+                            if button(ui, "Review key", false).clicked() {
+                                self.acknowledged = false;
+                                self.dialog = Some(Dialog::RemoveKey(key.clone()));
+                            }
+                        });
+                    });
                 }
             }
         });
     }
     pub(super) fn recovery(&mut self, ui: &mut Ui) {
         ScrollArea::vertical()
-            .id_salt("backup list")
+            .id_salt("recovery list")
             .show(ui, |ui| self.recovery_list(ui));
     }
     fn recovery_list(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
-        if self.backups.is_empty() {
+        let items = &self.recovery_items;
+        for warning in &items.warnings {
+            ui.label(RichText::new(warning).color(DANGER));
+        }
+        let bytes = items
+            .folders
+            .iter()
+            .fold(0u64, |n, f| n.saturating_add(f.bytes));
+        ui.horizontal(|ui| {
+            heading(
+                ui,
+                format!("Quarantined folders  ·  {}", items.folders.len()),
+                19.,
+            );
+            if bytes > 0 {
+                note(ui, human_bytes(bytes));
+            }
+            if !items.folders.is_empty()
+                && !cfg!(feature = "preview")
+                && button(ui, "Open storage", false).clicked()
+                && let Err(e) = crate::cleanup::show_storage()
+            {
+                self.dialog = Some(Dialog::Error(e));
+            }
+        });
+        if items.folders.is_empty() {
+            note(ui, "Folders you move after a scan will appear here.");
+        }
+        for backup in &items.folders {
             card().show(ui, |ui| {
                 ui.set_width(width - 42.);
-                heading(ui, "No folders in recovery", 19.);
+                heading(ui, &backup.app, 17.);
+                ui.add(
+                    Label::new(backup.original.display().to_string())
+                        .wrap()
+                        .selectable(true),
+                );
                 note(
                     ui,
-                    concat!(
-                        "Folders moved after a scan will appear here. Restoring a folder ",
-                        "returns it to its original path without overwriting existing files."
+                    format!(
+                        "{}    ·    Moved {}",
+                        human_bytes(backup.bytes),
+                        age(backup.created)
                     ),
                 );
-            });
-        } else {
-            ui.horizontal(|ui| {
-                if button(ui, "Open storage", false).clicked()
-                    && let Err(e) = crate::cleanup::show_storage()
-                {
-                    self.dialog = Some(Dialog::Error(e));
-                }
-                note(ui, "Stored folders still use disk space.");
-            });
-            for backup in &self.backups {
-                card().show(ui, |ui| {
-                    ui.set_width(width - 42.);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width((width - 175.).max(60.));
-                            heading(ui, &backup.app, 17.);
-                            ui.add(
-                                Label::new(backup.original.display().to_string())
-                                    .wrap()
-                                    .selectable(true),
-                            );
-                            let age = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs()
-                                .saturating_sub(backup.created);
-                            let age = match age {
-                                0..60 => "just now".into(),
-                                60..3600 => format!("{} min ago", age / 60),
-                                3600..86400 => format!("{} h ago", age / 3600),
-                                _ => format!("{} d ago", age / 86400),
-                            };
-                            note(
-                                ui,
-                                format!("{}    ·    Moved {age}", human_bytes(backup.bytes)),
-                            );
-                        });
-                        if button(ui, "Restore", false).clicked() {
-                            self.dialog = Some(Dialog::Restore(backup.clone()));
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    if button(ui, "Restore folder", false).clicked() {
+                        self.dialog = Some(Dialog::Restore(backup.clone()));
+                    }
+                    if danger_button(ui, "Delete permanently", false).clicked() {
+                        self.acknowledged = false;
+                        self.dialog = Some(Dialog::Purge(backup.clone()));
+                    }
                 });
-            }
+            });
+        }
+        ui.add_space(10.);
+        heading(
+            ui,
+            format!("Registry backups  ·  {}", items.registry.len()),
+            19.,
+        );
+        note(
+            ui,
+            "Encrypted for this Windows account. Restoring a key keeps the backup and never replaces an existing key.",
+        );
+        for backup in &items.registry {
+            card().show(ui, |ui| {
+                ui.set_width(width - 42.);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(width - 205.);
+                        ui.add(
+                            Label::new(RichText::new(backup.item.path()).font(bold(15.)))
+                                .wrap()
+                                .selectable(true),
+                        );
+                        note(
+                            ui,
+                            format!(
+                                "{}    ·    Saved {}",
+                                backup.item.summary(),
+                                age(backup.created)
+                            ),
+                        );
+                    });
+                    if button(ui, "Restore key", false).clicked() {
+                        self.dialog = Some(Dialog::RestoreKey(backup.clone()));
+                    }
+                });
+            });
         }
     }
     pub(super) fn dialogs(&mut self, ctx: &Context) {
@@ -433,6 +516,88 @@ impl App {
                     }
                 });
             }
+            Dialog::Purge(backup) => {
+                heading(ui, "Delete this quarantine copy?", 22.);
+                field(ui, "App", &backup.app);
+                field(
+                    ui,
+                    "Original location",
+                    &backup.original.display().to_string(),
+                );
+                field(ui, "Quarantine ID", &backup.id);
+                let message = format!(
+                    "Delete all files in this quarantine copy ({}). This skips the Recycle Bin.",
+                    human_bytes(backup.bytes)
+                );
+                ui.label(RichText::new(message).color(DANGER));
+                note(ui, "The original path and registry backups are untouched.");
+                ui.checkbox(
+                    &mut self.acknowledged,
+                    "I understand this cannot be undone.",
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if button(ui, "Cancel", false).clicked() {
+                        dismiss = true;
+                    }
+                    ui.add_enabled_ui(self.acknowledged, |ui| {
+                        if danger_button(ui, "Delete permanently", true).clicked() {
+                            dismiss = true;
+                            self.start(ctx, Job::Purge(backup.clone()));
+                        }
+                    });
+                });
+            }
+            Dialog::RemoveKey(key) => {
+                heading(ui, "Back up and remove this key?", 22.);
+                field(ui, "Registry path", &key.path());
+                note(ui, key.summary());
+                ui.label(RichText::new("Removal includes all subkeys and values. Check that no other app needs these settings.").color(DANGER));
+                note(
+                    ui,
+                    "Unlatch verifies an encrypted backup before removal. Recovery restores values and subkeys with inherited permissions.",
+                );
+                ui.checkbox(
+                    &mut self.acknowledged,
+                    "I checked the path and want to remove this key.",
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if button(ui, "Cancel", false).clicked() {
+                        dismiss = true;
+                    }
+                    ui.add_enabled_ui(self.acknowledged, |ui| {
+                        if danger_button(ui, "Back up and remove", true).clicked() {
+                            dismiss = true;
+                            if let Some(report) = &self.scan
+                                && !report.installed
+                                && report.registry.contains(key)
+                            {
+                                self.start(ctx, Job::RemoveKey(report.app.clone(), key.clone()));
+                            }
+                        }
+                    });
+                });
+            }
+            Dialog::RestoreKey(backup) => {
+                heading(ui, "Restore this registry key?", 22.);
+                field(ui, "Registry path", &backup.item.path());
+                note(ui, backup.item.summary());
+                field(ui, "Backup ID", &backup.id);
+                note(
+                    ui,
+                    "Restores the saved values and subkeys with inherited permissions. If the path already exists, nothing will change.",
+                );
+                ui.horizontal(|ui| {
+                    if button(ui, "Cancel", false).clicked() {
+                        dismiss = true;
+                    }
+                    if button(ui, "Restore key", true).clicked() {
+                        dismiss = true;
+                        self.start(ctx, Job::RestoreKey(backup.clone()));
+                    }
+                });
+            }
             Dialog::About => {
                 heading(ui, concat!("Unlatch  ", env!("CARGO_PKG_VERSION")), 22.);
                 note(
@@ -447,6 +612,11 @@ impl App {
                     ui,
                     "Local recovery storage",
                     r"%LOCALAPPDATA%\Unlatch\Quarantine",
+                );
+                field(
+                    ui,
+                    "Encrypted registry backups",
+                    r"%LOCALAPPDATA%\Unlatch\RegistryBackups",
                 );
                 ui.hyperlink_to("Source code and MIT license", env!("CARGO_PKG_REPOSITORY"));
                 ui.separator();

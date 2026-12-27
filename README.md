@@ -2,40 +2,64 @@
 
 # Unlatch
 
-A Windows desktop uninstaller built with Rust and egui. Find an installed app, review its uninstall command, then check for leftover folders. You decide which folders to move and can restore them later.
+**An open-source Windows uninstaller with encrypted registry backups and reversible folder cleanup.** Unlatch runs the vendor’s uninstaller, checks for leftover settings and lets you decide what to keep. Built with Rust and egui.
 
-[**Download Unlatch for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Releases and checksums](https://github.com/MoncefAfif/Unlatch/releases) · [MIT license](LICENSE)
+[**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
-![Unlatch showing installed apps, search, scope filters and uninstall controls with fictional sample entries](assets/preview.png)
+![Unlatch's installed apps list with icons, search, per-user and system-wide filters, and uninstall actions](assets/preview.png)
 
-*The screenshot uses sample data. Unlatch reads your local Windows registrations when you launch the normal build.*
+*Screenshots use fictional apps and sample paths.*
 
-## Get started
+## Why choose Unlatch over Revo Uninstaller Free?
 
-1. Download `Unlatch.exe` and run it as your regular Windows user. The portable executable is unsigned. Windows may show a publisher warning.
-2. Search by name, publisher or version with **Ctrl+F**. Filter by installation scope or sort by application, installation date or reported size. Click a row for details.
-3. Choose **Uninstall** and check the executable and arguments before choosing **Run uninstaller**. Only run commands you trust. The vendor’s tool may prompt for administrator permission or remove personal data.
-4. Finish the vendor’s wizard. After a successful exit, Unlatch refreshes the inventory and checks for leftovers. If a launcher exits early, wait for the actual uninstall to finish and choose **Scan again**.
-5. Check each path before selecting any folders. **Move to recovery** asks for a second confirmation. **Recovery** lets you put a folder back if its original location is free.
+If you want a small portable app for Windows desktop programs, Unlatch gives you **one executable, the full Rust source and per-key registry recovery** in the same free release.
 
-To check an app removed earlier, enter its exact name under **Leftover scan**. Press **F5** to refresh the current list or repeat a scan.
+- **A 62.8% smaller download.** Unlatch 0.2.0 is a 4.65 MiB EXE. [Revo Uninstaller Free Portable 2.7.5](https://www.revouninstaller.com/start-freeware-download-portable/) is a 12.51 MiB ZIP that includes both x86 and x64 builds. Comparing the main x64 executables alone, Unlatch is 4.65 MiB and Revo is 21.09 MiB.
+- **Recover individual keys or folders.** Unlatch checks an encrypted backup before removing each selected key. You can restore a single tree from Recovery. Revo describes its [Backup Manager and automatic registry backups](https://www.revouninstaller.com/products/revo-uninstaller-free/) as features of its Pro product.
+- **Inspect and change the cleanup rules.** The [registry safeguards](src/registry.rs), [folder checks](src/cleanup.rs) and [uninstaller launcher](src/inventory.rs) are available under the MIT license. You can audit the code, build your own copy and contribute fixes.
 
-## What gets scanned
+![Portable downloads are 4.65 versus 12.51 MiB, unpacked files 4.65 versus 46.39 MiB, and main x64 executables 4.65 versus 21.09 MiB](assets/sizes.svg)
 
-- **Desktop apps** come from Windows uninstall registrations for your account and the machine, including the 32-bit registry view. Hidden components, updates and entries marked as non-removable are filtered out. Windows Store packages without desktop registrations, portable programs and other users’ private installations are outside this inventory.
-- **Uninstall commands** support local Windows executables and standard MSI product codes. Unlatch converts supported MSI maintenance commands to interactive removal and checks that the registration still matches the preview before starting it. Some installers have unsupported commands. Use Windows Settings for those entries.
-- **Folders** must match the application name directly under Local or Roaming AppData, or inside a matching publisher folder. Common architecture suffixes are stripped. Unlatch skips many shared names, links, unreadable trees and paths referenced by installed apps. Scans stop at a depth of 64 or 100,000 entries per folder. An empty result does not guarantee the app left no files behind.
-- **Registry results** show exact top-level matches under `HKCU\Software` or `HKLM\Software`. They are read-only. There is no automatic registry cleaner, forced removal, service removal or system-wide file deletion.
+**When Revo is a better fit.** [Revo Free](https://www.revouninstaller.com/products/revo-uninstaller-free/) includes Windows Apps removal, Hunter Mode and extra cleaning utilities. Unlatch focuses on registered desktop programs and exact-name matches. It can miss leftovers stored under unrelated names.
 
-A matching name alone cannot establish ownership. Check especially for profiles, saves and files used by other applications. A vendor uninstaller runs independently of Unlatch. Recovery cannot undo changes made by that uninstaller.
+[Package measurements, SHA-256 digests and reproduction steps](benchmarks/README.md#portable-package-sizes) · [Revo version history](https://www.revouninstaller.com/version-history/)
 
-## Recovery and disk usage
+## How fast is Unlatch?
 
-Selected folders move to `%LOCALAPPDATA%\Unlatch\Quarantine\<id>\data`. Each neighboring `manifest.json` records the original path and directory identity. Recovery uses same-volume moves, checks the folder again, and refuses to overwrite existing files. Changed, locked or redirected folders may require manual recovery.
+On one Windows 11 PC, Unlatch listed 135 registered apps in **8.52 ms** and backed up and removed a small test registry tree in **14.61 ms** at the median. The chart shows 31 measurements per operation after five warmups.
 
-**Moving folders to Recovery does not reclaim disk space.** Backups do not expire. Use **Open storage** to inspect them in File Explorer. If you choose to discard a backup manually, first verify its manifest and contents. Removing the backup removes your ability to restore it through Unlatch.
+![Unlatch median and 95th percentile operation times in milliseconds, including registry backup and restore and folder quarantine and deletion](assets/timings.svg)
 
-The app has no telemetry, background service or online account. Its inventory and recovery records stay on your computer. External links and vendor uninstallers have their own behavior.
+These are local Unlatch component timings. They exclude the UI and third-party uninstallers. Revo was only measured for file sizes, so there is no head-to-head speed claim. [See the test machine, workloads, results and raw samples](benchmarks/README.md#unlatch-timings).
+
+## Uninstall and review leftovers
+
+1. Run `Unlatch.exe` as your regular Windows user. The portable build is unsigned, so Windows may show a publisher warning.
+2. Press **Ctrl+F** to search by name, publisher or version. Click an app to see its details or choose **Uninstall** to review the command. Only run a command you trust.
+3. Choose **Run uninstaller** and finish the vendor’s wizard. It can request administrator permission and remove files independently. Unlatch cannot undo changes made by that wizard.
+4. After a successful exit, Unlatch refreshes the inventory and scans for leftovers. If the app is still listed, finish the uninstall and choose **Scan again**. For a previously removed app, type its exact name in **Leftover scan**. **F5** repeats the scan or refreshes a list.
+
+![Leftover scan showing a matching AppData folder, its size and a registry key ready for review](assets/leftovers.png)
+
+**A matching name does not prove ownership.** Check for profiles, saves and shared settings. Folder moves and key removals are independent. Each action requires confirmation.
+
+| Action | What happens |
+| --- | --- |
+| **Move to recovery** | Moves selected folders on the same volume. You can restore them while their original paths are free. This keeps the data on disk. |
+| **Review key** → **Back up and remove** | Saves an encrypted copy of the selected tree, reads it back and checks that the key still matches the scan. If verification fails, the key stays in place. |
+| **Restore key** | Recreates the saved subkeys and typed values in the original registry view. It keeps the backup and refuses to overwrite an existing key. |
+| **Delete permanently** | After a separate confirmation, removes one quarantined folder and its contents to free disk space. This skips the Recycle Bin and cannot be undone. It leaves registry backups and any files recreated at the original path alone. |
+
+![Recovery showing a quarantined folder with Restore folder and Delete permanently actions, plus a separate encrypted registry backup](assets/recovery.png)
+
+## Scope and recovery details
+
+- **Inventory** includes per-user and machine desktop registrations, including the 32-bit registry view. Hidden system components, updates and non-removable entries are filtered out. Unlatch supports local Windows executables and common MSI product codes. Unsupported commands can be handled through Windows Settings.
+- **Folder matching** checks Local and Roaming AppData for an app name or publisher and app name. It skips many shared names, links and paths in use. Scans stop at 64 levels or 100,000 entries per folder. Unlatch rechecks each quarantine slot before deletion and rejects changed folders, links and locked files. If Windows interrupts a deletion, some files may already be gone. Inspect the reported path.
+- **Registry matching** is limited to a direct child of `HKCU\Software` or `HKLM\Software`, including both machine views. It excludes protected names and detected shared publishers. Cleanup requires Windows permissions and transaction support. No automatic elevation is requested. Tree limits are 24 levels, 1,024 keys, 4,096 values and 4 MiB of combined names and value data.
+- **Backup scope** covers subkeys and raw typed values. Restored keys inherit permissions from their parent. Original custom access controls and timestamps are outside the snapshot. Registry backups are protected with Windows DPAPI for the current user. Keep the original Windows profile available for recovery.
+
+Quarantined files live under `%LOCALAPPDATA%\Unlatch\Quarantine`. Encrypted registry snapshots use `%LOCALAPPDATA%\Unlatch\RegistryBackups`. Neither expires automatically. Unlatch has no telemetry, resident service or online account.
 
 ## Build from source
 
@@ -56,9 +80,9 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-Tests exercise command parsing, a harmless launch of the test executable, read-only Windows inventory, native icon handling, simulated UI clicks and isolated recovery fixtures. They never invoke a registered uninstaller.
+Tests exercise command parsing, a harmless launch of the test executable, read-only Windows inventory, native icon handling, simulated UI clicks, disposable registry keys and isolated recovery folders. They never invoke a registered uninstaller.
 
-`cargo run --release --features preview` writes a sample screenshot to `assets/preview.png` and exits. This feature disables live jobs. Rebuild without it for everyday use.
+`cargo run --release --features preview` writes the three sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
 ## Contributing
 

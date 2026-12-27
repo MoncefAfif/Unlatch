@@ -3,6 +3,7 @@
 
 use crate::inventory::Program;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -18,9 +19,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_SYSTEM, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FileRenameInfo,
         GetFileInformationByHandle, SetFileInformationByHandle,
     },
     UI::Shell::{CSIDL_APPDATA, CSIDL_LOCAL_APPDATA, SHGetFolderPathW},
@@ -32,6 +34,7 @@ pub struct Finding {
     pub reason: String,
     pub bytes: u64,
     identity: Identity,
+    fingerprint: [u8; 32],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +47,32 @@ pub struct Backup {
     pub bytes: u64,
     publisher: String,
     identity: Identity,
+    // Manifests written by 0.1 have no fingerprint. Take a fresh snapshot
+    // when listing them, so the confirmation binds to what was reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<[u8; 32]>,
+}
+
+#[cfg(any(test, feature = "preview"))]
+pub fn sample_backup() -> Backup {
+    Backup {
+        id: "preview".into(),
+        original: PathBuf::from(r"C:\Users\Demo\AppData\Local\Alpine Studio"),
+        app: "Alpine Studio".into(),
+        publisher: "Alpine Creative".into(),
+        created: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .saturating_sub(7200),
+        bytes: 184 * 1024 * 1024,
+        identity: Identity {
+            volume: 0,
+            index: 0,
+            created: 0,
+        },
+        fingerprint: None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +85,18 @@ struct Identity {
 struct Roots {
     local: PathBuf,
     roaming: PathBuf,
+}
+
+#[cfg(feature = "preview")]
+pub fn sample_finding() -> Finding {
+    let sample = sample_backup();
+    Finding {
+        path: sample.original,
+        reason: "Matches application name".into(),
+        bytes: sample.bytes,
+        identity: sample.identity,
+        fingerprint: [0; 32],
+    }
 }
 
 pub fn scan(app: &Program) -> Result<Vec<Finding>, String> {
@@ -104,7 +145,13 @@ pub fn restore(backup: &Backup) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn known_folder(csidl: u32) -> io::Result<PathBuf> {
+pub fn purge(backup: &Backup) -> Result<(), String> {
+    Roots::current()
+        .and_then(|roots| roots.purge(backup))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn known_folder(csidl: u32) -> io::Result<PathBuf> {
     let mut buf = [0; 260];
     // SAFETY: SHGetFolderPathW receives a MAX_PATH-sized UTF-16 buffer.
     let hr = unsafe {
@@ -151,7 +198,7 @@ fn safe_name(name: &str) -> bool {
         .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
 }
 
-fn dedicated(name: &str) -> bool {
+pub(crate) fn dedicated(name: &str) -> bool {
     safe_name(name)
         && name.chars().filter(|c| c.is_alphanumeric()).count() >= 3
         && !matches!(
@@ -267,12 +314,13 @@ impl Roots {
         let mut result = vec![];
         for (path, reason) in self.candidates(&app.name, &app.publisher) {
             // Ignore missing, unreadable, linked or oversized trees.
-            if let Ok((identity, bytes)) = inspect(&path) {
+            if let Ok((identity, tree)) = inspect(&path) {
                 result.push(Finding {
                     path,
                     reason: reason.into(),
-                    bytes,
+                    bytes: tree.bytes,
                     identity,
+                    fingerprint: tree.fingerprint,
                 });
             }
         }
@@ -288,7 +336,9 @@ impl Roots {
         self.validate(&app.name, &app.publisher, path)?;
         let _parents = guard_parents(path)?;
         let source = directory(path, true)?;
-        if identity(&source)? != finding.identity || tree_size(path)? != finding.bytes {
+        if identity(&source)? != finding.identity
+            || !inspect_tree(path, false)?.matches(finding.bytes, Some(finding.fingerprint))
+        {
             return Err(io::Error::other("The folder changed. Run a new scan."));
         }
 
@@ -303,6 +353,7 @@ impl Roots {
             created: now.as_secs(),
             bytes: finding.bytes,
             identity: finding.identity.clone(),
+            fingerprint: Some(finding.fingerprint),
         };
         let manifest = serde_json::to_vec_pretty(&backup)?;
         if manifest.len() > MANIFEST_LIMIT as usize {
@@ -332,6 +383,14 @@ impl Roots {
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(slot.join("manifest.json"))?;
+        let mut backup = self.read_manifest(slot, &data, &file)?;
+        if backup.fingerprint.is_none() {
+            backup.fingerprint = Some(inspect_tree(&slot.join("data"), false)?.fingerprint);
+        }
+        Ok(backup)
+    }
+
+    fn read_manifest(&self, slot: &Path, data: &File, file: &File) -> io::Result<Backup> {
         let meta = file.metadata()?;
         if !meta.is_file() || linked(&meta) || meta.len() > MANIFEST_LIMIT {
             return Err(io::Error::other("Invalid backup metadata."));
@@ -339,7 +398,7 @@ impl Roots {
         let backup: Backup = serde_json::from_reader(file.take(MANIFEST_LIMIT))?;
         if !valid_id(&backup.id)
             || slot.file_name() != Some(backup.id.as_ref())
-            || identity(&data)? != backup.identity
+            || identity(data)? != backup.identity
         {
             return Err(io::Error::other("The backup does not match its manifest."));
         }
@@ -393,17 +452,67 @@ impl Roots {
         }
         let data = slot.join("data");
         let source = directory(&data, true)?;
-        if identity(&source)? != backup.identity || tree_size(&data)? != backup.bytes {
+        if identity(&source)? != backup.identity
+            || !inspect_tree(&data, false)?.matches(backup.bytes, backup.fingerprint)
+        {
             return Err(io::Error::other(
                 "The saved folder changed. Restore it manually.",
             ));
         }
         move_folder(&source, &backup.original)?;
-        // Only our own metadata is disposable. Never delete a payload or a tree.
+        // Restore only removes our metadata and an empty slot.
         let _ = fs::remove_file(slot.join("manifest.json"));
         drop(slot_guard);
         let _ = fs::remove_dir(slot);
         Ok(())
+    }
+
+    fn purge(&self, backup: &Backup) -> io::Result<()> {
+        if !valid_id(&backup.id) {
+            return Err(io::Error::other("Invalid backup ID."));
+        }
+        // The only path input is an exact 32-digit slot ID. Never use
+        // backup.original as a deletion target, including after a reinstall.
+        let vault = self.vault();
+        let _vault = guard_path(&vault)?;
+        let slot = vault.join(&backup.id);
+        let slot_handle = deletion_handle(&slot, true, false)?;
+        for item in fs::read_dir(&slot)? {
+            let name = item?.file_name();
+            if name != "manifest.json" && name != "data" {
+                return Err(io::Error::other(
+                    "Unexpected files in this recovery slot. Inspect it manually.",
+                ));
+            }
+        }
+        let manifest = deletion_handle(&slot.join("manifest.json"), false, true)?;
+        let path = slot.join("data");
+        let data = deletion_handle(&path, true, false)?;
+        let mut stored = self.read_manifest(&slot, &data, &manifest)?;
+        let tree = inspect_tree(&path, true)?;
+        if stored.fingerprint.is_none() {
+            stored.fingerprint = Some(tree.fingerprint);
+        }
+        if stored != *backup || !tree.matches(backup.bytes, backup.fingerprint) {
+            return Err(io::Error::other(
+                "The stored folder or manifest changed. Nothing was deleted.",
+            ));
+        }
+
+        // Children precede parents. A new, unreviewed child appearing after
+        // preflight makes the directory nonempty, so its deletion fails.
+        for file in tree.handles.into_iter().chain([data]) {
+            delete_open(file).map_err(|e| io::Error::other(format!(
+                "Deletion stopped. Some files may already be gone. Inspect any remaining files at {} before retrying or recovering them manually. {e}",
+                path.display()
+            )))?;
+        }
+        delete_open(manifest).and_then(|()| delete_open(slot_handle)).map_err(|e| {
+            io::Error::other(format!(
+                "The data was deleted, but Windows could not remove the empty slot or its metadata at {}. {e}",
+                slot.display()
+            ))
+        })
     }
 }
 
@@ -419,7 +528,7 @@ fn linked(meta: &fs::Metadata) -> bool {
 
 // Holding these handles without FILE_SHARE_DELETE prevents ancestor swaps.
 // Never follow a junction, symlink or other reparse point.
-fn guard_path(path: &Path) -> io::Result<Vec<File>> {
+pub(crate) fn guard_path(path: &Path) -> io::Result<Vec<File>> {
     if !path.is_absolute()
         || !matches!(path.components().next(),
         Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
@@ -458,19 +567,24 @@ fn directory(path: &Path, movable: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn ensure_directory(path: &Path) -> io::Result<File> {
+pub(crate) fn ensure_directory(path: &Path) -> io::Result<File> {
     match fs::create_dir(path) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
         _ => directory(path, false),
     }
 }
 
-fn identity(file: &File) -> io::Result<Identity> {
+fn handle_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle stays open and info is a writable output structure.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+
+fn identity(file: &File) -> io::Result<Identity> {
+    let info = handle_info(file)?;
     Ok(Identity {
         volume: info.dwVolumeSerialNumber,
         index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
@@ -479,38 +593,147 @@ fn identity(file: &File) -> io::Result<Identity> {
     })
 }
 
-fn inspect(path: &Path) -> io::Result<(Identity, u64)> {
+fn inspect(path: &Path) -> io::Result<(Identity, Tree)> {
     let _parents = guard_parents(path)?;
     let folder = directory(path, false)?;
     if folder.metadata()?.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0 {
         return Err(io::Error::other("System folder."));
     }
-    Ok((identity(&folder)?, tree_size(path)?))
+    Ok((identity(&folder)?, inspect_tree(path, false)?))
 }
 
-fn tree_size(path: &Path) -> io::Result<u64> {
-    fn visit(path: &Path, remaining: &mut usize, depth: usize) -> io::Result<u64> {
-        let mut bytes = 0u64;
+fn deletion_handle(path: &Path, directory: bool, read: bool) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES | if read { FILE_READ_DATA } else { 0 })
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if linked(&meta)
+        || meta.is_dir() != directory
+        || meta.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0
+        || (!directory
+            && (!meta.is_file()
+                || handle_info(&file)?.nNumberOfLinks != 1
+                || meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0))
+    {
+        return Err(io::Error::other(
+            "Cannot permanently delete linked, protected or unexpected files. Inspect the backup manually.",
+        ));
+    }
+    Ok(file)
+}
+
+fn delete_open(file: File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the file stays open through the call, which takes an input
+    // FILE_DISPOSITION_INFO. Dropping the handle completes deletion.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            ptr::from_ref(&info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+struct Tree {
+    bytes: u64,
+    fingerprint: [u8; 32],
+    handles: Vec<File>,
+}
+
+impl Tree {
+    fn matches(&self, bytes: u64, fingerprint: Option<[u8; 32]>) -> bool {
+        self.bytes == bytes && Some(self.fingerprint) == fingerprint
+    }
+}
+
+// Hash stable metadata rather than reading the contents of personal files.
+// In deletion mode we open and pin every item before deleting anything.
+fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
+    struct Walk {
+        remaining: usize,
+        digest: Sha256,
+        deleting: bool,
+        handles: Vec<File>,
+    }
+    fn visit(path: &Path, walk: &mut Walk, depth: usize) -> io::Result<u64> {
+        let mut children = Vec::new();
         for entry in fs::read_dir(path)? {
-            if *remaining == 0 || depth == 0 {
+            if walk.remaining == 0 || depth == 0 {
                 return Err(io::Error::other("Folder exceeds the scan limits."));
             }
-            *remaining -= 1;
-            let entry = entry?;
-            let meta = entry.metadata()?;
-            if linked(&meta) {
+            walk.remaining -= 1;
+            children.push(entry?.file_name());
+        }
+        children.sort_unstable();
+        let mut bytes = 0u64;
+        for name in children {
+            let text = name.to_string_lossy();
+            if text.contains([':', '/', '\\']) || text.ends_with([' ', '.']) {
+                return Err(io::Error::other("Ambiguous filename."));
+            }
+            let child = path.join(&name);
+            let attrs = child.symlink_metadata()?;
+            if linked(&attrs) {
                 return Err(io::Error::other("Folder contains a link or reparse point."));
             }
-            bytes = bytes.saturating_add(if meta.is_dir() {
-                let _child = directory(&entry.path(), false)?;
-                visit(&entry.path(), remaining, depth - 1)?
+            let file = if walk.deleting {
+                deletion_handle(&child, attrs.is_dir(), false)?
+            } else {
+                OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(&child)?
+            };
+            let meta = file.metadata()?;
+            if linked(&meta) || meta.is_dir() != attrs.is_dir() {
+                return Err(io::Error::other("Folder changed during inspection."));
+            }
+            let info = handle_info(&file)?;
+            walk.digest.update([depth as u8, meta.is_dir() as u8]);
+            for unit in name.encode_wide().chain([0]) {
+                walk.digest.update(unit.to_le_bytes());
+            }
+            walk.digest.update(info.dwVolumeSerialNumber.to_le_bytes());
+            walk.digest.update(info.nFileIndexHigh.to_le_bytes());
+            walk.digest.update(info.nFileIndexLow.to_le_bytes());
+            walk.digest.update(meta.creation_time().to_le_bytes());
+            walk.digest.update(meta.last_write_time().to_le_bytes());
+            walk.digest.update(meta.len().to_le_bytes());
+            let size = if meta.is_dir() {
+                visit(&child, walk, depth - 1)?
             } else {
                 meta.len()
-            });
+            };
+            bytes = bytes
+                .checked_add(size)
+                .ok_or_else(|| io::Error::other("Folder too large."))?;
+            if walk.deleting {
+                walk.handles.push(file);
+            }
         }
         Ok(bytes)
     }
-    visit(path, &mut 100_000, 64)
+    let mut walk = Walk {
+        remaining: 100_000,
+        digest: Sha256::new(),
+        deleting,
+        handles: Vec::new(),
+    };
+    Ok(Tree {
+        bytes: visit(path, &mut walk, 64)?,
+        fingerprint: walk.digest.finalize().into(),
+        handles: walk.handles,
+    })
 }
 
 // Rename the open directory itself, never whatever currently occupies a path.
@@ -585,6 +808,42 @@ mod tests {
         fn drop(&mut self) {
             // Only the uniquely created temporary test fixture.
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "Local timing benchmark using disposable 1 MiB folders"]
+    fn bench_quarantine() {
+        use std::time::Instant;
+
+        let payload = vec![0x5a_u8; 32 * 1024];
+        for run in 0..(5 + 31) {
+            let (_temp, roots, mut app) = Fixture::new();
+            app.name = "Benchmark Folder".into();
+            let folder = roots.local.join(&app.name);
+            fs::create_dir(&folder).unwrap();
+            for index in 0..32 {
+                fs::write(folder.join(format!("sample-{index:02}.bin")), &payload).unwrap();
+            }
+            let finding = roots.scan(&app).unwrap().remove(0);
+            assert_eq!(finding.path, folder);
+            assert_eq!(finding.bytes, 1024 * 1024);
+
+            let start = Instant::now();
+            let moved = roots.quarantine(&app, &finding);
+            let move_us = start.elapsed().as_micros();
+            let backup = moved.unwrap();
+            let start = Instant::now();
+            let purged = roots.purge(&backup);
+            let purge_us = start.elapsed().as_micros();
+            purged.unwrap();
+            assert!(!roots.vault().join(&backup.id).exists());
+
+            if run >= 5 {
+                let i = run - 5;
+                println!("UNLATCH_BENCH,folder_move,{i},{move_us}");
+                println!("UNLATCH_BENCH,folder_purge,{i},{purge_us}");
+            }
         }
     }
 
@@ -687,8 +946,99 @@ mod tests {
         .unwrap();
         assert!(roots.backups().is_err());
         assert!(roots.restore(&backup).is_err());
+        assert!(roots.purge(&backup).is_err());
         backup.id = "../forged".into();
         assert!(roots.restore(&backup).is_err());
+        assert!(roots.purge(&backup).is_err());
         assert!(slot.join("data/settings/data").is_file());
+    }
+
+    #[test]
+    fn purge_removes_only_the_selected_slot_and_preserves_reinstalled_data() {
+        let (_temp, roots, app) = Fixture::new();
+        fs::create_dir_all(roots.roaming.join("Sample App")).unwrap();
+        fs::write(roots.roaming.join("Sample App/other"), b"keep").unwrap();
+        let findings = roots.scan(&app).unwrap();
+        let first = roots.quarantine(&app, &findings[0]).unwrap();
+        let other = roots.quarantine(&app, &findings[1]).unwrap();
+        fs::create_dir(&first.original).unwrap();
+        fs::write(first.original.join("new"), b"reinstalled").unwrap();
+        roots.purge(&first).unwrap();
+        assert!(!roots.vault().join(&first.id).exists());
+        assert!(roots.purge(&first).is_err());
+        assert_eq!(
+            fs::read(first.original.join("new")).unwrap(),
+            b"reinstalled"
+        );
+        assert_eq!(roots.backups().unwrap(), vec![other.clone()]);
+        roots.restore(&other).unwrap();
+        assert_eq!(fs::read(other.original.join("other")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn purge_rejects_unknown_files_and_equal_size_replacements() {
+        let (_temp, roots, app) = Fixture::new();
+        let found = roots.scan(&app).unwrap().remove(0);
+        let backup = roots.quarantine(&app, &found).unwrap();
+        let slot = roots.vault().join(&backup.id);
+        let item = slot.join("data/settings/data");
+        fs::write(slot.join("unrelated"), b"keep").unwrap();
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(&item).unwrap(), b"abc");
+        assert_eq!(fs::read(slot.join("unrelated")).unwrap(), b"keep");
+        fs::remove_file(slot.join("unrelated")).unwrap();
+        fs::rename(&item, roots.local.join("previous")).unwrap();
+        fs::write(&item, b"xyz").unwrap();
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(&item).unwrap(), b"xyz");
+        assert!(slot.join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn purge_preflights_hard_links_and_locked_files_before_deleting_anything() {
+        let (_temp, roots, app) = Fixture::new();
+        fs::write(roots.local.join("Sample App/first"), b"keep").unwrap();
+        let found = roots.scan(&app).unwrap().remove(0);
+        let backup = roots.quarantine(&app, &found).unwrap();
+        let data = roots.vault().join(&backup.id).join("data");
+        let item = data.join("settings/data");
+        let alias = roots.local.join("outside");
+        fs::hard_link(&item, &alias).unwrap();
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(&alias).unwrap(), b"abc");
+        fs::remove_file(alias).unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(item)
+            .unwrap();
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(data.join("first")).unwrap(), b"keep");
+        drop(lock);
+        roots.purge(&backup).unwrap();
+    }
+
+    #[test]
+    fn older_manifests_are_rechecked_against_the_reviewed_tree() {
+        let (_temp, roots, app) = Fixture::new();
+        let found = roots.scan(&app).unwrap().remove(0);
+        let mut backup = roots.quarantine(&app, &found).unwrap();
+        let slot = roots.vault().join(&backup.id);
+        backup.fingerprint = None;
+        fs::write(
+            slot.join("manifest.json"),
+            serde_json::to_vec(&backup).unwrap(),
+        )
+        .unwrap();
+        let reviewed = roots.backups().unwrap().remove(0);
+        assert!(reviewed.fingerprint.is_some());
+        let item = slot.join("data/settings/data");
+        fs::rename(&item, roots.local.join("previous")).unwrap();
+        fs::write(&item, b"xyz").unwrap();
+        assert!(roots.purge(&reviewed).is_err());
+        assert_eq!(fs::read(&item).unwrap(), b"xyz");
+        let reviewed = roots.backups().unwrap().remove(0);
+        roots.purge(&reviewed).unwrap();
+        assert!(!slot.exists());
     }
 }
