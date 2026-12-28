@@ -7,20 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.5.0 (2/70 flagged)](https://img.shields.io/badge/VirusTotal-v0.5.0%202%2F70%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/d9667b6e063b7cf5f5e63eed68b2126b0cc361698610dc5633ff3c42af93a558/detection)
+[![VirusTotal for v0.8.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.8.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/6909500c0c2f6f00b4a92c8c46b18f389258802314ab6bc1729048de4c141a45/detection)
 
-> [!WARNING]
-> On 2026-12-28 UTC, **2 of 70 reporting engines** flagged this file (2 malicious, 0 suspicious).
->
-> Engines reporting a finding include `SecureAge`, `Microsoft`. Keep any antivirus block in place and review the linked report.
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.5.0 download in PowerShell</summary>
+<summary>Verify the v0.8.0 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-d9667b6e063b7cf5f5e63eed68b2126b0cc361698610dc5633ff3c42af93a558
+6909500c0c2f6f00b4a92c8c46b18f389258802314ab6bc1729048de4c141a45
 ```
 
 </details>
@@ -33,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.5.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.5.0) | 2026-12-28 | [2/70 flagged](https://www.virustotal.com/gui/file/d9667b6e063b7cf5f5e63eed68b2126b0cc361698610dc5633ff3c42af93a558/detection) |
 | [v0.4.2](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.4.2) | 2026-12-28 | [1/69 flagged](https://www.virustotal.com/gui/file/263d5baaf8801e614dff643f77462cb207960e5debb7302e686f4f4e04bb8208/detection) |
 | [v0.4.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.4.1) | 2026-12-28 | [3/70 flagged](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) |
 
