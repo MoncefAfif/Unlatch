@@ -112,6 +112,14 @@ impl App {
             });
             return;
         };
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button(tr("Deep scan")).clicked() {
+                self.deep.select(&report.app);
+                self.page = Page::Deep;
+                self.notice = None;
+            }
+            note(ui, "Check ownership and preview cache-only cleanup.");
+        });
         if self.flow.pending.iter().any(|p| p.matches(&report.app)) {
             crate::workflow::timeline(ui, 2);
         }
@@ -577,6 +585,12 @@ impl App {
                         crate::workflow::timeline(ui, 0);
                     }
                     ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr("Simulate cleanup")).clicked() {
+                            dismiss = true;
+                            self.deep.select(app);
+                            self.notice = None;
+                            self.page = Page::Deep;
+                        }
                         if ui.button(tr("Signature and repair")).clicked() {
                             dismiss = true;
                             self.inspect_program(ctx, app.clone());

@@ -1,0 +1,552 @@
+//! On-demand, bounded installation timeline. The directory handle is read-only.
+//! Events can come from any process. They never authorize removal.
+use crate::{cleanup, inventory, style::*, windows_tools::paths};
+use egui::{ScrollArea, Ui};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs::OpenOptions,
+    io,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Storage::FileSystem::*,
+    System::{IO::*, Threading::WaitForSingleObject},
+    UI::Shell::CSIDL_LOCAL_APPDATA,
+};
+use winreg::{RegKey, enums::*};
+type Rows = Arc<Mutex<VecDeque<(u64, String)>>>;
+#[derive(Default)]
+pub(crate) struct Session {
+    path: String,
+    branch: String,
+    filter: String,
+    rows: Rows,
+    stop: Option<Arc<AtomicBool>>,
+    started: Option<Instant>,
+    initialized: bool,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.end()
+    }
+}
+#[derive(Clone)]
+struct Log {
+    rows: Rows,
+    stop: Arc<AtomicBool>,
+    start: Instant,
+}
+impl Log {
+    fn push(&self, text: String) {
+        if let Ok(mut rows) = self.rows.lock() {
+            if rows.len() >= 2048 {
+                rows.pop_front();
+            }
+            rows.push_back((
+                self.start.elapsed().as_secs(),
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .take(1024)
+                    .collect(),
+            ));
+        }
+    }
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+fn changes(mut bytes: &[u8], mut write: impl FnMut(String)) -> Option<()> {
+    loop {
+        let field = |offset| {
+            Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize)
+        };
+        let next = field(0)?;
+        let action = match field(4)? {
+            1 => "Created",
+            2 => "Removed",
+            3 => "Modified",
+            4 => "Renamed from",
+            5 => "Renamed to",
+            _ => return None,
+        };
+        let len = field(8)?;
+        if len == 0 || len % 2 != 0 {
+            return None;
+        }
+        let name: Vec<_> = bytes
+            .get(12..12 + len)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        write(format!("{action}   {}", String::from_utf16_lossy(&name)));
+        if next == 0 {
+            return Some(());
+        }
+        if next < 12 + len || next % 4 != 0 {
+            return None;
+        }
+        bytes = bytes.get(next..)?;
+    }
+}
+fn files(path: &Path, log: &Log) -> io::Result<()> {
+    paths::check_drive(path)?;
+    let _guards = cleanup::guard_path(path)?;
+    let dir = OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+        )
+        .open(path)?;
+    drop(_guards);
+    let h = dir.as_raw_handle();
+    let mut buffer = vec![0u32; 16384];
+    let mask = FILE_NOTIFY_CHANGE_FILE_NAME
+        | FILE_NOTIFY_CHANGE_DIR_NAME
+        | FILE_NOTIFY_CHANGE_LAST_WRITE
+        | FILE_NOTIFY_CHANGE_SIZE;
+    let mut first = true;
+    while !log.stopped() {
+        let mut n = 0;
+        // SAFETY: one request per handle. Both the aligned allocation and
+        // OVERLAPPED stay live until GetOverlappedResult confirms completion,
+        // even on cancellation, timeout or a failed wait.
+        unsafe {
+            let mut op: OVERLAPPED = std::mem::zeroed();
+            if ReadDirectoryChangesW(
+                h,
+                buffer.as_mut_ptr().cast(),
+                65536,
+                1,
+                mask,
+                std::ptr::null_mut(),
+                &mut op,
+                None,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let mut wait = WAIT_TIMEOUT;
+            while !log.stopped() && wait == WAIT_TIMEOUT {
+                if first {
+                    log.push("Watching folder and descendants".into());
+                    first = false;
+                }
+                wait = WaitForSingleObject(h, 200);
+            }
+            if wait != WAIT_OBJECT_0 {
+                CancelIoEx(h, &op);
+            }
+            let ok = GetOverlappedResult(h, &op, &mut n, 1);
+            if log.stopped() {
+                return Ok(());
+            }
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if n > 65536 {
+                return Err(io::Error::other("Invalid directory response"));
+            }
+            let data = std::slice::from_raw_parts(buffer.as_ptr().cast(), n as usize);
+            if changes(data, |s| log.push(s)).is_none() {
+                log.push("File events incomplete. Take a fresh snapshot.".into());
+            }
+        }
+    }
+    Ok(())
+}
+type State = BTreeMap<String, String>;
+fn diff(before: &State, after: &State, mut send: impl FnMut(String)) {
+    for (id, name) in after {
+        match before.get(id) {
+            None => send(format!("Added   {name}")),
+            Some(old) if old != name => send(format!("Changed   {old} → {name}")),
+            _ => {}
+        }
+    }
+    for (id, name) in before {
+        if !after.contains_key(id) {
+            send(format!("Removed   {name}"));
+        }
+    }
+}
+fn programs() -> Option<State> {
+    let (apps, warnings) = inventory::list_with_warnings().ok()?;
+    if !warnings.is_empty() || apps.len() > 8192 {
+        return None;
+    }
+    Some(
+        apps.into_iter()
+            .map(|p| (p.id, format!("{}  {}", p.name, p.version)))
+            .collect(),
+    )
+}
+fn branch_valid(s: &str) -> bool {
+    s.len() < 512
+        && s.split('\\')
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("software"))
+        && s.split('\\').all(|c| {
+            !c.is_empty()
+                && c != "."
+                && c != ".."
+                && !c.contains(['/', ':'])
+                && !c.chars().any(char::is_control)
+        })
+}
+// Subscribe before the baseline so a burst of transient writes is visible
+// even when the next inventory sample has already returned to its old state.
+struct Subscription {
+    key: RegKey,
+    event: std::os::windows::io::OwnedHandle,
+    name: String,
+}
+impl Subscription {
+    fn subscribe(key: RegKey, name: String) -> io::Result<Self> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        // SAFETY: no pointers are retained by CreateEventW. The RAII wrapper
+        // closes the key before dropping the event on the registering thread.
+        let handle = unsafe {
+            windows_sys::Win32::System::Threading::CreateEventW(
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let event = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let s = Self { key, event, name };
+        s.arm()?;
+        Ok(s)
+    }
+    fn arm(&self) -> io::Result<()> {
+        use windows_sys::Win32::System::Registry::{
+            REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, RegNotifyChangeKeyValue,
+        };
+        // SAFETY: the key and event remain owned by this subscription.
+        let result = unsafe {
+            RegNotifyChangeKeyValue(
+                self.key.raw_handle(),
+                1,
+                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                self.event.as_raw_handle(),
+                1,
+            )
+        };
+        if result != 0 {
+            Err(io::Error::from_raw_os_error(result as i32))
+        } else {
+            Ok(())
+        }
+    }
+    fn poll(&self, log: &Log) -> bool {
+        // SAFETY: self retains ownership of the event.
+        match unsafe { WaitForSingleObject(self.event.as_raw_handle(), 0) } {
+            WAIT_TIMEOUT => true,
+            WAIT_OBJECT_0 => {
+                let armed = self.arm().is_ok();
+                log.push(format!("Registry activity   {}", self.name));
+                armed
+            }
+            _ => false,
+        }
+    }
+}
+fn roots() -> [(
+    windows_sys::Win32::System::Registry::HKEY,
+    &'static str,
+    u32,
+); 3] {
+    [
+        (HKEY_CURRENT_USER, "HKCU", KEY_WOW64_64KEY),
+        (HKEY_LOCAL_MACHINE, "HKLM", KEY_WOW64_64KEY),
+        (HKEY_LOCAL_MACHINE, "HKLM (32)", KEY_WOW64_32KEY),
+    ]
+}
+fn registry(branch: &str) -> Option<State> {
+    let mut state = State::new();
+    for (root, label, view) in roots() {
+        let key = match RegKey::predef(root).open_subkey_with_flags(branch, KEY_READ | view) {
+            Ok(k) => k,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let name = format!(r"{label}\{branch}");
+        state.insert(name.clone(), name.clone());
+        for entry in key.enum_keys() {
+            if state.len() > 4096 {
+                return None;
+            }
+            let sub = entry.ok()?;
+            let name = format!(r"{name}\{sub}");
+            let stamp = key
+                .open_subkey_with_flags(&sub, KEY_QUERY_VALUE | view)
+                .and_then(|k| k.query_info())
+                .ok()
+                .map(|m| m.last_write_time);
+            let desc = if let Some(t) = stamp {
+                format!("{}   [{:x}{:08x}]", name, t.dwHighDateTime, t.dwLowDateTime)
+            } else {
+                name.clone()
+            };
+            state.insert(name, desc);
+        }
+    }
+    Some(state)
+}
+fn watch_registry(branch: String, log: Log) {
+    let mut watches: Vec<_> = roots()
+        .into_iter()
+        .filter_map(|(root, label, view)| {
+            let key = RegKey::predef(root)
+                .open_subkey_with_flags(&branch, KEY_NOTIFY | view)
+                .ok()?;
+            Subscription::subscribe(key, format!(r"{label}\{branch}")).ok()
+        })
+        .collect();
+    log.push(format!("Live registry subscriptions   {} / 3 existing branches. Other changes use periodic comparisons.",watches.len()));
+    let mut prev = None;
+    let mut apps = None;
+    let mut warned = false;
+    while !log.stopped() {
+        let start = Instant::now();
+        let current = registry(&branch);
+        let next = programs();
+        for (old, new) in [(&prev, &current), (&apps, &next)] {
+            if let (Some(a), Some(b)) = (old, new) {
+                diff(a, b, |line| log.push(line));
+            }
+            if new.is_none() && !warned {
+                log.push(
+                    "Some registry or app data is unavailable. Incomplete comparisons skipped."
+                        .into(),
+                );
+                warned = true
+            }
+        }
+        if prev.is_none() && current.is_some() {
+            log.push("Registry timeline ready".into());
+        }
+        prev = current;
+        apps = next;
+        loop {
+            watches.retain(|s| s.poll(&log));
+            if log.stopped() || start.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+impl Session {
+    fn end(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+    }
+    fn start(&mut self) {
+        self.end();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.rows = Rows::default();
+        let start = Instant::now();
+        self.started = Some(start);
+        self.stop = Some(stop.clone());
+        let log = Log {
+            rows: self.rows.clone(),
+            stop,
+            start,
+        };
+        let dir = PathBuf::from(&self.path);
+        let l = log.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = files(&dir, &l) {
+                l.push(format!("Folder watch stopped. {e}"));
+            }
+        });
+        let b = self.branch.clone();
+        std::thread::spawn(move || watch_registry(b, log));
+    }
+    pub fn running(&self) -> bool {
+        self.stop.is_some()
+    }
+    pub fn show(&mut self, ui: &mut Ui) {
+        if !self.initialized {
+            self.initialized = true;
+            self.branch = r"Software\Microsoft\Windows\CurrentVersion\Uninstall".into();
+            if !cfg!(any(test, feature = "preview"))
+                && let Ok(p) = cleanup::known_folder(CSIDL_LOCAL_APPDATA)
+            {
+                self.path = p.to_string_lossy().into_owned();
+            }
+        }
+        card().show(ui,|ui|{
+            ui.set_width(ui.available_width()-2.);
+            ui.horizontal_wrapped(|ui|{
+                heading(ui,"Installation timeline",18.);
+                if self.running(){
+                    ui.ctx().request_repaint_after(Duration::from_millis(350));
+                    ui.colored_label(green(),format!("●  {} s",self.started.map_or(0,|t|t.elapsed().as_secs())));
+                    if button(ui,"Stop recording",true).clicked(){self.end();}
+                }else{
+                    ui.add_enabled_ui(!cfg!(feature="preview") && !self.path.is_empty() && branch_valid(&self.branch),|ui|{
+                        if button(ui,"Start recording",true).clicked(){self.start();}
+                    });
+                    if self.started.is_some() && button(ui,"Clear timeline",false).clicked(){self.rows=Rows::default();self.started=None;self.filter.clear();}
+                }
+            });
+            note(ui,"Live file events in one folder. Every second, compare apps and immediate subkeys under HKCU and HKLM. Other programs can contribute changes.");
+            ui.add_enabled_ui(!self.running(),|ui|{
+                egui::Grid::new("live path").num_columns(2).show(ui,|ui|{
+                    ui.label(tr("Local folder"));ui.add(egui::TextEdit::singleline(&mut self.path).desired_width((ui.available_width()-24.).max(175.)));ui.end_row();
+                    ui.label(tr("Registry branch"));ui.add(egui::TextEdit::singleline(&mut self.branch).desired_width((ui.available_width()-24.).max(175.)));ui.end_row();
+                });
+            });
+            if !branch_valid(&self.branch){ui.colored_label(danger(),r"Enter a branch under Software\…");}
+            note(ui,"Only the latest 2,048 events are kept in memory. Starting a session clears the previous timeline.");
+            if self.started.is_some(){
+                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(tr("Filter events")));
+                let query=self.filter.to_lowercase();
+                let mut lines=vec![];
+                if let Ok(rows)=self.rows.lock(){
+                    lines.extend(rows.iter().rev().filter(|(_,s)|s.to_lowercase().contains(&query)).map(|(t,s)|format!("+{t:04}s    {s}")));
+                }
+                ScrollArea::vertical().max_height(210.).id_salt("events").show_rows(ui,19.,lines.len(),|ui,range|{
+                    for line in &lines[range]{ui.add(egui::Label::new(line).truncate()).on_hover_text(line);}
+                });
+            }
+        });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn receives_real_disposable_folder_event_and_cancels() {
+        let dir = std::env::temp_dir().join(format!(
+            "unlatch-watch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let log = Log {
+            start: Instant::now(),
+            stop: Arc::new(AtomicBool::new(false)),
+            rows: Rows::default(),
+        };
+        let watcher = log.clone();
+        let p = dir.clone();
+        let handle = std::thread::spawn(move || files(&p, &watcher));
+        let wait = |s: &str| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(4) {
+                if log
+                    .rows
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, line)| line.contains(s))
+                {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            false
+        };
+        let ready = wait("Watching");
+        let file = dir.join("unlatch-event.txt");
+        std::fs::write(&file, b"fixture").unwrap();
+        let seen = wait("unlatch-event.txt");
+        log.stop.store(true, Ordering::Release);
+        handle.join().unwrap().unwrap();
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(ready && seen);
+    }
+    #[test]
+    fn notifications_are_bounded_and_utf16() {
+        let mut b = vec![0u8; 12];
+        b[4] = 1;
+        b[8] = 2;
+        b.extend([b'a', 0]);
+        let mut lines = vec![];
+        changes(&b, |s| lines.push(s)).unwrap();
+        assert_eq!(lines, ["Created   a"]);
+        for n in 0..b.len() {
+            assert!(changes(&b[..n], |_| {}).is_none());
+        }
+        b[0] = 4;
+        assert!(changes(&b, |_| {}).is_none());
+    }
+    #[test]
+    fn registry_notification_on_disposable_branch() {
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let name = format!(
+            r"Software\Unlatch-Test-Notify-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let (key, _) = root.create_subkey(&name).unwrap();
+        let watch = Subscription::subscribe(key, name.clone()).unwrap();
+        let log = Log {
+            start: Instant::now(),
+            stop: Arc::new(AtomicBool::new(false)),
+            rows: Rows::default(),
+        };
+        watch.key.set_value("UnlatchFixture", &"before").unwrap();
+        for _ in 0..100 {
+            watch.poll(&log);
+            if !log.rows.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(watch);
+        root.delete_subkey(&name).unwrap();
+        assert_eq!(log.rows.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn timeline_matches_updates_by_registration() {
+        let mut a = State::new();
+        a.insert("p".into(), "old".into());
+        let mut b = a.clone();
+        b.insert("p".into(), "new".into());
+        let mut events = vec![];
+        diff(&a, &b, |s| events.push(s));
+        assert_eq!(events, ["Changed   old → new"]);
+        assert!(branch_valid(r"Software\Example"));
+        assert!(!branch_valid(r"Software\..\System"));
+        assert!(!branch_valid("SYSTEM"));
+    }
+    #[test]
+    fn timeline_has_bounded_memory() {
+        let log = Log {
+            start: Instant::now(),
+            stop: Arc::new(AtomicBool::new(false)),
+            rows: Rows::default(),
+        };
+        for i in 0..3000 {
+            log.push(i.to_string())
+        }
+        let rows = log.rows.lock().unwrap();
+        assert_eq!(rows.len(), 2048);
+        assert_eq!(rows.front().unwrap().1, "952");
+    }
+}

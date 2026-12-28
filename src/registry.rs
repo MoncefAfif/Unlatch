@@ -261,8 +261,12 @@ fn backup_then_remove(vault: &Vault, item: &Item) -> Result<(), String> {
 
 fn load(vault: &Vault, id: &str) -> io::Result<(Backup, Tree)> {
     let bytes = vault.read(id)?;
+    decode(id, &bytes)
+}
+
+fn decode(id: &str, bytes: &[u8]) -> io::Result<(Backup, Tree)> {
     // Detailed JSON errors can include registry data from inside the backup.
-    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|_| {
+    let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid registry backup format.",
@@ -298,13 +302,19 @@ pub fn restore(backup: &Backup) -> Result<(), String> {
 }
 
 fn restore_from(vault: &Vault, backup: &Backup) -> Result<(), String> {
-    let (record, tree) = load(vault, &backup.id)
+    let encoded = vault
+        .read(&backup.id)
+        .map_err(|e| format!("Could not open this registry backup. {e}"))?;
+    let (record, tree) = decode(&backup.id, &encoded)
         .map_err(|e| format!("Could not verify this registry backup. {e}"))?;
     if &record != backup {
         return Err("Registry backup changed. Refresh Recovery.".into());
     }
+    let _pin = vault
+        .pin(&backup.id, &encoded)
+        .map_err(|e| format!("Could not protect the registry backup during restore. {e}"))?;
     tree::restore(record.item.scope, &record.item.name, &tree)
-        .map_err(|e| format!("Could not restore the key. Existing keys are never overwritten. {e}"))
+        .map_err(|e| format!("Registry restore needs attention. {e}"))
 }
 
 #[cfg(any(test, feature = "preview"))]

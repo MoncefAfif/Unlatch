@@ -1,0 +1,779 @@
+//! Optional, on-demand preview. Every write requires a second review of one
+//! exact per-user directory and goes through the existing Recovery vault.
+mod engine;
+mod files;
+mod rules;
+
+use crate::{
+    inventory::Program,
+    model::human_bytes,
+    preferences::Prefs,
+    recovery_tools,
+    style::{
+        accent, bold, button, card, danger, green, heading, muted, note, pale, primary_fill,
+        raw_heading, tr, warning_fill,
+    },
+};
+use egui::{Context, Label, ProgressBar, RichText, ScrollArea, TextEdit, Ui};
+use engine::{Access, Decision, Discovery, Plan, Review, Row, State};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    time::Duration,
+};
+
+#[derive(Default)]
+struct Progress {
+    stop: AtomicBool,
+    places: AtomicUsize,
+    entries: AtomicUsize,
+}
+
+impl Progress {
+    fn cancelled(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled() {
+            Err("Scan cancelled. No items moved.".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+enum ResultPage {
+    Plan(Box<Plan>),
+    Discovery(Discovery),
+    Review(Box<Review>),
+    Moved(String),
+}
+
+struct Job {
+    progress: Arc<Progress>,
+    rx: Receiver<Result<ResultPage, String>>,
+    operation: &'static str,
+    writing: bool,
+}
+
+#[derive(Default, PartialEq, Eq, Clone, Copy, Hash)]
+enum Tab {
+    #[default]
+    Preview,
+    Privacy,
+    Map,
+    Orphans,
+}
+
+#[derive(Default)]
+pub(crate) struct Deep {
+    tab: Tab,
+    name: String,
+    selection: Option<Box<Program>>,
+    plan: Option<Box<Plan>>,
+    orphans: Option<Discovery>,
+    review: Option<Box<Review>>,
+    job: Option<Job>,
+    message: Option<(bool, String)>,
+    whole: bool,
+    confirm: bool,
+    offset: usize,
+}
+
+impl Deep {
+    pub fn is_busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub fn select(&mut self, app: &Program) {
+        if self.is_busy() {
+            return;
+        }
+        self.name.clone_from(&app.name);
+        self.selection = Some(Box::new(app.clone()));
+        self.tab = Tab::Preview;
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.review = None;
+        self.plan = None;
+        self.message = None;
+        self.whole = false;
+        self.confirm = false;
+        self.offset = 0;
+    }
+
+    fn start(
+        &mut self,
+        ctx: &Context,
+        operation: &'static str,
+        writing: bool,
+        worker: impl FnOnce(&Progress) -> Result<ResultPage, String> + Send + 'static,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let progress = Arc::new(Progress::default());
+        let counter = progress.clone();
+        let ctx = ctx.clone();
+        self.message = None;
+        let result = std::thread::Builder::new()
+            .name("deep-scan".into())
+            .spawn(move || {
+                let outcome = worker(&counter);
+                let _ = tx.send(outcome);
+                ctx.request_repaint();
+            });
+        match result {
+            Ok(_) => {
+                self.job = Some(Job {
+                    progress,
+                    rx,
+                    operation,
+                    writing,
+                })
+            }
+            Err(e) => self.message = Some((false, e.to_string())),
+        }
+    }
+
+    fn receive(&mut self) {
+        let Some(job) = &self.job else {
+            return;
+        };
+        let result = match job.rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                Err("Worker interrupted. Check Recovery before trying again.".into())
+            }
+            Ok(_) if !job.writing && job.progress.cancelled() => {
+                Err("Scan cancelled. No items moved.".into())
+            }
+            Ok(result) => result,
+        };
+        self.job = None;
+        match result {
+            Ok(ResultPage::Plan(plan)) => self.plan = Some(plan),
+            Ok(ResultPage::Discovery(found)) => self.orphans = Some(found),
+            Ok(ResultPage::Review(review)) => {
+                self.confirm = false;
+                self.review = Some(review);
+            }
+            Ok(ResultPage::Moved(text)) => {
+                self.reset();
+                self.orphans = None;
+                self.message = Some((true, text));
+            }
+            Err(error) => self.message = Some((false, error)),
+        }
+    }
+
+    fn simulate(&mut self, ui: &Ui, apps: &[Program]) {
+        let name = self.name.trim();
+        let target = self
+            .selection
+            .as_deref()
+            .or_else(|| apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)))
+            .cloned()
+            .unwrap_or_else(|| Program {
+                name: name.into(),
+                ..Default::default()
+            });
+        self.reset();
+        self.start(
+            ui.ctx(),
+            "Scanning local folders and registry keys",
+            false,
+            move |progress| {
+                engine::scan(target, progress)
+                    .map(Box::new)
+                    .map(ResultPage::Plan)
+            },
+        );
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, apps: &[Program], prefs: &Prefs, complete: bool) {
+        self.receive();
+        if let Some(job) = &self.job {
+            card().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    heading(ui, job.operation, 16.);
+                });
+                if !job.writing {
+                    let places = job.progress.places.load(Relaxed);
+                    let entries = job.progress.entries.load(Relaxed);
+                    note(
+                        ui,
+                        format!("{places} locations checked    ·    {entries} entries inspected"),
+                    );
+                    if job.progress.cancelled() {
+                        note(ui, "Stopping after the current check…");
+                    } else if button(ui, "Cancel scan", false).clicked() {
+                        job.progress.stop.store(true, Relaxed);
+                    }
+                } else {
+                    note(ui, "Keep Unlatch open until the move finishes.");
+                }
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        if self.review.is_some() {
+            self.confirmation(ui, prefs, complete);
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (tab, label) in [
+                (Tab::Preview, "Uninstall preview"),
+                (Tab::Privacy, "Privacy"),
+                (Tab::Map, "Dependencies"),
+                (Tab::Orphans, "Orphan scan"),
+            ] {
+                if ui.selectable_value(&mut self.tab, tab, tr(label)).changed() {
+                    self.offset = 0;
+                }
+            }
+        });
+        if let Some((success, text)) = &self.message {
+            ui.colored_label(if *success { green() } else { danger() }, tr(text));
+        }
+        ScrollArea::vertical().id_salt(("deep",self.tab)).auto_shrink([false,false]).show(ui, |ui| {
+            ui.add_space(4.);
+            if self.tab == Tab::Orphans {
+                self.discovery(ui, apps);
+                return;
+            }
+            self.search(ui, apps);
+            if self.is_busy() {return;}
+            let Some(plan) = &self.plan else {
+                intro(ui, self.tab);
+                return;
+            };
+            let unlocked = complete && !prefs.protected(&plan.app);
+            if !unlocked {
+                ui.colored_label(danger(), tr("Read only. Check app protection and refresh the installed list."));
+            }
+            if plan.skipped != 0 || plan.total.incomplete {
+                ui.colored_label(danger(), format!("Partial results. {} locations unavailable. Some totals may be incomplete.", plan.skipped));
+            }
+            match self.tab {
+                Tab::Map => dependencies(ui, plan),
+                Tab::Privacy => privacy(ui, plan),
+                Tab::Preview => {
+                    if let Some(decision) = preview(ui, plan, &mut self.whole, unlocked) {
+                        self.start(ui.ctx(), "Verifying this folder", false, move |progress| {
+                            engine::review(decision, progress).map(Box::new).map(ResultPage::Review)
+                        });
+                    }
+                }
+                Tab::Orphans => {}
+            }
+        });
+    }
+
+    fn search(&mut self, ui: &mut Ui, apps: &[Program]) {
+        let mut launch = false;
+        let mut choice = None;
+        card().inner_margin(14).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let edit = ui.add(
+                    TextEdit::singleline(&mut self.name)
+                        .desired_width((ui.available_width() - 164.).max(160.))
+                        .hint_text(tr("App name or exact former name"))
+                        .char_limit(200),
+                );
+                if edit.changed() {
+                    self.selection = None;
+                    self.reset();
+                }
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_enabled_ui(!self.name.trim().is_empty(), |ui| {
+                    launch = button(ui, "Simulate", true).clicked() || (ui.is_enabled() && enter);
+                });
+            });
+            if let Some(app) = self.selection.as_ref() {
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("{}    {}", app.publisher, app.version))
+                            .color(muted()),
+                    )
+                    .truncate(),
+                );
+            } else if self.plan.is_none() {
+                let query = self.name.trim().to_lowercase();
+                let matches = apps
+                    .iter()
+                    .filter(|a| a.name.to_lowercase().contains(&query));
+                ui.horizontal_wrapped(|ui| {
+                    for app in matches.take(4) {
+                        ui.push_id(&app.id, |ui| {
+                            let mut title: String = app.name.chars().take(34).collect();
+                            if title.len() < app.name.len() {
+                                title.push('…');
+                            }
+                            if ui
+                                .small_button(title)
+                                .on_hover_text(format!("{}    {}", app.name, app.version))
+                                .clicked()
+                            {
+                                choice = Some(app);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        if let Some(app) = choice {
+            self.select(app);
+        }
+        if launch {
+            self.simulate(ui, apps);
+        }
+    }
+
+    fn discovery(&mut self, ui: &mut Ui, apps: &[Program]) {
+        card().inner_margin(14).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            heading(ui, "Find unlisted AppData folders", 17.);
+            note(ui, "Checks local and roaming folders against installed programs, hidden registrations and the community database. Portable and Store apps can still use these folders.");
+            if button(ui, "Find possible orphans", true).clicked() {
+                self.orphans = None;
+                self.offset = 0;
+                self.start(ui.ctx(),"Checking unlisted folders",false,|p|engine::discover(p).map(ResultPage::Discovery));
+            }
+        });
+        let Some(discovery) = &self.orphans else {
+            return;
+        };
+        let total = discovery.orphans.len();
+        heading(ui, format!("{}  ·  {total}", tr("Possible orphans")), 16.);
+        if discovery.skipped > 0 {
+            ui.colored_label(danger(), tr("Some folders could not be checked."));
+        }
+        let mut choice = None;
+        for item in discovery.orphans.iter().skip(self.offset).take(12) {
+            ui.push_id(&item.path, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button(tr("Inspect")).clicked() {
+                        choice = Some(item.name.clone());
+                    }
+                    ui.strong(&item.name);
+                    tag(
+                        ui,
+                        if item.catalog {
+                            "Rule match"
+                        } else {
+                            "Cache folder"
+                        },
+                        accent(),
+                    );
+                });
+                ui.add(
+                    Label::new(RichText::new(item.path.display().to_string()).color(muted()))
+                        .wrap(),
+                );
+                ui.separator();
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.offset > 0 && ui.button(tr("Previous")).clicked() {
+                self.offset = self.offset.saturating_sub(12);
+            }
+            if self.offset + 12 < total && ui.button(tr("Next")).clicked() {
+                self.offset += 12;
+            }
+        });
+        if let Some(name) = choice {
+            self.name = name;
+            self.selection = None;
+            self.tab = Tab::Preview;
+            self.simulate(ui, apps);
+        }
+    }
+
+    fn confirmation(&mut self, ui: &mut Ui, prefs: &Prefs, complete: bool) {
+        let Some(review) = &self.review else {
+            return;
+        };
+        let force = review.decision.row.access == Access::Force;
+        let unlocked = complete && !prefs.protected(&review.decision.app);
+        let mut cancel = false;
+        let mut commit = false;
+        ScrollArea::vertical().id_salt("review-deep").show(ui, |ui| {
+            card().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                heading(ui, if force {"Review forced removal"} else {"Review quarantine"}, 19.);
+                raw_heading(ui,&review.decision.app.name,16.);
+                ui.label(review.finding.path.display().to_string());
+                tag(ui, &human_bytes(review.finding.bytes), accent());
+                note(ui, "This moves the entire folder into Recovery. No space is freed until you permanently delete that copy.");
+                if force {
+                    ui.colored_label(danger(),tr("The per-user uninstaller is missing. Moving this installation can break shortcuts and leave services or other components behind. Try reinstalling first."));
+                }
+                if !review.decision.keep {
+                    ui.colored_label(danger(),tr("Keep my data is off. This folder may include settings, saves and account data."));
+                }
+                recovery_tools::Tools::default().preview(ui, &review.finding);
+                ui.checkbox(&mut self.confirm,tr("I reviewed this folder and want to move all its contents."));
+                ui.horizontal_wrapped(|ui| {
+                    if button(ui,"Cancel",false).clicked() {cancel=true;}
+                    ui.add_enabled_ui(unlocked && self.confirm, |ui| {
+                        commit = button(ui, "Move to Recovery", true).clicked();
+                    });
+                });
+            });
+        });
+        if cancel {
+            self.review = None;
+        } else if commit && let Some(review) = self.review.take() {
+            self.start(ui.ctx(), "Moving the verified folder", true, move |_| {
+                engine::commit(*review).map(ResultPage::Moved)
+            });
+        }
+    }
+}
+
+fn intro(ui: &mut Ui, tab: Tab) {
+    let (title, body) = match tab {
+        Tab::Privacy => (
+            "Where does this app store personal data?",
+            "See estimated cache, log and possible personal file sizes. Unlatch checks names and sizes locally.",
+        ),
+        Tab::Map => (
+            "Which apps might share files?",
+            "Inspect overlapping install locations, program references and publisher names before removing a folder.",
+        ),
+        _ => (
+            "Preview an uninstall",
+            "Choose an installed program or enter a former app name. Simulate checks local metadata without launching a vendor wizard or moving anything.",
+        ),
+    };
+    ui.add_space(16.);
+    heading(ui, title, 18.);
+    note(ui, body);
+    ui.add_space(8.);
+    ui.horizontal_wrapped(|ui| {
+        for label in [
+            "AppData",
+            "Program Files",
+            "ProgramData",
+            "Temp",
+            "Shortcuts",
+            "Registry",
+        ] {
+            tag(ui, label, accent());
+        }
+    });
+    note(
+        ui,
+        format!(
+            "{} community rules included. Machine-wide files, shortcuts, aliases and registry keys are view only here.",
+            rules::all().len()
+        ),
+    );
+    note(
+        ui,
+        "For a missing per-user uninstaller, select its installed entry. Forced removal requires an exact dedicated install location and a confirmed missing uninstaller inside it.",
+    );
+}
+
+fn tag(ui: &mut Ui, label: &str, color: egui::Color32) {
+    ui.label(
+        RichText::new(tr(label))
+            .font(bold(13.))
+            .color(color)
+            .background_color(if color == danger() {
+                warning_fill()
+            } else {
+                pale()
+            }),
+    );
+}
+
+fn preview(ui: &mut Ui, plan: &Plan, whole: &mut bool, unlocked: bool) -> Option<Decision> {
+    let mut result = None;
+    ui.horizontal_wrapped(|ui| {
+        raw_heading(ui, &plan.app.name, 19.);
+        tag(
+            ui,
+            &format!(
+                "{} locations  ·  {}",
+                plan.rows.len(),
+                human_bytes(plan.total.bytes)
+            ),
+            accent(),
+        );
+        if let Some(rule) = plan.matched_rule {
+            tag(ui, &format!("Rule · {rule}"), accent());
+        }
+    });
+    match plan.state {
+        State::Installed => {
+            note(
+                ui,
+                "Simulation only. The vendor may change or keep these items. Run its wizard from Installed, then scan again using the former name.",
+            );
+            if let Some(command) = &plan.command {
+                ui.collapsing(tr("Vendor command"), |ui| {
+                    ui.monospace(command);
+                });
+            }
+        }
+        State::Broken => {
+            ui.colored_label(danger(), tr("Missing uninstaller. Try reinstalling first. Forced removal can move only the dedicated per-user installation into Recovery."));
+        }
+        State::Unlisted => note(
+            ui,
+            "A missing registration does not prove a folder is unused. Close the app and check your data first.",
+        ),
+    }
+    if plan.rows.is_empty() {
+        note(ui, "No exact matches found within the scan scope.");
+        return None;
+    }
+    let can_review = unlocked && plan.rows.iter().any(|row| row.access != Access::View);
+    if can_review {
+        let mut keep = !*whole;
+        if ui.checkbox(&mut keep, tr("Keep my data")).changed() {
+            *whole = !keep;
+        }
+        if keep {
+            note(
+                ui,
+                "Only direct cache folders without detected personal files are eligible. Turn off to review entire folders.",
+            );
+        } else {
+            ui.colored_label(
+                danger(),
+                tr("Full folder review enabled. Your data may move with the app."),
+            );
+        }
+    }
+    for row in &plan.rows {
+        if row.subcache {
+            ui.indent(&row.path, |ui| {
+                if path_card(ui, row, !*whole, unlocked) {
+                    result = Some(row);
+                }
+            });
+        } else if path_card(ui, row, !*whole, unlocked) {
+            result = Some(row);
+        }
+    }
+    result.map(|row| Decision {
+        app: plan.app.clone(),
+        row: row.clone(),
+        keep: !*whole,
+    })
+}
+
+fn path_card(ui: &mut Ui, row: &Row, keep: bool, unlocked: bool) -> bool {
+    let mut clicked = false;
+    ui.push_id(&row.path, |ui| {
+        card().inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let can_move = unlocked && engine::eligible(row, keep);
+                if !row.owners.is_empty() {
+                    tag(ui, "Shared · protected", danger());
+                } else if row.stats.incomplete {
+                    tag(ui, "Partial · protected", danger());
+                } else if row.stats.hints > 0 {
+                    tag(ui, "Possible personal data", danger());
+                } else if can_move && row.access == Access::Cache {
+                    tag(ui, "Cache", green());
+                } else if can_move {
+                    tag(ui, "Review carefully", danger());
+                } else {
+                    tag(ui, "Read only", muted());
+                }
+                if row.path.is_absolute() {
+                    ui.strong(human_bytes(row.stats.bytes));
+                }
+                ui.label(
+                    RichText::new(format!("{}  ·  {}", tr(row.confidence), tr(row.reason)))
+                        .color(muted()),
+                );
+            });
+            ui.add(Label::new(row.path.display().to_string()).wrap());
+            if !row.owners.is_empty() {
+                note(ui, row.owners.join("  ·  "));
+            }
+            if unlocked && engine::eligible(row, keep) {
+                let text = match row.access {
+                    Access::Cache => "Review cache",
+                    Access::Force => "Review forced removal",
+                    _ => "Review folder",
+                };
+                clicked = ui.button(tr(text)).clicked();
+            }
+        });
+    });
+    clicked
+}
+
+fn privacy(ui: &mut Ui, plan: &Plan) {
+    let summary = &plan.total;
+    heading(
+        ui,
+        format!(
+            "{}  ·  {} files  ·  {}",
+            plan.app.name,
+            summary.files,
+            human_bytes(summary.bytes)
+        ),
+        17.,
+    );
+    note(
+        ui,
+        "Names and sizes are estimates. Personal files take priority over cache and log estimates. Other files can still be private.",
+    );
+    card().inner_margin(14).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let other = summary
+            .bytes
+            .saturating_sub(summary.personal)
+            .saturating_sub(summary.cache)
+            .saturating_sub(summary.logs);
+        for (label, amount, fill) in [
+            ("Possible personal files", summary.personal, danger()),
+            ("Caches", summary.cache, green()),
+            ("Logs", summary.logs, primary_fill()),
+            ("Other files", other, muted()),
+        ] {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(tr(label));
+                ui.label(human_bytes(amount));
+            });
+            ui.add(
+                ProgressBar::new(amount as f32 / summary.bytes.max(1) as f32)
+                    .fill(fill)
+                    .desired_height(8.),
+            );
+        }
+    });
+    for row in plan
+        .rows
+        .iter()
+        .filter(|r| !r.subcache && r.stats.hints > 0)
+    {
+        ui.label(row.path.display().to_string());
+        ui.colored_label(
+            danger(),
+            format!(
+                "{} possible personal items or folders  ·  {}",
+                row.stats.hints,
+                human_bytes(row.stats.personal)
+            ),
+        );
+    }
+}
+
+fn dependencies(ui: &mut Ui, plan: &Plan) {
+    heading(ui, "Shared locations and registrations", 17.);
+    note(
+        ui,
+        "This map uses program names, publishers, install paths, command paths and icon paths. Runtime dependencies and unregistered software may be missing.",
+    );
+    if plan.dependencies.is_empty() {
+        note(ui, "No overlapping registrations found.");
+        return;
+    }
+    for owner in &plan.dependencies {
+        card().inner_margin(14).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                raw_heading(ui, &plan.app.name, 15.);
+                tag(ui, "↔  Shared", danger());
+                raw_heading(ui, owner, 15.);
+            });
+            let mut listed = false;
+            for row in plan
+                .rows
+                .iter()
+                .filter(|r| !r.subcache && r.owners.contains(owner))
+            {
+                listed = true;
+                ui.label(row.path.display().to_string());
+            }
+            if !listed {
+                note(ui, "Overlapping installation details or app name");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_the_target_resets_whole_folder_consent() {
+        let mut deep = Deep {
+            whole: true,
+            confirm: true,
+            ..Default::default()
+        };
+        deep.select(&Program {
+            name: "Fixture".into(),
+            ..Default::default()
+        });
+        assert_eq!(deep.name, "Fixture");
+        assert!(!deep.whole && !deep.confirm);
+    }
+
+    #[test]
+    fn preview_and_privacy_totals_are_renderable_in_a_compact_window() {
+        let ctx = Context::default();
+        crate::style::setup(&ctx);
+        let mut deep = Deep {
+            plan: Some(Box::new(Plan {
+                app: Program {
+                    name: "Fixture".into(),
+                    ..Default::default()
+                },
+                state: State::Unlisted,
+                rows: vec![Row {
+                    path: r"C:\Local\Fixture\Cache".into(),
+                    reason: "Cache",
+                    confidence: "Likely",
+                    owners: vec![],
+                    stats: files::Stats::default(),
+                    access: Access::Cache,
+                    subcache: true,
+                }],
+                dependencies: ["Extension".into()].into(),
+                total: files::Stats::default(),
+                skipped: 0,
+                command: None,
+                matched_rule: None,
+            })),
+            ..Default::default()
+        };
+        for tab in [Tab::Preview, Tab::Privacy, Tab::Map, Tab::Orphans] {
+            deep.tab = tab;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500., 350.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| deep.show(ui, &[], &Prefs::default(), true));
+            });
+            assert!(!output.shapes.is_empty());
+            assert!(!deep.is_busy());
+        }
+    }
+}

@@ -39,7 +39,10 @@ fn reminder(ui: &mut Ui, items: &Recovery, days: u32) {
 impl Entry {
     fn detail(&self) -> String {
         let info = match self {
-            Self::Folder(b) => human_bytes(b.bytes),
+            Self::Folder(b) if b.has_checksum() => {
+                format!("{}   ·   SHA-256", human_bytes(b.bytes))
+            }
+            Self::Folder(b) => format!("{}   ·   {}", human_bytes(b.bytes), tr("Legacy backup")),
             Self::Key(b) => tr(&b.item.summary()),
         };
         let elapsed = now().saturating_sub(self.created());
@@ -157,6 +160,18 @@ impl Tools {
     pub(crate) fn groups(&mut self, ui: &mut Ui, items: &Recovery, days: u32) {
         self.report(ui);
         reminder(ui, items, days);
+        if !items.folders.is_empty() {
+            note(
+                ui,
+                "Restore checks file contents before and after moving. New backups also have a SHA-256 checksum from quarantine.",
+            );
+        }
+        if !items.registry.is_empty() {
+            note(
+                ui,
+                "Restore verifies every registry value and subkey after Windows commits the transaction.",
+            );
+        }
         self.selection.retain(|s| s.listed(items));
         if items.folders.len() + items.registry.len() < 2 {
             return;
@@ -190,7 +205,7 @@ impl Tools {
                 }
                 if self.selection.is_empty(){return}
                 let valid=valid_set(&self.selection);
-                if !valid {note(ui,"Choose only one backup for each destination.")}
+                if !valid {note(ui,"Choose distinct destinations. Restore a folder and its caches separately.")}
                 ui.horizontal_wrapped(|ui|{
                     if ui.add_enabled_ui(valid,|ui|button(ui,"Review selection",true)).inner.clicked(){
                         self.review=Some(self.selection.clone());

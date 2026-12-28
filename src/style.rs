@@ -88,6 +88,8 @@ pub fn preferences(ui: &mut Ui, theme: &mut Theme, language: &mut Language) -> b
         ui.label(tr("Language"));
         ui.selectable_value(language, Language::English, "English");
         ui.selectable_value(language, Language::French, "Français");
+        ui.selectable_value(language, Language::Spanish, "Español");
+        ui.selectable_value(language, Language::German, "Deutsch");
         ui.selectable_value(language, Language::Arabic, i18n::arabic("العربية"));
     });
     if before != (*theme, *language) {
@@ -427,6 +429,10 @@ mod tests {
         assert!(!ctx.style().visuals.dark_mode);
         assert_eq!(light, paper());
         assert_eq!(tr("Settings"), i18n::arabic("الإعدادات"));
+        apply(&ctx, Theme::Light, Language::Spanish);
+        assert_eq!(tr("Settings"), "Ajustes");
+        apply(&ctx, Theme::Light, Language::German);
+        assert_eq!(tr("Settings"), "Einstellungen");
         WINDOWS.set(Some((Instant::now(), true)));
         apply(&ctx, Theme::System, Language::English);
         assert!(ctx.style().visuals.dark_mode);

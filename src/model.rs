@@ -268,6 +268,7 @@ pub enum Job {
     Refresh,
     Scan(Program),
     Uninstall(Program),
+    BatchLaunch(Program, bool),
     Move(Program, Vec<Finding>),
     Restore(Backup),
     Purge(Backup),
@@ -346,7 +347,7 @@ impl Job {
             Self::Extra(action) => action.label(),
             Self::Refresh => "Reading installed apps…",
             Self::Scan(_) => "Checking AppData and the registry…",
-            Self::Uninstall(_) => {
+            Self::Uninstall(_) | Self::BatchLaunch(..) => {
                 "Finish the uninstaller in its own window. Unlatch will then check for leftovers."
             }
             Self::Move(..) => "Moving selected folders to recovery…",
@@ -361,6 +362,7 @@ impl Job {
     }
 
     pub fn run(self, stop: &std::sync::atomic::AtomicBool) -> Result<Done, String> {
+        let quiet = matches!(self, Self::BatchLaunch(_, true));
         match self {
             Self::Refresh => inventory::list_with_warnings().map(Done::List),
             Self::Recovery => Ok(Done::Backups(Recovery::load())),
@@ -375,8 +377,8 @@ impl Job {
                 ))
             }
             Self::Scan(app) => Ok(rescan(app, None, vec![])),
-            Self::Uninstall(app) => {
-                let status = inventory::launch_wait(&app, stop)?;
+            Self::Uninstall(app) | Self::BatchLaunch(app, _) => {
+                let status = inventory::launch_wait(&app, stop, quiet)?;
                 Ok(after_uninstall(app, status))
             }
             Self::Move(app, findings) => {

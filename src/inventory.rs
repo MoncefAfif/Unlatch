@@ -468,6 +468,32 @@ impl Launch {
     }
 }
 
+// Silent removal is restricted to a verified Windows Installer registration.
+// Never pass through a registry-provided quiet string or infer vendor switches.
+fn quiet_msi(program: &Program, system: &str, launch: &mut Launch) -> bool {
+    let key = program.id.rsplit('\\').next().unwrap_or_default();
+    if product_code(key)
+        && launch
+            .exe
+            .eq_ignore_ascii_case(&format!(r"{system}\msiexec.exe"))
+        && launch.args.eq_ignore_ascii_case(&format!("/x {key}"))
+    {
+        launch.args.push_str(" /quiet /norestart");
+        return true;
+    }
+    false
+}
+pub(crate) fn batch_command(program: &Program, quiet: bool) -> Result<String, String> {
+    let system = system_directory()?;
+    let mut launch = Launch::parse(program, &system)?;
+    if quiet {
+        quiet_msi(program, &system, &mut launch);
+    }
+    Ok(format!("\"{}\" {}", launch.exe, launch.args)
+        .trim_end()
+        .to_owned())
+}
+
 /// The exact executable and arguments that will be passed to the shell.
 pub fn preview(program: &Program) -> Result<String, String> {
     let launch = Launch::parse(program, &system_directory()?)?;
@@ -600,8 +626,16 @@ pub enum LaunchStatus {
 }
 
 /// Called only after confirmation. Wait on a background thread, never the GUI.
-pub fn launch_wait(program: &Program, stop: &AtomicBool) -> Result<LaunchStatus, String> {
-    let launch = Launch::parse(program, &system_directory()?)?;
+pub fn launch_wait(
+    program: &Program,
+    stop: &AtomicBool,
+    quiet: bool,
+) -> Result<LaunchStatus, String> {
+    let system = system_directory()?;
+    let mut launch = Launch::parse(program, &system)?;
+    if quiet {
+        quiet_msi(program, &system, &mut launch);
+    }
     if !list()?.contains(program) {
         return Err("The registration changed. Refresh and review the program again.".into());
     }
@@ -908,6 +942,24 @@ mod tests {
         assert!(checked == list().unwrap());
     }
 
+    #[test]
+    fn quiet_switches_only_apply_to_a_matching_msi_registration() {
+        let mut p = Program {
+            id: format!(r"HKCU\{PRODUCT}"),
+            command: format!("msiexec /i {PRODUCT}"),
+            ..Default::default()
+        };
+        assert!(
+            batch_command(&p, true)
+                .unwrap()
+                .ends_with(" /quiet /norestart")
+        );
+        assert_eq!(batch_command(&p, false), preview(&p));
+        p.id = "custom".into();
+        assert_eq!(batch_command(&p, true), preview(&p));
+        p.command = r"C:\Example\uninstall.exe /remove".into();
+        assert_eq!(batch_command(&p, true), preview(&p));
+    }
     #[test]
     fn preserves_exact_vendor_arguments() {
         let launch = parse(r#""C:\Program Files\R&D\remove.exe" /uninstall "a b""#).unwrap();

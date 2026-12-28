@@ -45,7 +45,43 @@ These are dated snapshots. Open a report for its current results.
 
 *Screenshots use fictional apps and sample paths.*
 
-## What's new in 0.5.0
+## What's new in 0.8.0
+
+**Want to keep your settings and saves?** Right-click an installed app and choose **Simulate cleanup**. Run **Simulate** to see what Unlatch can find before you start an uninstaller. After removal, enter the former name in **Deep scan**. Leave **Keep my data** on to limit eligible moves to recognized cache folders. Review each path before confirming. The ordinary **Leftover scan** still offers whole folders.
+
+![Unlatch grid with application sizes, versions and publishers](assets/grid.png)
+
+| Task | How to do it |
+| --- | --- |
+| Understand a match | In **Deep scan**, look for the reason, confidence and estimated bytes. **Privacy** groups likely personal data, caches and logs. **Dependencies** shows overlapping registrations. |
+| Find old leftovers | **Orphan scan** finds candidates for manual inspection. Review possible shared data before choosing a folder. |
+| Recover a broken install | If reinstalling is impractical, select the registered app in **Deep scan**. Forced removal can quarantine an eligible dedicated per-user install folder when its uninstaller is missing. Review stale entries separately in **Windows tools**. |
+| Trace an installation | In **Install monitor**, choose a local folder and registry branch, start recording, then run the installer yourself. Stop recording and filter the timeline. |
+| Manage startup and extensions | **Explore** lists startup entries and Chrome, Edge, Brave and Firefox extensions. Use Windows Settings or the matching browser's manager to change them. |
+| Find a program | Use **Explore → Hunter** and point at a window during the countdown. Browse a local directory for portable executable candidates, or check local WinGet, Chocolatey and Scoop records. |
+| Return to a queue | In **Batch uninstall**, save the ordered selection. Use **Load saved queue** after reopening Unlatch. Review the current commands. Optional quiet mode applies only to matching MSI product codes. |
+| Navigate faster | **Ctrl+K** searches pages and apps. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between list, compact and grid views. Select a bar in **Disk usage** for app details. |
+
+<details>
+<summary>See Deep scan, Explore and the live installation timeline</summary>
+
+![Deep scan preview and review-only locations](assets/deep.png)
+
+![Explore tools for startup, extensions, packages and window identification](assets/explore.png)
+
+![Install monitor with live recording and snapshots](assets/monitor.png)
+
+</details>
+
+### What the new tools can verify
+
+- Deep scan checks exact names and [20 bundled detection rules](rules/README.md). It checks AppData, trusted installation roots, ProgramData, temporary folders, shortcuts and direct or publisher-nested Software keys. Machine-wide matches, aliases, registry entries and shortcuts in this view are read-only. The dependency map uses registered paths and names. It cannot see every runtime dependency or unregistered application.
+- **Keep my data** reduces the risk of moving personal files. A cache can still contain important data. Previews estimate current contents and cannot predict a vendor wizard's actions. Moving a folder to Recovery does not free space.
+- The live timeline records Windows file notifications under the selected directory, registry activity in available branches, and roughly once-per-second comparisons of immediate subkeys and installed versions. It retains up to 2,048 events in memory. Fast changes may be missed or combined. Events can come from unrelated programs. No background service runs after exit.
+- New folder backups include a SHA-256 content check for regular files' default data streams. Older copies can only be compared around restoration. Registry restores check the backed-up key tree and typed values. **Recovery** flags interrupted operations for review. Keep independent backups. Partial permanent deletions cannot be undone.
+- Each saved queue contains only names, publishers and registration IDs. Loading a queue skips missing, renamed or protected registrations. No saved command starts automatically.
+
+### Everyday workflows
 
 **Removing several apps?** Choose **Batch uninstall**, select apps in the order you want, then **Review queue**. Unlatch shows each vendor command before you start. It checks each registration again before opening its wizard and pauses if an app remains installed, a wizard fails or Windows needs to restart. **Cancel remaining** leaves the current wizard alone. After a restart, reopen Unlatch and choose **Pending scans → Resume scan**. Saved checkpoints can start a new scan only. Cleanup always requires your review.
 
@@ -71,9 +107,9 @@ These are dated snapshots. Open a report for its current results.
 
 ### Appearance and privacy
 
-Use **Settings** to choose a light, dark or Windows theme and English, French or Arabic labels. **Save portable settings** writes the theme and language to `Unlatch.settings.json` beside the executable. App protection, scan checkpoints, backup reminders and update preferences stay with your Windows account. Reminders never delete a backup.
+Use **Settings** to choose a light, dark or Windows theme and English, French, Arabic, German or Spanish labels. Some diagnostics, generated messages and command-line text remain in English. **Save portable settings** writes the theme and language to `Unlatch.settings.json` beside the executable. App protection, scan checkpoints, backup reminders and update preferences stay with your Windows account. Reminders never delete a backup.
 
-Update checks are off by default. **Check now** or an optional check on startup requests public release metadata from GitHub. You choose when to download and install an update. **Preview bug report** shows the version, Windows build, screen, last job and any available numeric Windows error code. Review the text and copy it yourself. Nothing is submitted automatically.
+Update checks are off by default. **Check now** or an optional check on startup requests public release metadata from GitHub. This unsigned build requires a manual download and installation. Automatic installation is reserved for future builds with a pinned, trusted Authenticode signer. See [update verification](docs/signing.md#automatic-updates). **Preview bug report** shows the version, Windows build, screen, last job and any available numeric Windows error code. Review the text and copy it yourself. Nothing is submitted automatically.
 
 <details>
 <summary>See the settings and install monitor screens</summary>
@@ -107,7 +143,31 @@ PowerShell waits for the portable GUI executable when you pipe its output. Choos
 
 ![Searchable cleanup history with completed actions and a failed restore](assets/history.png)
 
-## Why choose Unlatch over Revo Uninstaller Free?
+## Unlatch 0.8.0 vs Revo Uninstaller Pro 5.5.6
+
+On this Windows 11 PC, Unlatch reached a responsive window sooner in every pair. It also used less memory and CPU during startup. **Revo Pro was faster between its first and last registry entries** once it began reading the program list.
+
+![Unlatch in green and Revo Pro in red. Unlatch started sooner and used less memory and CPU. Revo read the common entries in a shorter interval.](assets/pro.svg)
+
+| Median | Unlatch 0.8.0 | Revo Pro 5.5.6 trial | Pairs |
+| --- | ---: | ---: | ---: |
+| Startup to a responsive window | **111.86 ms** | 2,740.43 ms | 6 |
+| Working set at five seconds | **25.90 MiB** | 42.20 MiB | 5 |
+| Private commit at five seconds | **8.18 MiB** | 11.87 MiB | 5 |
+| Share of system CPU over the first five seconds | **0.195%** | 1.855% | 5 |
+| Launch to last common registry entry | **83.68 ms** | 2,368.83 ms | 6 |
+| First to last common entry | 39.17 ms | **5.84 ms** | 6 |
+
+The last two rows time access to the same 297 uninstall registry entries. They cannot establish when every row appeared on screen or how thoroughly either product removes leftovers. The Revo Pro trial ran with its own startup behavior and a larger window. In pair 1 its window responded after 6.11 seconds, so both apps' late-pair resource readings are excluded from the five-second medians. All observations are available in the [method and raw results](benchmarks/pro/README.md).
+
+## Previous comparison with Revo Free
+
+The following measurements use **Unlatch 0.5.0**. The current release adds folder content verification and other features that can change timing and download size.
+
+<details>
+<summary>Unlatch 0.5.0 and Revo Uninstaller Free Portable 2.7.5</summary>
+
+### Why choose Unlatch over Revo Uninstaller Free?
 
 If you want a small portable app for Windows desktop programs, Unlatch gives you **one executable, the full Rust source and per-key registry recovery** in the same free release.
 
@@ -121,7 +181,7 @@ If you want a small portable app for Windows desktop programs, Unlatch gives you
 
 [Package measurements, SHA-256 digests and reproduction steps](benchmarks/README.md#portable-package-sizes) · [Revo version history](https://www.revouninstaller.com/version-history/)
 
-## Unlatch 0.5.0 vs Revo Free Portable benchmarks
+### Unlatch 0.5.0 vs Revo Free Portable benchmarks
 
 On this Windows 11 PC, Unlatch opened a responsive window sooner in all six pairs. At five seconds its median working set was **33.8% smaller**, and it used **17.7% less private committed memory**. We alternated which app started first after a warm-up for each. The [raw results](benchmarks/desktop/README.md) include every measured run.
 
@@ -153,13 +213,15 @@ On this Windows 11 PC, Unlatch opened a responsive window sooner in all six pair
 
 [Method and raw logs](benchmarks/desktop/README.md) · [Launch and memory samples](benchmarks/desktop/desktop.csv) · [Scan samples](benchmarks/desktop/scan.csv)
 
-## Unlatch component timings
+### Unlatch 0.5.0 component timings
 
 In a separate release-build test, Unlatch listed 135 desktop apps in **72.50 ms** and backed up and removed a small test registry tree in **27.74 ms** at the median. These component tests ran alongside other development checks. The head-to-head tests ran separately after the checks finished. The chart shows 31 measurements per operation after five warm-ups.
 
 ![Unlatch median and 95th percentile operation times in milliseconds, including registry backup and restore and folder quarantine and deletion](assets/timings.svg)
 
 These timings cover individual Unlatch operations without the user interface or third-party uninstallers. The inventory test filters registrations and skips icon extraction. [See workloads, results and raw samples](benchmarks/README.md#unlatch-timings).
+
+</details>
 
 ## Uninstall and review leftovers
 
@@ -184,8 +246,8 @@ These timings cover individual Unlatch operations without the user interface or 
 ## Scope and recovery details
 
 - **Inventory** includes per-user and machine desktop registrations, including the 32-bit registry view. Hidden system components, updates and non-removable entries are filtered out. Unlatch supports local Windows executables and common MSI product codes. Unsupported commands can be handled through Windows Settings.
-- **Folder matching** checks Local and Roaming AppData for an app name or publisher and app name. It skips many shared names, links and paths in use. Scans stop at 64 levels or 100,000 entries per folder. Unlatch rechecks each quarantine slot before deletion and rejects changed folders, links and locked files. If Windows interrupts a deletion, some files may already be gone. Inspect the reported path.
-- **Registry matching** is limited to a direct child of `HKCU\Software` or `HKLM\Software`, including both machine views. It excludes protected names and detected shared publishers. Cleanup requires Windows permissions and transaction support. No automatic elevation is requested. Tree limits are 24 levels, 1,024 keys, 4,096 values and 4 MiB of combined names and value data.
+- **Standard folder matching** checks Local and Roaming AppData for an app name or publisher and app name. It skips many shared names, links and paths in use. Scans stop at 64 levels or 100,000 entries per folder. Unlatch rechecks each quarantine slot before deletion and rejects changed folders, links and locked files. If Windows interrupts a deletion, some files may already be gone. Inspect the reported path.
+- **Registry cleanup** is limited to a direct child of `HKCU\Software` or `HKLM\Software`, including both machine views. It excludes protected names and detected shared publishers. Cleanup requires Windows permissions and transaction support. No automatic elevation is requested. Tree limits are 24 levels, 1,024 keys, 4,096 values and 4 MiB of combined names and value data.
 - **Backup scope** covers subkeys and raw typed values. Restored keys inherit permissions from their parent. Original custom access controls and timestamps are outside the snapshot. Registry backups are protected with Windows DPAPI for the current user. Keep the original Windows profile available for recovery.
 
 Quarantined files live under `%LOCALAPPDATA%\Unlatch\Quarantine`. Encrypted registry snapshots use `%LOCALAPPDATA%\Unlatch\RegistryBackups`. Neither expires automatically. Unlatch has no telemetry, resident service or online account.
@@ -215,9 +277,9 @@ cargo test --release --locked -- --include-ignored --test-threads=1
 
 Tests exercise command parsing, a harmless launch of the test executable, read-only Windows inventory, native icon handling, simulated UI clicks, disposable registry keys and isolated recovery folders. They never invoke a registered uninstaller.
 
-`cargo run --release --features preview` writes eight sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
+`cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.5.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.8.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 

@@ -37,3 +37,13 @@ Get-FileHash -LiteralPath $staged -Algorithm SHA256
 SignTool selects the certificate by its thumbprint. Both the file signature and the timestamp use SHA-256. The script signs a temporary sibling and verifies it using SignTool and [Get-AuthenticodeSignature](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature). It replaces the staged file only after checking the signature, signer, timestamp and original input hash.
 
 Stop on any warning or failure. A successful run should show `Valid`, the chosen signer and a timestamp certificate. Test the signed executable before creating archives, computing final checksums, uploading a release, scanning with VirusTotal or submitting manifests to WinGet. Signing changes the executable’s hash. Leave already published release files untouched.
+
+## Automatic updates
+
+Ordinary builds have no trusted update certificate configured. They support optional release checks and manual downloads. To enable automatic installation for a future signed build, set the build environment variable `UNLATCH_UPDATE_CERT_SHA256` to the 64 hexadecimal characters of the SHA-256 digest of the DER-encoded signing certificate. This differs from the 40-character store thumbprint used by SignTool. Verify the certificate and its provenance independently. Build the release, sign it and verify the final executable and its version metadata.
+
+Users must opt in to both startup checks and automatic installation. The updater checks a newer stable GitHub release, a unique asset named `Unlatch.exe` of at most 32 MiB, the GitHub SHA-256 digest, Windows Authenticode trust, the pinned certificate on both copies, product identity and version. Certificate changes require a manual upgrade. WinGet-managed installations should use WinGet.
+
+Test the actual signed transition in a disposable Windows VM before distributing a pinned build. Include untrusted and expired signers, key rotation, wrong versions, truncated downloads, occupied destinations and insufficient permissions. No trusted signing certificate was available for the 0.8.0 release.
+
+The update runs without automatic elevation. It keeps the old executable beside the new file with a versioned `.previous` suffix. Reopen Unlatch to use the new version. If interrupted between renames, verify the previous file against the original release checksum before restoring it to the empty `Unlatch.exe` path. Do not launch a pending file.

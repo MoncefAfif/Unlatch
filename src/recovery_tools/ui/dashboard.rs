@@ -23,7 +23,10 @@ fn track(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
     }
 }
 
-fn largest(ui: &mut Ui, apps: &[Program]) {
+fn largest(ui: &mut Ui, apps: &[Program], count: &mut usize, selected: &mut Option<Program>) {
+    if *count == 0 {
+        *count = 4;
+    }
     let mut ranked: Vec<_> = apps.iter().filter(|a| a.size_kb > 0).collect();
     ranked.sort_by_key(|a| std::cmp::Reverse(a.size_kb));
     card()
@@ -33,12 +36,16 @@ fn largest(ui: &mut Ui, apps: &[Program]) {
             ui.horizontal_wrapped(|ui| {
                 heading(ui, "Largest installed apps", 17.);
                 note(ui, "Reported size");
+                for n in [4, 10, 20] {
+                    ui.selectable_value(count, n, n.to_string());
+                }
+                note(ui, "Select a bar for details");
             });
             let Some(first) = ranked.first() else {
                 note(ui, "Unknown");
                 return;
             };
-            for (i, app) in ranked.iter().take(4).enumerate() {
+            for (i, app) in ranked.iter().take(*count).enumerate() {
                 let row = row_rect(ui, 24.);
                 let w = (row.width() * 0.36).min(240.);
                 let bar = Rect::from_center_size(
@@ -52,7 +59,24 @@ fn largest(ui: &mut Ui, apps: &[Program]) {
                     FontId::proportional(14.),
                     ink(),
                 );
-                track(ui, bar, app.size_kb as f32 / first.size_kb as f32, accent());
+                let response = press(ui, row, ("largest", i)).on_hover_text(&app.name);
+                let ratio = app.size_kb as f32 / first.size_kb as f32;
+                let len = ui
+                    .ctx()
+                    .animate_value_with_time(response.id.with("length"), ratio, 0.18);
+                track(
+                    ui,
+                    bar,
+                    len,
+                    if response.hovered() || response.has_focus() {
+                        green()
+                    } else {
+                        accent()
+                    },
+                );
+                if response.clicked() {
+                    *selected = Some((*app).clone());
+                }
                 ui.painter().text(
                     row.right_center(),
                     Align2::RIGHT_CENTER,
@@ -60,8 +84,6 @@ fn largest(ui: &mut Ui, apps: &[Program]) {
                     bold(14.),
                     ink(),
                 );
-                ui.interact(row, ui.id().with(("largest", i)), egui::Sense::hover())
-                    .on_hover_text(&app.name);
             }
         });
 }
@@ -104,6 +126,7 @@ impl App {
             },
         );
         let mut review = false;
+        let mut selected = None;
         ScrollArea::vertical().id_salt("dashboard").show(ui,|ui|{
             ui.columns(3,|cols|{
                 metric(&mut cols[0],"Installed apps",reported(total),
@@ -143,8 +166,11 @@ impl App {
                 });
             });
             ui.add_space(4.);
-            largest(ui,apps);
+            largest(ui,apps,&mut self.nav.top_count,&mut selected);
         });
+        if let Some(p) = selected {
+            self.dialog = Some(crate::Dialog::Details(p));
+        }
         if review {
             self.recovery_query.clear();
             self.page = Page::Recovery;

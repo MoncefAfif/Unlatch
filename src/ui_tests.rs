@@ -441,7 +441,7 @@ fn app_details_and_scan_navigation_work() {
     h.click(338., 235.);
     assert!(matches!(h.app.dialog, Some(Dialog::Details(_))));
     h.click(90., 420.);
-    h.click(83., 204.);
+    h.click_label("Leftover scan");
     assert!(h.app.page == Page::Leftovers);
     assert!(h.app.task.is_none());
 }
@@ -488,6 +488,7 @@ fn enter_on_a_scan_result_does_not_start_another_scan() {
     h.frame(vec![]);
     h.click(342., 133.);
     h.key(egui::Key::Tab); // Scan again
+    h.key(egui::Key::Tab); // Deep scan
     h.key(egui::Key::Tab); // First folder
     h.key(egui::Key::Enter);
     assert_eq!(h.app.selected, [true]);
@@ -580,4 +581,29 @@ fn typing_filters_live_and_clear_restores_the_list() {
     assert!(h.app.catalog.rows.is_empty());
     h.click(794., 133.);
     assert_eq!(h.app.catalog.rows, [0]);
+}
+#[test]
+fn alternate_layouts_keep_details_and_confirmation_separate() {
+    let mut h = Harness::new();
+    for view in [navigator::View::Grid, navigator::View::Compact] {
+        h.app.nav.view = view;
+        h.click_label("Fixture");
+        assert!(matches!(h.app.dialog, Some(Dialog::Details(_))));
+        assert!(h.app.task.is_none());
+        h.app.dialog = None;
+    }
+}
+#[test]
+fn command_palette_and_simulation_do_not_start_removal() {
+    let mut h = Harness::new();
+    h.app.nav.start();
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("deep".into())]);
+    h.key(egui::Key::Enter);
+    assert_eq!(h.app.page as u8, Page::Deep as u8);
+    assert!(!h.app.deep.is_busy());
+    h.app.page = Page::Installed;
+    h.click_label("Fixture");
+    h.click_label("Simulate cleanup");
+    assert!(h.app.page == Page::Deep && h.app.task.is_none() && !h.app.deep.is_busy());
 }

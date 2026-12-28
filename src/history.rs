@@ -155,7 +155,7 @@ const SEAL_OVERHEAD: usize = 64 * 1024;
 
 fn state_limit(name: &str) -> io::Result<usize> {
     match name {
-        "settings.dat" | "resume.dat" | "space.dat" => Ok(1024 * 1024),
+        "settings.dat" | "resume.dat" | "queue.dat" | "space.dat" => Ok(1024 * 1024),
         "snapshot.dat" => Ok(10 * 1024 * 1024),
         _ => Err(io::Error::other("Unknown state file.")),
     }
@@ -267,7 +267,10 @@ pub(crate) fn update_local(
     name: &str,
     transform: impl FnOnce(Option<Vec<u8>>) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {
-    if !matches!(name, "space.dat" | "resume.dat" | "settings.dat") {
+    if !matches!(
+        name,
+        "space.dat" | "resume.dat" | "queue.dat" | "settings.dat"
+    ) {
         return Err(io::Error::other("Invalid state file."));
     }
     let limit = state_limit(name)?;

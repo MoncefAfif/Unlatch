@@ -10,6 +10,7 @@ pub(crate) struct Prefs {
     pub language: Language,
     pub reminder_days: u32,
     pub updates: bool,
+    pub auto_install: bool,
     pub locked: BTreeSet<String>,
     #[serde(skip)]
     pub portable: bool,
@@ -24,6 +25,7 @@ impl Default for Prefs {
             theme: Theme::default(),
             language: Language::default(),
             updates: false,
+            auto_install: false,
             locked: BTreeSet::new(),
             portable: false,
             failed: false,
@@ -81,6 +83,7 @@ impl Prefs {
                 .unwrap_or_default();
             if disk.locked != previous.locked
                 || disk.updates != previous.updates
+                || disk.auto_install != previous.auto_install
                 || disk.reminder_days != previous.reminder_days
             {
                 return Err(std::io::Error::other(
@@ -140,6 +143,9 @@ impl App {
         if let Err(e) = self.flow.load() {
             self.flow.read_error = true;
             self.notice = Some(format!("Could not read pending scans. {e}"));
+        }
+        if let Err(e) = self.flow.load_queue() {
+            self.notice = Some(e);
         }
         self.extras.update_due = self.prefs.updates;
     }

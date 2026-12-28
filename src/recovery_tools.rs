@@ -91,6 +91,12 @@ fn hint(path: &Path) -> Option<usize> {
 }
 
 impl Preview {
+    /// Samples have a reserved slot for every protected category, so late
+    /// matches cannot be hidden by a large cache at the start of a scan.
+    pub(crate) fn personal_data(&self) -> bool {
+        self.samples[..3].iter().any(|&n| n != 0)
+    }
+
     // Keep a fixed number of rows per category, even for very long names
     // and when many cache files sort before the user's saves or settings.
     pub(crate) fn observe(&mut self, path: &Path, directory: bool, bytes: u64) {
@@ -304,12 +310,17 @@ fn valid_set(entries: &[Entry]) -> bool {
         return false;
     };
     let app = first.app().to_lowercase();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::<std::path::PathBuf>::new();
     !app.is_empty()
         && entries.len() <= MAX_ITEMS
-        && entries
-            .iter()
-            .all(|e| e.app().to_lowercase() == app && seen.insert(e.destination().to_lowercase()))
+        && entries.iter().all(|e| {
+            let path = std::path::PathBuf::from(e.destination().to_lowercase());
+            e.app().to_lowercase() == app
+                && !seen
+                    .iter()
+                    .any(|p| p.starts_with(&path) || path.starts_with(p))
+                && seen.insert(path)
+        })
 }
 
 #[derive(Default)]
@@ -392,7 +403,9 @@ mod tests {
         for i in 0..300 {
             p.observe(Path::new(&format!("cache-{i}")), false, i)
         }
+        assert!(!p.personal_data());
         p.observe(Path::new("World.SAV"), false, 52);
+        assert!(p.personal_data());
         p.observe(Path::new("Profiles"), true, 0);
         p.observe(Path::new("settings.ini"), false, 44);
         p.observe(
@@ -449,6 +462,11 @@ mod tests {
         assert!(!valid_set(&[
             Entry::Folder(a.clone()),
             Entry::Folder(b.clone())
+        ]));
+        b.original.push("GPUCache");
+        assert!(!valid_set(&[
+            Entry::Folder(b.clone()),
+            Entry::Folder(a.clone())
         ]));
         b.original = r"C:\Other".into();
         b.app = "Unrelated".into();

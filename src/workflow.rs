@@ -36,6 +36,8 @@ impl Pending {
 #[derive(Default)]
 pub(crate) struct Flow {
     pub selected: Vec<Program>,
+    pub quiet: bool,
+    saved: Vec<Pending>,
     pub pending: Vec<Pending>,
     pub read_error: bool,
     pub selecting: bool,
@@ -87,6 +89,66 @@ impl Flow {
             Ok(serde_json::to_vec(&self.pending)?)
         })
         .map_err(|e| e.to_string())
+    }
+    pub fn load_queue(&mut self) -> Result<(), String> {
+        if let Some(raw) = history::read_local("queue.dat").map_err(|e| e.to_string())? {
+            let saved: Vec<Pending> =
+                serde_json::from_slice(&raw).map_err(|_| "Unreadable saved queue.")?;
+            if saved.len() > 500
+                || saved
+                    .iter()
+                    .any(|p| p.id.is_empty() || p.name.trim().is_empty())
+            {
+                return Err("Invalid saved queue.".into());
+            }
+            self.saved = saved;
+        }
+        Ok(())
+    }
+    fn save_queue(&mut self, clear: bool) -> Result<(), String> {
+        if self.selected.len() > 500 && !clear {
+            return Err("Choose up to 500 apps.".into());
+        }
+        let next: Vec<_> = if clear {
+            vec![]
+        } else {
+            self.selected.iter().map(Pending::from_app).collect()
+        };
+        if !cfg!(any(test, feature = "preview")) {
+            history::update_local("queue.dat", |old| {
+                let disk: Vec<Pending> = old
+                    .as_deref()
+                    .map(serde_json::from_slice)
+                    .transpose()?
+                    .unwrap_or_default();
+                if disk != self.saved {
+                    return Err(std::io::Error::other("Queue changed. Reopen Unlatch."));
+                }
+                Ok(serde_json::to_vec(&next)?)
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        self.saved = next;
+        Ok(())
+    }
+    fn reopen(&mut self, apps: &[Program], prefs: &Prefs) {
+        self.selected.clear();
+        self.quiet = false;
+        self.selecting = true;
+        for saved in &self.saved {
+            if let Some(app) = apps
+                .iter()
+                .find(|p| Pending::from_app(p) == *saved && !prefs.protected(p))
+                && !self.selected.contains(app)
+            {
+                self.selected.push(app.clone());
+            }
+        }
+        self.summary = Some(format!(
+            "Loaded {} of {} saved apps. Missing, renamed or locked entries were skipped. Review the current commands.",
+            self.selected.len(),
+            self.saved.len()
+        ));
     }
     pub fn halt(&mut self) {
         if self.running {
@@ -178,7 +240,7 @@ impl App {
             }
         }
         if let Some(app) = self.flow.next(removed) {
-            self.start(ctx, Job::Uninstall(app));
+            self.start(ctx, Job::BatchLaunch(app, self.flow.quiet));
             return true;
         }
         false
@@ -193,6 +255,26 @@ impl App {
             if dismiss {
                 self.flow.summary = None
             }
+        }
+        if self.flow.selecting {
+            ui.horizontal_wrapped(|ui| {
+                if !self.flow.selected.is_empty() && ui.small_button(tr("Save queue")).clicked() {
+                    match self.flow.save_queue(false) {
+                        Ok(()) => self.flow.summary = Some("Queue saved for manual review.".into()),
+                        Err(e) => self.dialog = Some(Dialog::Error(e)),
+                    }
+                }
+                if !self.flow.saved.is_empty() {
+                    if ui.small_button(tr("Load saved queue")).clicked() {
+                        self.flow.reopen(&self.catalog.apps, &self.prefs);
+                    }
+                    if ui.small_button(tr("Forget saved queue")).clicked()
+                        && let Err(e) = self.flow.save_queue(true)
+                    {
+                        self.dialog = Some(Dialog::Error(e))
+                    }
+                }
+            });
         }
         if self.flow.pending.is_empty() {
             return;
@@ -254,6 +336,16 @@ impl App {
             ui,
             "Review every command. Wizards run one at a time. A restart, cancellation or incomplete removal stops the queue. Cleanup always needs separate approval.",
         );
+        ui.checkbox(
+            &mut self.flow.quiet,
+            tr("Quiet MSI removal without restart"),
+        );
+        if self.flow.quiet {
+            note(
+                ui,
+                "Only matching Windows Installer product codes use quiet mode. Other apps keep their normal commands.",
+            );
+        }
         let ready = self.flow.ready(&self.prefs, &self.catalog.apps);
         let mut drop = None;
         ScrollArea::vertical()
@@ -270,7 +362,7 @@ impl App {
                     if self.prefs.protected(app) || !self.catalog.apps.contains(app) {
                         ui.colored_label(danger(), tr("Protected or changed. Remove from queue."));
                     } else {
-                        match inventory::preview(app) {
+                        match inventory::batch_command(app, self.flow.quiet) {
                             Ok(cmd) => {
                                 ui.add(egui::Label::new(cmd).wrap().selectable(true));
                             }
@@ -294,7 +386,7 @@ impl App {
                     && let Some(app) = self.flow.begin()
                 {
                     dismiss = true;
-                    self.start(ui.ctx(), Job::Uninstall(app));
+                    self.start(ui.ctx(), Job::BatchLaunch(app, self.flow.quiet));
                 }
             });
         });
@@ -344,6 +436,24 @@ mod tests {
             )
             .is_err()
         )
+    }
+    #[test]
+    fn saved_queue_reopens_only_current_unlocked_entries_for_review() {
+        let mut f = Flow {
+            selected: vec![app("one"), app("two"), app("three")],
+            quiet: true,
+            ..Default::default()
+        };
+        f.save_queue(false).unwrap();
+        let mut prefs = Prefs::default();
+        prefs.locked.insert("two".into());
+        let mut updated = app("one");
+        updated.command = "updated".into();
+        f.reopen(&[updated.clone(), app("two")], &prefs);
+        assert_eq!(f.selected, [updated]);
+        assert!(!f.running && !f.quiet && f.queue.is_empty());
+        f.save_queue(true).unwrap();
+        assert!(f.saved.is_empty());
     }
     #[test]
     fn batch_runs_in_review_order_and_pauses_on_restart() {

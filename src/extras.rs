@@ -14,6 +14,7 @@ pub(crate) struct Tools {
     pub update_due: bool,
     pub auxiliary: bool,
     checking: Option<Receiver<Check>>,
+    auto: bool,
     result: Option<Check>,
     snapshot: Option<monitor::Comparison>,
     loaded: bool,
@@ -73,6 +74,8 @@ impl App {
     }
     pub(crate) fn monitor_page(&mut self, ui: &mut Ui) {
         ScrollArea::vertical().id_salt("snapshot").show(ui,|ui|{
+            self.live.show(ui);
+            ui.add_space(8.);
             card().show(ui,|ui|{
                 ui.set_width((ui.available_width()-2.).max(1.));
                 heading(ui,"Before installing",18.);
@@ -112,7 +115,11 @@ impl App {
             if let Ok(Some(tag)) = &result {
                 self.notice = Some(format!(
                     "{} {tag}  ·  {}",
-                    tr("Update available"),
+                    tr(if self.extras.auto {
+                        "Update installed. Reopen Unlatch."
+                    } else {
+                        "Update available"
+                    }),
                     tr("Settings")
                 ));
             }
@@ -127,11 +134,16 @@ impl App {
             let (tx, rx) = mpsc::channel();
             self.extras.checking = Some(rx);
             let repaint = ctx.clone();
+            let auto = self.prefs.auto_install && self.prefs.updates && updates::supported();
+            self.extras.auto = auto;
             std::thread::spawn(move || {
-                let _ = tx.send(updates::check());
+                let _ = tx.send(updates::check(auto));
                 repaint.request_repaint();
             });
         }
+    }
+    pub(crate) fn updating(&self) -> bool {
+        self.extras.auto && self.extras.checking.is_some()
     }
     pub(crate) fn settings_page(&mut self, ui: &mut Ui) {
         let old = self.prefs.clone();
@@ -187,21 +199,28 @@ impl App {
             card().show(ui,|ui|{
                 ui.set_width(ui.available_width()-2.);
                 heading(ui,"Updates",18.);
-                changed|=ui.checkbox(&mut self.prefs.updates,tr("Check GitHub for new releases on startup")).changed();
+                ui.add_enabled_ui(self.extras.checking.is_none(),|ui|{
+                    changed|=ui.checkbox(&mut self.prefs.updates,tr("Check GitHub for new releases on startup")).changed();
+                    if !self.prefs.updates {self.prefs.auto_install=false;}
+                    ui.add_enabled_ui(self.prefs.updates && updates::supported(),|ui|{
+                        changed|=ui.checkbox(&mut self.prefs.auto_install,tr("Automatically install trusted signed updates")).changed();
+                    });
+                });
                 ui.horizontal_wrapped(|ui|{
                     if self.extras.checking.is_some(){ui.spinner();}
                     else if button(ui,"Check now",false).clicked(){self.extras.update_due=true;ui.ctx().request_repaint();}
                     ui.label(concat!("v",env!("CARGO_PKG_VERSION")));
                     if let Some(result)=&self.extras.result{
                         match result{
-                            Ok(Some(tag))=>{ui.colored_label(green(),format!("{} {tag}",tr("Update available")));},
+                            Ok(Some(tag))=>{ui.colored_label(green(),format!("{} {tag}",tr(if self.extras.auto{"Update installed. Reopen Unlatch."}else{"Update available"})));},
                             Ok(None)=>{ui.label(tr("Up to date"));},
                             Err(e)=>{ui.colored_label(danger(),tr("Check failed")).on_hover_text(e);},
                         }
                     }
                     ui.hyperlink_to(tr("Latest release"),RELEASES);
                 });
-                note(ui,"Downloads and installation are always manual.");
+                if updates::supported(){note(ui,"Only matching trusted signatures and release checksums are accepted. The previous copy stays beside the app.");}
+                else{note(ui,"Unsigned builds require manual installation.");}
             });
             ui.add_space(6.);
             card().show(ui,|ui|{
@@ -251,6 +270,8 @@ impl App {
             crate::Page::Windows => "Windows tools",
             crate::Page::Settings => "Settings",
             crate::Page::Monitor => "Install monitor",
+            crate::Page::Deep => "Deep scan",
+            crate::Page::Discover => "Explore",
         };
         self.dialog = Some(Dialog::Diagnostic(format!(
             "Unlatch {} ({})\nWindows build {build}\nScreen: {screen}\nLast job: {}\nWindows error code: {code}\n\nSteps to reproduce:\n1. \nExpected result:\nActual result:",

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
 mod messages;
+mod upgrade;
+mod western;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Language {
@@ -11,6 +13,8 @@ pub enum Language {
     English,
     French,
     Arabic,
+    Spanish,
+    German,
 }
 
 thread_local! {
@@ -23,15 +27,33 @@ pub fn select(language: Language) {
 pub fn tr(text: &str) -> String {
     match ACTIVE.get() {
         Language::English => text.to_owned(),
-        Language::French => localized(text, false).unwrap_or_else(|| text.to_owned()),
-        Language::Arabic => localized(text, true).map_or_else(|| text.to_owned(), |s| arabic(&s)),
+        Language::Arabic => {
+            localized(text, Language::Arabic).map_or_else(|| text.to_owned(), |s| arabic(&s))
+        }
+        language => localized(text, language).unwrap_or_else(|| text.to_owned()),
     }
 }
 
 // Translate labels that contain numbers without interpreting any app data as
 // formatting directives. Unknown messages pass through unchanged.
-fn localized(text: &str, rtl: bool) -> Option<String> {
-    let lookup = |s: &str| messages::message(s).map(|(fr, ar)| if rtl { ar } else { fr });
+fn localized(text: &str, language: Language) -> Option<String> {
+    let rtl = language == Language::Arabic;
+    let lookup = |s: &str| {
+        let base = match language {
+            Language::English => return None,
+            Language::Arabic | Language::French => {
+                messages::message(s).map(|(fr, ar)| if rtl { ar } else { fr })
+            }
+            Language::Spanish | Language::German => western::message(s).map(|(es, de)| {
+                if language == Language::Spanish {
+                    es
+                } else {
+                    de
+                }
+            }),
+        };
+        base.or_else(|| upgrade::message(s, language))
+    };
     if let Some(s) = lookup(text) {
         return Some(s.to_owned());
     }
@@ -59,11 +81,11 @@ fn localized(text: &str, rtl: bool) -> Option<String> {
     for (marker, unit) in [("    ·    Moved ", "Moved"), ("    ·    Saved ", "Saved")] {
         if let Some((before, age)) = text.rsplit_once(marker)
             && !age.contains('·')
-            && let Some(value) = localized(age, rtl)
+            && let Some(value) = localized(age, language)
             && let Some(label) = lookup(unit)
         {
             let summary = if numbers("{} subkeys    ·    {} values", before).is_some() {
-                localized(before, rtl)?
+                localized(before, language)?
             } else if rtl {
                 format!("\u{200e}{before}")
             } else {
@@ -129,7 +151,7 @@ pub fn paragraph(ui: &egui::Ui, text: &str) -> String {
     if ACTIVE.get() != Language::Arabic {
         return tr(text);
     }
-    let Some(source) = localized(text, true) else {
+    let Some(source) = localized(text, Language::Arabic) else {
         return text.to_owned();
     };
     let max = ui.available_width().max(70.) - 4.;
@@ -236,8 +258,79 @@ pub fn arabic(line: &str) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn all_languages_cover_navigation_and_destructive_confirmations() {
+        for lang in [
+            Language::Spanish,
+            Language::German,
+            Language::French,
+            Language::Arabic,
+        ] {
+            select(lang);
+            assert_eq!(
+                serde_json::from_str::<Language>(&serde_json::to_string(&lang).unwrap()).unwrap(),
+                lang
+            );
+            for key in [
+                "Installed apps",
+                "Leftover scan",
+                "Deep scan",
+                "Recovery",
+                "History",
+                "Disk usage",
+                "Windows tools",
+                "Explore",
+                "Install monitor",
+                "Settings",
+                "Find a command",
+                "Save queue",
+                "Quiet MSI removal without restart",
+                "Start recording",
+                "Keep my data",
+                "Review forced removal",
+                "Delete permanently",
+                "Back up and remove",
+                "Restore key",
+                "I reviewed this folder and want to move all its contents.",
+                "This moves the entire folder into Recovery. No space is freed until you permanently delete that copy.",
+                "I understand this cannot be undone.",
+                "Unsigned builds require manual installation.",
+            ] {
+                assert_ne!(tr(key), key, "{lang:?}: {key}");
+            }
+        }
+        select(Language::English);
+    }
+
+    #[test]
+    fn western_translations_cover_original_dictionary_and_preserve_slots() {
+        for line in include_str!("i18n/messages.rs").lines() {
+            let Some((literal, _)) = line.trim_start().split_once(" => (") else {
+                continue;
+            };
+            let key: String = serde_json::from_str(literal).unwrap();
+            let (es, de) = western::message(&key).unwrap_or_else(|| panic!("Missing {key}"));
+            // Relative time keys are suffixes. The localized templates also
+            // place the numeric amount, which is outside the English key.
+            let slots = match key.as_str() {
+                "min ago" | "h ago" | "d ago" => 1,
+                _ => key.matches("{}").count(),
+            };
+            for label in [es, de] {
+                assert!(!label.trim().is_empty());
+                assert_eq!(label.matches("{}").count(), slots, "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn localized_actions_leave_paths_and_unrecognized_strings_untouched() {
-        for lang in [Language::English, Language::French, Language::Arabic] {
+        for lang in [
+            Language::English,
+            Language::French,
+            Language::Arabic,
+            Language::Spanish,
+            Language::German,
+        ] {
             select(lang);
             assert_eq!(tr(r"C:\Équipe\Settings\ملف"), r"C:\Équipe\Settings\ملف");
             assert_eq!(tr("Launcher 42"), "Launcher 42");
@@ -258,7 +351,12 @@ mod tests {
     }
     #[test]
     fn localized_numeric_messages_preserve_the_amounts() {
-        for lang in [Language::French, Language::Arabic] {
+        for lang in [
+            Language::French,
+            Language::Arabic,
+            Language::Spanish,
+            Language::German,
+        ] {
             select(lang);
             for (msg, value) in [
                 ("Moved 53 folder(s) to Recovery.", "53"),

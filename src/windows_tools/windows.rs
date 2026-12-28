@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn run(script: &str, target: &str, family: &str) -> Result<String, String> {
+pub(crate) fn run(script: &str, target: &str, family: &str) -> Result<String, String> {
     let system = inventory::system_directory()?;
     let home = Path::new(&system).join(r"WindowsPowerShell\v1.0");
     let modules = home.join("Modules");

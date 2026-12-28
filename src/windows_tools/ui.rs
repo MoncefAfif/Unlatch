@@ -160,7 +160,17 @@ impl App {
             Outcome::Store(packages) => self.win.store = Some(packages),
             Outcome::Scanned(report) => self.win.report = Some(report),
             Outcome::Identified(app) => self.win.inspected = Some(app),
-            Outcome::Checked(sig) => self.win.signature = Some(sig),
+            Outcome::Checked(sig) => {
+                if let Some(app) = &self.win.inspected
+                    && inventory::executable(app)
+                        .is_ok_and(|exe| !exe.to_lowercase().ends_with(r"\msiexec.exe"))
+                {
+                    self.nav
+                        .verified
+                        .insert(app.id.clone(), sig.status == "Valid");
+                }
+                self.win.signature = Some(sig);
+            }
             Outcome::Point(label) => {
                 self.win.point = Some(label);
                 self.notice = Some("Restore point created and verified.".into());

@@ -1,4 +1,5 @@
-//! Only exact app folders below known per-user AppData roots are eligible.
+//! Only exact per-user app folders and a fixed set of direct cache children
+//! below known AppData roots are eligible. No arbitrary path quarantine.
 //! Quarantine and restore both rename one directory without replacing files.
 
 use crate::inventory::Program;
@@ -53,6 +54,40 @@ pub struct Backup {
     // when listing them, so the confirmation binds to what was reviewed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fingerprint: Option<[u8; 32]>,
+    // New slots store a Windows user-bound content checksum. This covers
+    // every regular file's default stream, and binds it to the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed_hash: Option<Vec<u8>>,
+}
+
+impl Backup {
+    fn hash_context(&self) -> io::Result<String> {
+        let mut record = self.clone();
+        record.sealed_hash = None;
+        Ok(format!(
+            "Unlatch.Folder.v1/{:x}",
+            Sha256::digest(serde_json::to_vec(&record)?)
+        ))
+    }
+
+    fn content_hash(&self) -> io::Result<Option<[u8; 32]>> {
+        match self.sealed_hash.as_deref() {
+            Some(bytes) if self.fingerprint.is_some() => {
+                let bytes = crate::registry::vault::crypt(&self.hash_context()?, bytes, false)
+                    .map_err(|_| io::Error::other("The checksum or Windows user changed."))?;
+                Ok(Some(bytes.try_into().map_err(|_| {
+                    io::Error::other("Invalid folder checksum.")
+                })?))
+            }
+            // Previous versions used unprefixed nanosecond timestamps.
+            None if self.id.starts_with("00000000") => Ok(None),
+            _ => Err(io::Error::other("Missing folder integrity data.")),
+        }
+    }
+
+    pub(crate) fn has_checksum(&self) -> bool {
+        self.sealed_hash.is_some()
+    }
 }
 
 #[cfg(any(test, feature = "preview"))]
@@ -74,6 +109,7 @@ pub fn sample_backup() -> Backup {
             created: 0,
         },
         fingerprint: None,
+        sealed_hash: None,
     }
 }
 
@@ -105,6 +141,14 @@ pub fn sample_finding() -> Finding {
 pub fn scan_with_warnings(app: &Program) -> Result<(Vec<Finding>, Vec<String>), String> {
     Roots::current()
         .map(|roots| roots.scan(app))
+        .map_err(|e| e.to_string())
+}
+
+/// Deep Scan may request a single additional folder. Eligibility and tree
+/// identity are checked again before the confirmed move and at recovery.
+pub(crate) fn review_folder(app: &Program, path: &Path) -> Result<Finding, String> {
+    Roots::current()
+        .and_then(|roots| roots.review(app, path))
         .map_err(|e| e.to_string())
 }
 
@@ -161,6 +205,11 @@ pub fn purge(backup: &Backup) -> Result<(), String> {
 #[cfg(test)]
 thread_local! {
     static TEST_PROFILE: std::cell::OnceCell<PathBuf> = const { std::cell::OnceCell::new() };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_profile(profile: PathBuf) {
+    TEST_PROFILE.with(|cell| cell.set(profile).expect("Test profile already set"));
 }
 
 pub(crate) fn known_folder(csidl: u32) -> io::Result<PathBuf> {
@@ -318,16 +367,56 @@ impl Roots {
         paths
     }
 
-    fn validate(&self, app: &str, publisher: &str, path: &Path) -> io::Result<()> {
-        if self
-            .candidates(app, publisher)
-            .iter()
-            .any(|(valid, _)| valid.as_os_str() == path.as_os_str())
-        {
-            Ok(())
-        } else {
-            Err(io::Error::other("This is not an eligible AppData folder."))
+    fn validate(
+        &self,
+        app: &str,
+        publisher: &str,
+        path: &Path,
+        extended: bool,
+    ) -> io::Result<&'static str> {
+        let candidates = self.candidates(app, publisher);
+        for (valid, reason) in &candidates {
+            if valid.as_os_str() == path.as_os_str() {
+                return Ok(reason);
+            }
+            // Compare the reconstructed OS string so normalization cannot
+            // silently introduce a "." segment or ambiguous trailing slash.
+            if extended
+                && let Some(leaf) = path.file_name().and_then(|name| name.to_str())
+                && ["Cache", "Code Cache", "GPUCache", "cache2"]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(leaf))
+                && valid.join(leaf).as_os_str() == path.as_os_str()
+            {
+                return Ok("Direct cache inside a matching app folder");
+            }
         }
+        if extended
+            && !candidates.is_empty()
+            && self
+                .local
+                .join("Programs")
+                .join(app_folder(app))
+                .as_os_str()
+                == path.as_os_str()
+        {
+            return Ok("Matches per-user installation folder");
+        }
+        Err(io::Error::other("This is not an eligible AppData folder."))
+    }
+
+    fn review(&self, app: &Program, path: &Path) -> io::Result<Finding> {
+        let reason = self.validate(&app.name, &app.publisher, path, true)?;
+        let mut preview = crate::recovery_tools::Preview::default();
+        let (identity, tree) = inspect(path, &mut preview)?;
+        Ok(Finding {
+            path: path.to_owned(),
+            reason: reason.to_owned(),
+            bytes: tree.bytes,
+            preview,
+            identity,
+            fingerprint: tree.fingerprint,
+        })
     }
 
     fn scan(&self, app: &Program) -> (Vec<Finding>, Vec<String>) {
@@ -371,20 +460,22 @@ impl Roots {
         rename: impl FnOnce(&File, &Path) -> io::Result<()>,
     ) -> io::Result<Backup> {
         let path = &finding.path;
-        self.validate(&app.name, &app.publisher, path)?;
+        self.validate(&app.name, &app.publisher, path, true)?;
         let _parents = guard_parents(path)?;
         let source = directory(path, true)?;
-        if identity(&source)? != finding.identity
-            || !inspect_tree(path, false)?.matches(finding.bytes, Some(finding.fingerprint))
-        {
+        if identity(&source)? != finding.identity {
+            return Err(io::Error::other("The folder changed. Run a new scan."));
+        }
+        let snapshot = hash_tree(path, false)?;
+        if !snapshot.matches(finding.bytes, Some(finding.fingerprint)) {
             return Err(io::Error::other("The folder changed. Run a new scan."));
         }
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
-        let backup = Backup {
-            id: format!("{:032x}", now.as_nanos()),
+        let mut backup = Backup {
+            id: format!("a8{:030x}", now.as_nanos()),
             app: app.name.clone(),
             publisher: app.publisher.clone(),
             original: path.clone(),
@@ -392,7 +483,18 @@ impl Roots {
             bytes: finding.bytes,
             identity: finding.identity.clone(),
             fingerprint: Some(finding.fingerprint),
+            sealed_hash: None,
         };
+        backup.sealed_hash = Some(crate::registry::vault::crypt(
+            &backup.hash_context()?,
+            &snapshot.content,
+            true,
+        )?);
+        if backup.content_hash()? != Some(snapshot.content) {
+            return Err(io::Error::other(
+                "Could not verify the folder checksum. The original was kept.",
+            ));
+        }
         let manifest = serde_json::to_vec_pretty(&backup)?;
         if manifest.len() > MANIFEST_LIMIT as usize {
             return Err(io::Error::other("Backup metadata exceeds the size limit."));
@@ -445,21 +547,46 @@ impl Roots {
         Ok(backup)
     }
 
-    // Pin the slot and data directory while checking the manifest and the
-    // current tree. Reading Recovery never requests deletion rights.
-    fn read_backup(&self, slot: &Path, movable: bool) -> io::Result<Option<(Backup, File)>> {
+    // Reading Recovery never requests deletion rights or resumes an action.
+    fn read_backup(&self, slot: &Path, warnings: &mut Vec<String>) -> io::Result<Option<Backup>> {
         let _slot = directory(slot, false)?;
+        let interrupted = pending(slot)?;
+        if let Some(operation) = interrupted {
+            let detail = match operation {
+                Operation::Restore => {
+                    "Check the original location first. Files may already be restored."
+                }
+                Operation::Purge => {
+                    "Permanent deletion may be partial. Copy any remaining files before further cleanup."
+                }
+            };
+            warnings.push(format!(
+                "Interrupted {} at {}. {detail} No operation was resumed.",
+                operation.name(),
+                slot.display()
+            ));
+        }
         if !slot_has_data(slot)? {
             return Ok(None);
         }
         let path = slot.join("data");
-        let data = directory(&path, movable)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(slot.join("manifest.json"))?;
+        let data = directory(&path, false)?;
+        let file = read_only_handle(&slot.join("manifest.json"))?;
         let mut backup = self.read_manifest(slot, &data, &file)?;
-        let tree = inspect_tree(&path, false)?;
+        let tree = if interrupted.is_some() {
+            let tree = hash_tree(&path, false)?;
+            if backup
+                .content_hash()?
+                .is_some_and(|hash| hash != tree.content)
+            {
+                return Err(io::Error::other(
+                    "The interrupted folder failed content verification.",
+                ));
+            }
+            tree
+        } else {
+            inspect_tree(&path, false)?
+        };
         if backup.fingerprint.is_none() {
             backup.fingerprint = Some(tree.fingerprint);
         }
@@ -468,7 +595,7 @@ impl Roots {
                 "The saved folder changed after quarantine.",
             ));
         }
-        Ok(Some((backup, data)))
+        Ok(Some(backup))
     }
 
     fn read_manifest(&self, slot: &Path, data: &File, file: &File) -> io::Result<Backup> {
@@ -483,7 +610,13 @@ impl Roots {
         {
             return Err(io::Error::other("The backup does not match its manifest."));
         }
-        self.validate(&backup.app, &backup.publisher, &backup.original)?;
+        self.validate(
+            &backup.app,
+            &backup.publisher,
+            &backup.original,
+            backup.has_checksum(),
+        )?;
+        backup.content_hash()?;
         Ok(backup)
     }
 
@@ -516,10 +649,10 @@ impl Roots {
                 }
                 continue;
             }
-            match self.read_backup(&path, false) {
-                Ok(Some((backup, _))) => result.push(backup),
+            match self.read_backup(&path, &mut warnings) {
+                Ok(Some(backup)) => result.push(backup),
                 Ok(None) => warnings.push(format!(
-                    "Incomplete quarantine at {}. Missing data folder. Only manifest.json remains. Check the original folder and inspect this entry with Open storage.",
+                    "Incomplete quarantine at {}. Missing data folder. Check the original folder and inspect the metadata with Open storage.",
                     path.display()
                 )),
                 Err(e) => warnings.push(format!(
@@ -538,40 +671,97 @@ impl Roots {
         }
         let slot = self.vault().join(&backup.id);
         let slot_guard = guard_path(&slot)?;
-        self.validate(&backup.app, &backup.publisher, &backup.original)?;
-        let (stored, source) = self
-            .read_backup(&slot, true)?
-            .ok_or_else(|| io::Error::other("Missing data folder."))?;
-        if stored != *backup {
-            return Err(io::Error::other("The backup changed. Refresh the list."));
+        self.validate(
+            &backup.app,
+            &backup.publisher,
+            &backup.original,
+            backup.has_checksum(),
+        )?;
+        if !slot_has_data(&slot)? {
+            return Err(io::Error::other("Missing data folder."));
         }
+        let path = slot.join("data");
+        let source = directory(&path, true)?;
+        let manifest = deletion_handle(&slot.join("manifest.json"), false, true)?;
+        let before = self.preflight(&slot, backup, &source, &manifest, false)?;
 
-        // Validation limits the parent to an AppData root or its publisher child.
-        // Recreate only that child, holding the existing root through the move.
+        // Recreate only validated descendants, never an AppData root.
         let parent = backup
             .original
             .parent()
             .ok_or_else(|| io::Error::other("Missing parent directory."))?;
-        let is_root = parent == self.local || parent == self.roaming;
-        let _parents = match guard_path(parent) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !is_root => {
-                let mut guards = guard_parents(parent)?;
-                guards.push(ensure_directory(parent)?);
-                guards
-            }
-            guards => guards?,
-        };
+        let root = [&self.local, &self.roaming]
+            .into_iter()
+            .find(|p| parent.starts_with(p))
+            .ok_or_else(|| io::Error::other("Invalid AppData root."))?;
+        let mut parents = guard_path(root)?;
+        let mut current = root.clone();
+        for component in parent
+            .strip_prefix(root)
+            .map_err(io::Error::other)?
+            .components()
+        {
+            let Component::Normal(leaf) = component else {
+                return Err(io::Error::other("Unexpected restore parent."));
+            };
+            current.push(leaf);
+            parents.push(ensure_directory(&current)?);
+        }
         if backup.original.try_exists()? {
             return Err(io::Error::other(
                 "The original path already exists. Nothing was overwritten.",
             ));
         }
+        let marker = begin(&slot, Operation::Restore)?;
         move_folder(&source, &backup.original)?;
-        // Restore only removes our metadata and an empty slot.
-        let _ = fs::remove_file(slot.join("manifest.json"));
+        // Never silently undo an uncertain move. A crash leaves a durable
+        // operation marker and the manifest. The next load reports both.
+        let after = hash_tree(&backup.original, false).map_err(|e| {
+            io::Error::other(format!(
+                "Moved to {}, but could not verify the restored files. {e}",
+                backup.original.display()
+            ))
+        })?;
+        if identity(&source)? != backup.identity
+            || !after.matches(backup.bytes, backup.fingerprint)
+            || before.content != after.content
+        {
+            return Err(io::Error::other(format!(
+                "Moved to {}, but the restored files changed. Recovery metadata was kept.",
+                backup.original.display()
+            )));
+        }
+        delete_open(marker)?;
+        delete_open(manifest)?;
         drop(slot_guard);
         let _ = fs::remove_dir(slot);
         Ok(())
+    }
+
+    fn preflight(
+        &self,
+        slot: &Path,
+        backup: &Backup,
+        data: &File,
+        manifest: &File,
+        deleting: bool,
+    ) -> io::Result<Tree> {
+        let mut stored = self.read_manifest(slot, data, manifest)?;
+        let tree = hash_tree(&slot.join("data"), deleting)?;
+        if stored.fingerprint.is_none() {
+            stored.fingerprint = Some(tree.fingerprint);
+        }
+        if stored != *backup
+            || !tree.matches(backup.bytes, backup.fingerprint)
+            || stored
+                .content_hash()?
+                .is_some_and(|saved| saved != tree.content)
+        {
+            return Err(io::Error::other(
+                "The saved folder or manifest changed. Nothing was moved or deleted.",
+            ));
+        }
+        Ok(tree)
     }
 
     fn purge(&self, backup: &Backup) -> io::Result<()> {
@@ -590,16 +780,8 @@ impl Roots {
         let manifest = deletion_handle(&slot.join("manifest.json"), false, true)?;
         let path = slot.join("data");
         let data = deletion_handle(&path, true, false)?;
-        let mut stored = self.read_manifest(&slot, &data, &manifest)?;
-        let tree = inspect_tree(&path, true)?;
-        if stored.fingerprint.is_none() {
-            stored.fingerprint = Some(tree.fingerprint);
-        }
-        if stored != *backup || !tree.matches(backup.bytes, backup.fingerprint) {
-            return Err(io::Error::other(
-                "The stored folder or manifest changed. Nothing was deleted.",
-            ));
-        }
+        let tree = self.preflight(&slot, backup, &data, &manifest, true)?;
+        let marker = begin(&slot, Operation::Purge)?;
 
         // Children precede parents. A new, unreviewed child appearing after
         // preflight makes the directory nonempty, so its deletion fails.
@@ -609,7 +791,7 @@ impl Roots {
                 path.display()
             )))?;
         }
-        delete_open(manifest).and_then(|()| delete_open(slot_handle)).map_err(|e| {
+        delete_open(marker).and_then(|()| delete_open(manifest)).and_then(|()| delete_open(slot_handle)).map_err(|e| {
             io::Error::other(format!(
                 "The data was deleted, but Windows could not remove the empty slot or its metadata at {}. {e}",
                 slot.display()
@@ -619,6 +801,75 @@ impl Roots {
 }
 
 const MANIFEST_LIMIT: u64 = 64 * 1024;
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Restore,
+    Purge,
+}
+
+impl Operation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Restore => "restore",
+            Self::Purge => "purge",
+        }
+    }
+}
+
+// A journal entry records intent, never executable instructions or paths.
+// A retry can replace one exact, validated marker after fresh confirmation.
+fn read_marker(slot: &Path, file: &File) -> io::Result<Operation> {
+    let mut body = Vec::new();
+    file.take(64).read_to_end(&mut body)?;
+    [Operation::Purge, Operation::Restore]
+        .into_iter()
+        .find(|operation| marker_bytes(slot, *operation).as_bytes() == body)
+        .ok_or_else(|| io::Error::other("Unrecognized interruption marker."))
+}
+
+fn marker_bytes(slot: &Path, operation: Operation) -> String {
+    format!(
+        "Unlatch/1/{}/{}",
+        slot.file_name().unwrap_or_default().to_string_lossy(),
+        operation.name()
+    )
+}
+
+fn pending(slot: &Path) -> io::Result<Option<Operation>> {
+    match read_only_handle(&slot.join("pending")) {
+        Ok(file) => read_marker(slot, &file).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn begin(slot: &Path, operation: Operation) -> io::Result<File> {
+    let path = slot.join("pending");
+    match deletion_handle(&path, false, true) {
+        Ok(file) => {
+            read_marker(slot, &file)?;
+            delete_open(file)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let mut marker = OpenOptions::new()
+        .access_mode(GENERIC_WRITE | DELETE)
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if let Err(e) = marker
+        .write_all(marker_bytes(slot, operation).as_bytes())
+        .and_then(|()| marker.sync_all())
+    {
+        let _ = delete_open(marker);
+        return Err(e);
+    }
+    Ok(marker)
+}
 
 // Only roll back the slot created by this call. The source and its parents
 // are still pinned. A successful rename followed by an error must keep its
@@ -637,6 +888,7 @@ fn discard_unmoved_slot(
         .open(&backup.original)?;
     if identity(&original)? != backup.identity
         || slot_has_data(slot)?
+        || pending(slot)?.is_some()
         || handle_info(&manifest)?.nNumberOfLinks != 1
     {
         return Err(io::Error::other(
@@ -657,6 +909,8 @@ fn slot_has_data(slot: &Path) -> io::Result<bool> {
         let name = item.file_name();
         if name == "manifest.json" && item.file_type()?.is_file() {
             manifest = true;
+        } else if name == "pending" && item.file_type()?.is_file() {
+            pending(slot)?;
         } else if name == "data" {
             data = true;
         } else {
@@ -757,7 +1011,7 @@ fn inspect(
     }
     // Only missing candidate folders are expected. Once a folder has been
     // opened, a disappearing child means the scan did not finish.
-    let tree = walk_tree(path, false, Some(preview)).map_err(|e| {
+    let tree = walk_tree(path, false, false, Some(preview)).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             io::Error::other("An item disappeared during inspection. Scan again.")
         } else {
@@ -826,6 +1080,7 @@ pub(crate) fn delete_open(file: File) -> io::Result<()> {
 struct Tree {
     bytes: u64,
     fingerprint: [u8; 32],
+    content: [u8; 32],
     handles: Vec<File>,
 }
 
@@ -835,15 +1090,35 @@ impl Tree {
     }
 }
 
-// Hash stable metadata rather than reading the contents of personal files.
-// In deletion mode we open and pin every item before deleting anything.
+// Discovery and listing only read metadata. Content hashing happens during
+// a confirmed operation, with a stable read handle per regular file.
 fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
-    walk_tree(path, deleting, None)
+    walk_tree(path, deleting, false, None)
+}
+
+fn hash_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
+    walk_tree(path, deleting, true, None)
+}
+
+fn hash_file(mut file: &File, len: u64, buffer: &mut [u8]) -> io::Result<[u8; 32]> {
+    let mut digest = Sha256::new();
+    let mut remaining = len;
+    while remaining > 0 {
+        let n = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..n])?;
+        digest.update(&buffer[..n]);
+        remaining -= n as u64;
+    }
+    if file.read(&mut [0])? != 0 {
+        return Err(io::Error::other("File changed while reading."));
+    }
+    Ok(digest.finalize().into())
 }
 
 fn walk_tree(
     path: &Path,
     deleting: bool,
+    hashing: bool,
     preview: Option<&mut crate::recovery_tools::Preview>,
 ) -> io::Result<Tree> {
     struct Walk<'a> {
@@ -851,6 +1126,8 @@ fn walk_tree(
         preview: Option<&'a mut crate::recovery_tools::Preview>,
         remaining: usize,
         digest: Sha256,
+        content: Sha256,
+        buffer: Option<Vec<u8>>,
         deleting: bool,
         handles: Vec<File>,
     }
@@ -877,8 +1154,11 @@ fn walk_tree(
             if linked(&attrs) {
                 return Err(io::Error::other("Folder contains a link or reparse point."));
             }
+            let read = walk.buffer.is_some() && !attrs.is_dir();
             let file = if walk.deleting {
-                deletion_handle(&child, attrs.is_dir(), false)?
+                deletion_handle(&child, attrs.is_dir(), read)?
+            } else if read {
+                read_only_handle(&child)?
             } else {
                 OpenOptions::new()
                     .access_mode(FILE_READ_ATTRIBUTES)
@@ -891,8 +1171,7 @@ fn walk_tree(
                 return Err(io::Error::other("Folder changed during inspection."));
             }
             let info = handle_info(&file)?;
-            // Preview only metadata already verified for this scan. Never
-            // reopen a displayed name or request permission to read file data.
+            // Discovery uses only metadata and never opens a displayed name.
             if let Some(preview) = &mut walk.preview {
                 let relative = child.strip_prefix(walk.root).map_err(io::Error::other)?;
                 preview.observe(relative, meta.is_dir(), meta.len());
@@ -910,6 +1189,12 @@ fn walk_tree(
             let size = if meta.is_dir() {
                 visit(&child, walk, depth - 1)?
             } else {
+                if let Some(buffer) = &mut walk.buffer {
+                    // Ordered, fixed-size hashes have an unambiguous boundary.
+                    // The separately checked fingerprint binds names, IDs,
+                    // relative tree shape, lengths and timestamps.
+                    walk.content.update(hash_file(&file, meta.len(), buffer)?);
+                }
                 meta.len()
             };
             bytes = bytes
@@ -926,12 +1211,15 @@ fn walk_tree(
         preview,
         remaining: 100_000,
         digest: Sha256::new(),
+        content: Sha256::new(),
+        buffer: hashing.then(|| vec![0; 64 * 1024]),
         deleting,
         handles: Vec::new(),
     };
     Ok(Tree {
         bytes: visit(path, &mut walk, 64)?,
         fingerprint: walk.digest.finalize().into(),
+        content: walk.content.finalize().into(),
         handles: walk.handles,
     })
 }
@@ -1576,11 +1864,185 @@ mod tests {
     }
 
     #[test]
+    fn cache_quarantine_keeps_sibling_profiles_and_rebuilds_validated_parents() {
+        let (_temp, roots, app) = Fixture::new();
+        let cache = roots.local.join(&app.name).join("GPUCache");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("scratch"), b"temporary").unwrap();
+        let finding = roots.review(&app, &cache).unwrap();
+        assert!(!finding.preview.personal_data());
+        let backup = roots.quarantine(&app, &finding).unwrap();
+        assert!(backup.has_checksum());
+        assert_eq!(
+            fs::read(roots.local.join("Sample App/settings/data")).unwrap(),
+            b"abc"
+        );
+        assert!(!cache.exists());
+        roots.restore(&backup).unwrap();
+        assert_eq!(fs::read(cache.join("scratch")).unwrap(), b"temporary");
+
+        let app_dir = roots.roaming.join(&app.publisher).join(&app.name);
+        let cache = app_dir.join("cache2");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("texture.bin"), b"one").unwrap();
+        let backup = roots
+            .quarantine(&app, &roots.review(&app, &cache).unwrap())
+            .unwrap();
+        fs::remove_dir(&app_dir).unwrap();
+        fs::remove_dir(app_dir.parent().unwrap()).unwrap();
+        roots.restore(&backup).unwrap();
+        assert_eq!(fs::read(cache.join("texture.bin")).unwrap(), b"one");
+    }
+
+    #[test]
+    fn deep_targets_reject_shared_roots_alternate_spellings_and_unknown_children() {
+        let (_temp, roots, app) = Fixture::new();
+        for path in [
+            roots.local.join("Programs"),
+            roots.roaming.join("Programs").join(&app.name),
+            roots.local.join(&app.name).join("settings"),
+            roots.local.join(&app.name).join(r".\Cache"),
+            roots.local.join(&app.name).join(r"Cache\.."),
+            roots.local.join("Programs").join(&app.name).join("Cache"),
+            roots.local.join("Cache"),
+        ] {
+            assert!(
+                roots
+                    .validate(&app.name, &app.publisher, &path, true)
+                    .is_err(),
+                "{path:?}"
+            );
+        }
+        let install = roots.local.join("Programs").join(&app.name);
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("app.exe"), b"fixture").unwrap();
+        assert!(
+            roots
+                .validate(&app.name, &app.publisher, &install, false)
+                .is_err()
+        );
+        let backup = roots
+            .quarantine(&app, &roots.review(&app, &install).unwrap())
+            .unwrap();
+        roots.restore(&backup).unwrap();
+        assert_eq!(fs::read(install.join("app.exe")).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn checksum_stops_same_size_content_changes_even_when_metadata_is_preserved() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let data = roots.vault().join(&backup.id).join("data");
+        let item = data.join("settings/data");
+        let modified = item.metadata().unwrap().modified().unwrap();
+        fs::write(&item, b"xyz").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&item)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let tree = inspect_tree(&data, false).unwrap();
+        assert!(tree.matches(backup.bytes, backup.fingerprint));
+        assert_ne!(
+            backup.content_hash().unwrap(),
+            Some(hash_tree(&data, false).unwrap().content)
+        );
+        assert!(roots.restore(&backup).is_err());
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(item).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn new_manifests_cannot_lose_their_checksum_or_retarget_a_valid_sibling() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let manifest = roots.vault().join(&backup.id).join("manifest.json");
+        let mut retarget = backup.clone();
+        retarget.original = roots.roaming.join(&app.name);
+        let mut stripped = backup;
+        stripped.sealed_hash = None;
+        for altered in [retarget, stripped] {
+            fs::write(&manifest, serde_json::to_vec(&altered).unwrap()).unwrap();
+            assert!(roots.backups().unwrap().0.is_empty());
+            assert!(roots.restore(&altered).is_err());
+            assert!(roots.purge(&altered).is_err());
+        }
+    }
+
+    #[test]
+    fn interrupted_purge_is_reviewed_before_recovery_and_never_auto_resumed() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let slot = roots.vault().join(&backup.id);
+        drop(begin(&slot, Operation::Purge).unwrap());
+        let (listed, warnings) = roots.backups().unwrap();
+        assert!(warnings.iter().any(|w| w.contains("Interrupted purge")));
+        assert_eq!(listed, std::slice::from_ref(&backup));
+        assert_eq!(fs::read(slot.join("data/settings/data")).unwrap(), b"abc");
+        roots.restore(&backup).unwrap();
+        assert_eq!(
+            fs::read(backup.original.join("settings/data")).unwrap(),
+            b"abc"
+        );
+        assert!(!slot.exists());
+    }
+
+    #[test]
+    fn interrupted_purge_never_treats_a_partial_folder_as_a_complete_backup() {
+        let (_temp, roots, app) = Fixture::new();
+        fs::write(roots.local.join(&app.name).join("still-here"), b"keep").unwrap();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let slot = roots.vault().join(&backup.id);
+        drop(begin(&slot, Operation::Purge).unwrap());
+        fs::remove_file(slot.join("data/settings/data")).unwrap();
+        let (listed, warnings) = roots.backups().unwrap();
+        assert!(listed.is_empty());
+        assert!(warnings.iter().any(|w| w.contains("Interrupted purge")));
+        assert!(roots.restore(&backup).is_err());
+        assert!(roots.purge(&backup).is_err());
+        assert_eq!(fs::read(slot.join("data/still-here")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn interrupted_restore_never_repeats_a_completed_move() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let slot = roots.vault().join(&backup.id);
+        drop(begin(&slot, Operation::Restore).unwrap());
+        fs::rename(slot.join("data"), &backup.original).unwrap();
+        let (listed, warnings) = roots.backups().unwrap();
+        assert!(listed.is_empty());
+        assert!(warnings.iter().any(|w| w.contains("Interrupted restore")));
+        assert!(roots.restore(&backup).is_err());
+        assert_eq!(
+            fs::read(backup.original.join("settings/data")).unwrap(),
+            b"abc"
+        );
+        assert!(slot.join("manifest.json").is_file());
+    }
+
+    #[test]
     fn older_manifests_are_rechecked_against_the_reviewed_tree() {
         let (_temp, roots, app) = Fixture::new();
         let found = scan_clean(&roots, &app).remove(0);
         let mut backup = roots.quarantine(&app, &found).unwrap();
+        // Reproduce the original timestamp-only ID and pre-checksum schema.
+        let current = roots.vault().join(&backup.id);
+        backup.id.replace_range(..2, "00");
         let slot = roots.vault().join(&backup.id);
+        fs::rename(current, &slot).unwrap();
+        backup.sealed_hash = None;
         backup.fingerprint = None;
         fs::write(
             slot.join("manifest.json"),

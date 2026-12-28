@@ -2,17 +2,21 @@
 
 mod cleanup;
 mod cli;
+mod deep;
 mod desktop;
+mod discovery;
 mod extras;
 mod history;
 mod i18n;
 mod icon_cache;
 mod icons;
 mod inventory;
+mod live;
 #[cfg(test)]
 mod metrics;
 mod model;
 mod monitor;
+mod navigator;
 mod paint;
 mod preferences;
 #[cfg(feature = "preview")]
@@ -58,6 +62,8 @@ enum Page {
     Dashboard,
     Windows,
     Monitor,
+    Deep,
+    Discover,
     Settings,
 }
 
@@ -89,6 +95,10 @@ struct Task {
 
 struct App {
     page: Page,
+    deep: deep::Deep,
+    discovery: discovery::Discovery,
+    live: live::Session,
+    nav: navigator::Navigator,
     catalog: Catalog,
     logo: TextureHandle,
     icons: icon_cache::IconCache,
@@ -127,6 +137,10 @@ impl App {
         let mut app = Self {
             logo,
             page: Page::default(),
+            deep: Default::default(),
+            discovery: Default::default(),
+            live: Default::default(),
+            nav: Default::default(),
             catalog: Catalog::default(),
             icons: Default::default(),
             task: None,
@@ -181,7 +195,7 @@ impl App {
     }
 
     fn start(&mut self, ctx: &Context, job: Job) {
-        if self.task.is_some() || self.windows_busy() {
+        if self.task.is_some() || self.windows_busy() || self.deep.is_busy() {
             return;
         }
         if cfg!(feature = "preview") {
@@ -190,7 +204,7 @@ impl App {
             ));
             return;
         }
-        if let Job::Uninstall(ref app) = job
+        if let Job::Uninstall(ref app) | Job::BatchLaunch(ref app, _) = job
             && let Err(reason) = self.before_launch(app)
         {
             self.flow.halt();
@@ -200,7 +214,8 @@ impl App {
         self.notice = None;
         let writing = job.writing();
         let stop = Arc::new(AtomicBool::new(false));
-        let wait = matches!(job, Job::Uninstall(_)).then(|| (stop.clone(), Instant::now()));
+        let wait = matches!(job, Job::Uninstall(_) | Job::BatchLaunch(..))
+            .then(|| (stop.clone(), Instant::now()));
         if matches!(job, Job::History) {
             self.history.clear();
             self.history_failed = false;
@@ -234,6 +249,7 @@ impl App {
         self.catalog.filter();
         self.reset_scroll = true;
         self.icons.clear();
+        self.nav.verified.clear();
     }
 
     fn receive(&mut self, ctx: &Context) {
@@ -316,6 +332,8 @@ impl App {
             && self.task.is_none()
             && self.dialog.is_none()
             && !self.windows_busy()
+            && !self.deep.is_busy()
+            && !self.nav.open
             && let Some(path) = ctx.input(|i| {
                 i.raw
                     .dropped_files

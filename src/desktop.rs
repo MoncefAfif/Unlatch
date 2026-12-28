@@ -270,7 +270,10 @@ impl ApplicationHandler<Instant> for Host {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested
-                if self.app.windows_busy() || self.app.task.as_ref().is_some_and(|t| t.writing) =>
+                if self.app.windows_busy()
+                    || self.app.updating()
+                    || self.app.deep.is_busy()
+                    || self.app.task.as_ref().is_some_and(|t| t.writing) =>
             {
                 if let Some(task) = &mut self.app.task {
                     task.close_requested = true;

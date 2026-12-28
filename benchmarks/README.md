@@ -1,4 +1,8 @@
-# Measurements for Unlatch 0.5.0
+# Windows performance measurements
+
+[Unlatch 0.8.0 and Revo Uninstaller Pro 5.5.6](pro/README.md) includes the Pro comparison, raw data and collector source.
+
+## Archived measurements for Unlatch 0.5.0
 
 Recorded on 28 December 2026. The [head-to-head desktop tests](desktop/README.md) compare Unlatch 0.5.0 and Revo Uninstaller Free Portable 2.7.5 on the same Windows 11 machine. The package sizes and Unlatch component timings below are separate measurements.
 

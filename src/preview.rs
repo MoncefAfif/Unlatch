@@ -159,7 +159,10 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
         return false;
     }
     let path = match app.page {
+        Page::Installed if app.nav.view == crate::navigator::View::Grid => "assets/grid.png",
         Page::Installed => "assets/preview.png",
+        Page::Deep => "assets/deep.png",
+        Page::Discover => "assets/explore.png",
         Page::Leftovers => "assets/leftovers.png",
         Page::Recovery => "assets/recovery.png",
         Page::History => "assets/history.png",
@@ -181,7 +184,13 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
     png.write_header().unwrap().write_image_data(&rgb).unwrap();
     app.frame_count = 0;
     app.page = match app.page {
+        Page::Installed if app.nav.view != crate::navigator::View::Grid => {
+            app.nav.view = crate::navigator::View::Grid;
+            Page::Installed
+        }
         Page::Installed => Page::Leftovers,
+        Page::Deep => Page::Discover,
+        Page::Discover => return true,
         Page::Leftovers => Page::Recovery,
         Page::Recovery => Page::History,
         Page::History => {
@@ -191,7 +200,7 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
         Page::Dashboard => Page::Settings,
         Page::Settings => Page::Monitor,
         Page::Monitor => Page::Windows,
-        Page::Windows => return true,
+        Page::Windows => Page::Deep,
     };
     false
 }

@@ -48,7 +48,7 @@ fn local_name(s: &str) -> bool {
         })
 }
 
-fn check_drive(path: &Path) -> io::Result<()> {
+pub(crate) fn check_drive(path: &Path) -> io::Result<()> {
     let s = path
         .to_str()
         .filter(|s| local_name(s))
@@ -62,7 +62,7 @@ fn check_drive(path: &Path) -> io::Result<()> {
 }
 
 /// Pinned file and ancestors prevent replacement while Windows inspects a signature.
-pub(super) fn pin(path: &Path) -> io::Result<(Vec<File>, File)> {
+pub(crate) fn pin(path: &Path) -> io::Result<(Vec<File>, File)> {
     check_drive(path)?;
     let guards = cleanup::guard_path(
         path.parent()
@@ -221,7 +221,7 @@ fn icon_path(raw: &str) -> &str {
     raw.trim().trim_matches('"')
 }
 
-fn match_file(path: &Path, apps: &[Program]) -> Result<Program, String> {
+pub(crate) fn match_file(path: &Path, apps: &[Program]) -> Result<Program, String> {
     let exe = path
         .to_str()
         .filter(|s| local_name(s))

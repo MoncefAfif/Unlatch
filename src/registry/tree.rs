@@ -398,7 +398,24 @@ pub(super) fn restore_at(parent: &RegKey, view: u32, name: &str, tree: &Tree) ->
     tree.check(0, name, &mut Budget::default())?;
     let tx = Transaction::new()?;
     recreate(parent, name, tree, &tx, view)?;
-    tx.commit()
+    tx.commit()?;
+    // Re-open the entire tree outside the transaction. This includes raw
+    // value types, empty subkeys and the default value. Never retry a write
+    // when another process changed the key immediately after commit.
+    verify_committed(parent, view, name, tree)
+}
+
+fn verify_committed(parent: &RegKey, view: u32, name: &str, tree: &Tree) -> io::Result<()> {
+    if read_at(parent, view, name)
+        .as_ref()
+        .is_ok_and(|actual| actual == tree)
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "Windows committed the restore, but the key could not be verified. The backup is still available. Inspect the key before retrying.",
+        ))
+    }
 }
 
 /// Walk fixed HKCU registration components individually, never through links.
@@ -475,6 +492,24 @@ pub(super) mod tests {
                 let _ = parent.delete_subkey(&self.0);
             }
         }
+    }
+
+    #[test]
+    fn post_commit_verification_includes_children_and_never_rewrites_changes() {
+        let fixture = Fixture::new();
+        let parent = software(Scope::User, 0).unwrap();
+        let view = Scope::User.view();
+        let snapshot = read_at(&parent, view, &fixture.0).unwrap();
+        verify_committed(&parent, view, &fixture.0, &snapshot).unwrap();
+        let child = parent
+            .open_subkey_with_flags(
+                format!(r"{}\Prøfile", fixture.0),
+                KEY_READ | KEY_SET_VALUE | view,
+            )
+            .unwrap();
+        child.set_value("Wide", &0u64).unwrap();
+        assert!(verify_committed(&parent, view, &fixture.0, &snapshot).is_err());
+        assert_eq!(child.get_value::<u64, _>("Wide").unwrap(), 0);
     }
 
     #[test]

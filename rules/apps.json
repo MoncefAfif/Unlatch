@@ -1,0 +1,22 @@
+[
+  {"name":"Discord","aliases":["Discord Stable"],"folders":["Discord"]},
+  {"name":"Discord Canary","aliases":[],"folders":["DiscordCanary"]},
+  {"name":"Slack","aliases":[],"folders":["Slack"]},
+  {"name":"Spotify","aliases":["Spotify Music"],"folders":["Spotify"]},
+  {"name":"Obsidian","aliases":[],"folders":["obsidian"]},
+  {"name":"Notion","aliases":[],"folders":["Notion"]},
+  {"name":"Signal","aliases":["Signal Desktop"],"folders":["Signal"]},
+  {"name":"Telegram Desktop","aliases":[],"folders":["Telegram Desktop"]},
+  {"name":"GitHub Desktop","aliases":[],"folders":["GitHub Desktop","GitHubDesktop"]},
+  {"name":"Microsoft Visual Studio Code","aliases":["Visual Studio Code","Microsoft Visual Studio Code (User)"],"folders":["Code","Microsoft VS Code"]},
+  {"name":"VLC media player","aliases":["VLC"],"folders":["vlc"]},
+  {"name":"OBS Studio","aliases":[],"folders":["obs-studio"]},
+  {"name":"Notepad++","aliases":[],"folders":["Notepad++"]},
+  {"name":"WinSCP","aliases":[],"folders":["WinSCP"]},
+  {"name":"FileZilla Client","aliases":["FileZilla"],"folders":["FileZilla"]},
+  {"name":"qBittorrent","aliases":[],"folders":["qBittorrent"]},
+  {"name":"KeePassXC","aliases":[],"folders":["KeePassXC"]},
+  {"name":"Joplin","aliases":[],"folders":["Joplin","Joplin-desktop"]},
+  {"name":"ShareX","aliases":[],"folders":["ShareX"]},
+  {"name":"Audacity","aliases":[],"folders":["audacity"]}
+]
