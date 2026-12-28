@@ -7,10 +7,10 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.4.2 (1/70 flagged)](https://img.shields.io/badge/VirusTotal-v0.4.2%201%2F70%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/263d5baaf8801e614dff643f77462cb207960e5debb7302e686f4f4e04bb8208/detection)
+[![VirusTotal for v0.4.2 (1/69 flagged)](https://img.shields.io/badge/VirusTotal-v0.4.2%201%2F69%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/263d5baaf8801e614dff643f77462cb207960e5debb7302e686f4f4e04bb8208/detection)
 
 > [!WARNING]
-> On 2026-12-27 UTC, **1 of 70 reporting engines** flagged this file (1 malicious, 0 suspicious).
+> On 2026-12-28 UTC, **1 of 69 reporting engines** flagged this file (1 malicious, 0 suspicious).
 >
 > Engines reporting a finding include `SecureAge`. Keep any antivirus block in place and review the linked report.
 
@@ -33,7 +33,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
-| [v0.4.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.4.1) | — | [View current report](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) |
+| [v0.4.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.4.1) | 2026-12-28 | [3/70 flagged](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) |
 
 </details>
 <!-- /unlatch:release-scan -->
