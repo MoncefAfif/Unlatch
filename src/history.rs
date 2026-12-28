@@ -1,5 +1,5 @@
-//! Per-user cleanup summaries only. Never record registry values or commands.
-//! Filenames are fixed. No application-supplied string becomes a path.
+//! Per-user cleanup summaries and guarded storage for local state.
+//! Never record registry values or commands in history. Filenames are fixed.
 use crate::{
     cleanup::{
         delete_open, deletion_handle, ensure_directory, guard_path, known_folder, read_only_handle,
@@ -131,10 +131,15 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 fn pending(dir: &Path) -> io::Result<File> {
-    let path = dir.join(TEMP);
+    open_temp(&dir.join(TEMP), true)
+}
+
+fn open_temp(path: &Path, clean_stale: bool) -> io::Result<File> {
     // A previous crash may have left a temporary ciphertext. A live writer
     // holds an exclusive handle so another process cannot remove its file.
-    remove_if_present(&path)?;
+    if clean_stale {
+        remove_if_present(path)?;
+    }
     OpenOptions::new()
         .write(true)
         .access_mode(GENERIC_WRITE | DELETE)
@@ -142,6 +147,176 @@ fn pending(dir: &Path) -> io::Result<File> {
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
+}
+
+const PORTABLE: &str = "Unlatch.settings.json";
+const PORTABLE_LIMIT: usize = 8192;
+const SEAL_OVERHEAD: usize = 64 * 1024;
+
+fn state_limit(name: &str) -> io::Result<usize> {
+    match name {
+        "settings.dat" | "resume.dat" | "space.dat" => Ok(1024 * 1024),
+        "snapshot.dat" => Ok(10 * 1024 * 1024),
+        _ => Err(io::Error::other("Unknown state file.")),
+    }
+}
+
+// The caller pins the parent directory until it is done reading or replacing.
+fn read_state_file(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut file = match read_only_handle(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let size = file.metadata()?.len();
+    if !(1..=limit as u64).contains(&size) {
+        return Err(io::Error::other("Invalid state file size."));
+    }
+    let mut data = vec![0; size as usize];
+    file.read_exact(&mut data)?;
+    Ok(Some(data))
+}
+
+fn atomic_write(dest: &Path, mut temp: File, data: &[u8], allow_replace: bool) -> io::Result<()> {
+    let mut write = || {
+        temp.write_all(data)?;
+        temp.sync_all()?;
+        let replace = allow_replace
+            && match deletion_handle(dest, false, false) {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            };
+        rename_handle(&temp, dest, replace)
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = delete_open(temp);
+    }
+    result
+}
+
+fn context(name: &str) -> String {
+    format!("Unlatch.State.v1/{name}")
+}
+
+fn read_state(dir: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    let limit = state_limit(name)?;
+    let _guard = match guard_path(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let Some(data) = read_state_file(&dir.join(name), limit + SEAL_OVERHEAD)? else {
+        return Ok(None);
+    };
+    let plain = crypt(&context(name), &data, false)?;
+    if !(1..=limit).contains(&plain.len()) {
+        return Err(io::Error::other("Invalid decrypted state size."));
+    }
+    Ok(Some(plain))
+}
+
+pub(crate) fn read_local(name: &str) -> io::Result<Option<Vec<u8>>> {
+    read_state(&local()?.join("Unlatch"), name)
+}
+
+fn write_state(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+    let limit = state_limit(name)?;
+    if !(1..=limit).contains(&data.len()) {
+        return Err(io::Error::other("Invalid state size."));
+    }
+    let encrypted = crypt(&context(name), data, true)?;
+    if encrypted.len() > limit + SEAL_OVERHEAD {
+        return Err(io::Error::other("Encrypted state is too large."));
+    }
+    let _parents = guard_path(root)?;
+    let dir = root.join("Unlatch");
+    let _guard = ensure_directory(&dir)?;
+    let temp = open_temp(&dir.join(format!("{name}.tmp")), true)?;
+    // A comparison baseline is write-once until the user explicitly clears it.
+    atomic_write(&dir.join(name), temp, &encrypted, name != "snapshot.dat")
+}
+
+pub(crate) fn write_local(name: &str, data: &[u8]) -> io::Result<()> {
+    write_state(&local()?, name, data)
+}
+
+pub(crate) fn clear_snapshot() -> io::Result<()> {
+    remove_snapshot(&local()?.join("Unlatch"))
+}
+
+fn remove_snapshot(dir: &Path) -> io::Result<()> {
+    let _guard = match guard_path(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    let temp = open_temp(&dir.join("snapshot.dat.tmp"), true)?;
+    remove_if_present(&dir.join("snapshot.dat")).and(delete_open(temp))
+}
+
+// Serialize concurrent purge measurements with the same exclusive temporary
+// handle used for the final replace. The aggregate contains no paths or names.
+pub(crate) fn update_space(
+    transform: impl FnOnce(Option<Vec<u8>>) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    update_local("space.dat", transform)
+}
+
+// Serialize read/modify/write across open windows, using the same exclusive
+// temporary handle as ordinary writes. The callback runs while it is held.
+pub(crate) fn update_local(
+    name: &str,
+    transform: impl FnOnce(Option<Vec<u8>>) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    if !matches!(name, "space.dat" | "resume.dat" | "settings.dat") {
+        return Err(io::Error::other("Invalid state file."));
+    }
+    let limit = state_limit(name)?;
+    let root = local()?;
+    let _parents = guard_path(&root)?;
+    let dir = root.join("Unlatch");
+    let _guard = ensure_directory(&dir)?;
+    let temp = open_temp(&dir.join(format!("{name}.tmp")), true)?;
+    let encode = || {
+        let next = transform(read_state(&dir, name)?)?;
+        if !(1..=limit).contains(&next.len()) {
+            return Err(io::Error::other("Invalid state size."));
+        }
+        let sealed = crypt(&context(name), &next, true)?;
+        if sealed.len() > limit + SEAL_OVERHEAD {
+            return Err(io::Error::other("Encrypted state is too large."));
+        }
+        Ok(sealed)
+    };
+    match encode() {
+        Ok(data) => atomic_write(&dir.join(name), temp, &data, true),
+        Err(e) => {
+            let _ = delete_open(temp);
+            Err(e)
+        }
+    }
+}
+
+pub(crate) fn read_portable(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+    let _guard = guard_path(dir)?;
+    read_state_file(&dir.join(PORTABLE), PORTABLE_LIMIT)
+}
+
+pub(crate) fn write_portable(dir: &Path, data: &[u8]) -> io::Result<()> {
+    if !(1..=PORTABLE_LIMIT).contains(&data.len()) {
+        return Err(io::Error::other("Invalid portable settings size."));
+    }
+    let _guard = guard_path(dir)?;
+    // Next to a portable EXE, even an existing temporary file may belong to
+    // someone else. Never unlink it or open it for writing.
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    let temp = open_temp(
+        &dir.join(format!(".Unlatch.{}.{nonce}.tmp", std::process::id())),
+        false,
+    )?;
+    atomic_write(&dir.join(PORTABLE), temp, data, true)
 }
 
 fn update(local: &Path, event: Option<Event>) -> io::Result<()> {
@@ -197,6 +372,60 @@ mod tests {
 
     fn sample() -> Event {
         Event::new("Example Editor", "Quarantine", "1 folder", true)
+    }
+
+    #[test]
+    fn private_files_are_bounded_and_bound_to_their_purpose() {
+        fixture(|root, dir| {
+            assert_eq!(read_state(dir, "resume.dat").unwrap(), None);
+            assert!(write_state(root, r"..\resume.dat", b"[]").is_err());
+            assert!(write_state(root, "settings.dat", &vec![0; 1024 * 1024 + 1]).is_err());
+            write_state(root, "resume.dat", b"private app name").unwrap();
+            let data = fs::read(dir.join("resume.dat")).unwrap();
+            assert!(!data.windows(16).any(|v| v == b"private app name"));
+            fs::write(dir.join("settings.dat"), data).unwrap();
+            assert!(read_state(dir, "settings.dat").is_err());
+            assert_eq!(
+                read_state(dir, "resume.dat").unwrap().unwrap(),
+                b"private app name"
+            );
+            write_state(root, "resume.dat", b"[]").unwrap();
+            assert_eq!(read_state(dir, "resume.dat").unwrap().unwrap(), b"[]");
+            assert!(!dir.join("resume.dat.tmp").exists());
+            assert_eq!(state_limit("snapshot.dat").unwrap(), 10 * 1024 * 1024);
+        });
+    }
+
+    #[test]
+    fn snapshot_requires_clear_before_replacement_and_keeps_other_state() {
+        fixture(|root, dir| {
+            remove_snapshot(dir).unwrap();
+            write_state(root, "settings.dat", b"keep").unwrap();
+            write_state(root, "snapshot.dat", b"first").unwrap();
+            assert!(write_state(root, "snapshot.dat", b"second").is_err());
+            assert_eq!(read_state(dir, "snapshot.dat").unwrap().unwrap(), b"first");
+            remove_snapshot(dir).unwrap();
+            assert_eq!(read_state(dir, "snapshot.dat").unwrap(), None);
+            assert_eq!(read_state(dir, "settings.dat").unwrap().unwrap(), b"keep");
+            write_state(root, "snapshot.dat", b"second").unwrap();
+        });
+    }
+
+    #[test]
+    fn portable_settings_do_not_replace_linked_files() {
+        fixture(|root, _| {
+            assert!(read_portable(root).unwrap().is_none());
+            write_portable(root, b"{}").unwrap();
+            let dark = br#"{"theme":"Dark"}"#;
+            write_portable(root, dark).unwrap();
+            assert_eq!(read_portable(root).unwrap().unwrap(), dark);
+            let link = root.join("unrelated");
+            fs::hard_link(root.join(PORTABLE), &link).unwrap();
+            assert!(write_portable(root, b"{}").is_err());
+            assert!(read_portable(root).is_err());
+            assert_eq!(fs::read(link).unwrap(), dark);
+            assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+        });
     }
 
     #[test]

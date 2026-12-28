@@ -311,25 +311,33 @@ impl Reader<'_> {
 }
 
 pub(super) fn read(scope: Scope, name: &str) -> io::Result<Tree> {
+    read_at(&software(scope, 0)?, scope.view(), name)
+}
+
+pub(super) fn read_at(parent: &RegKey, view: u32, name: &str) -> io::Result<Tree> {
     let mut reader = Reader {
-        view: scope.view(),
+        view,
         budget: Budget::default(),
         tx: None,
         pending: vec![],
     };
-    reader.capture(&software(scope, 0)?, name, 0)
+    reader.capture(parent, name, 0)
 }
 
 pub(super) fn remove(scope: Scope, name: &str, expected: &Tree) -> io::Result<()> {
+    remove_at(&software(scope, 0)?, scope.view(), name, expected)
+}
+
+pub(super) fn remove_at(parent: &RegKey, view: u32, name: &str, expected: &Tree) -> io::Result<()> {
     expected.check(0, name, &mut Budget::default())?;
     let tx = Transaction::new()?;
     let mut reader = Reader {
-        view: scope.view(),
+        view,
         budget: Budget::default(),
         tx: Some(&tx),
         pending: vec![],
     };
-    if &reader.capture(&software(scope, 0)?, name, 0)? != expected {
+    if &reader.capture(parent, name, 0)? != expected {
         return Err(io::Error::other(
             "The registry key changed. Run a new scan.",
         ));
@@ -378,16 +386,37 @@ fn recreate(
 }
 
 pub(super) fn restore(scope: Scope, name: &str, tree: &Tree) -> io::Result<()> {
-    tree.check(0, name, &mut Budget::default())?;
-    let tx = Transaction::new()?;
-    recreate(
+    restore_at(
         &software(scope, KEY_CREATE_SUB_KEY)?,
+        scope.view(),
         name,
         tree,
-        &tx,
-        scope.view(),
-    )?;
+    )
+}
+
+pub(super) fn restore_at(parent: &RegKey, view: u32, name: &str, tree: &Tree) -> io::Result<()> {
+    tree.check(0, name, &mut Budget::default())?;
+    let tx = Transaction::new()?;
+    recreate(parent, name, tree, &tx, view)?;
     tx.commit()
+}
+
+/// Walk fixed HKCU registration components individually, never through links.
+pub(super) fn registration_child(
+    parent: &RegKey,
+    name: &str,
+    create_child: bool,
+) -> io::Result<RegKey> {
+    if !component(name) {
+        return Err(invalid());
+    }
+    let key = parent.open_subkey_with_options_flags(
+        name,
+        REG_OPTION_OPEN_LINK,
+        KEY_READ | Scope::User.view() | if create_child { KEY_CREATE_SUB_KEY } else { 0 },
+    )?;
+    reject_link(&key)?;
+    Ok(key)
 }
 
 #[cfg(test)]

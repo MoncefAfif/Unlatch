@@ -34,6 +34,7 @@ pub struct Finding {
     pub path: PathBuf,
     pub reason: String,
     pub bytes: u64,
+    pub preview: crate::recovery_tools::Preview,
     identity: Identity,
     fingerprint: [u8; 32],
 }
@@ -95,6 +96,7 @@ pub fn sample_finding() -> Finding {
         path: sample.original,
         reason: "Matches application name".into(),
         bytes: sample.bytes,
+        preview: crate::recovery_tools::Preview::sample(),
         identity: sample.identity,
         fingerprint: [0; 32],
     }
@@ -337,11 +339,13 @@ impl Roots {
                 .push("Skipped AppData. The app name is shared or unsafe as a folder name.".into());
         }
         for (path, reason) in candidates {
-            match inspect(&path) {
+            let mut preview = crate::recovery_tools::Preview::default();
+            match inspect(&path, &mut preview) {
                 Ok((identity, tree)) => result.push(Finding {
                     path,
                     reason: reason.into(),
                     bytes: tree.bytes,
+                    preview,
                     identity,
                     fingerprint: tree.fingerprint,
                 }),
@@ -742,7 +746,10 @@ fn identity(file: &File) -> io::Result<Identity> {
     })
 }
 
-fn inspect(path: &Path) -> io::Result<(Identity, Tree)> {
+fn inspect(
+    path: &Path,
+    preview: &mut crate::recovery_tools::Preview,
+) -> io::Result<(Identity, Tree)> {
     let _parents = guard_parents(path)?;
     let folder = directory(path, false)?;
     if folder.metadata()?.file_attributes() & FILE_ATTRIBUTE_SYSTEM != 0 {
@@ -750,7 +757,7 @@ fn inspect(path: &Path) -> io::Result<(Identity, Tree)> {
     }
     // Only missing candidate folders are expected. Once a folder has been
     // opened, a disappearing child means the scan did not finish.
-    let tree = inspect_tree(path, false).map_err(|e| {
+    let tree = walk_tree(path, false, Some(preview)).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             io::Error::other("An item disappeared during inspection. Scan again.")
         } else {
@@ -831,13 +838,23 @@ impl Tree {
 // Hash stable metadata rather than reading the contents of personal files.
 // In deletion mode we open and pin every item before deleting anything.
 fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
-    struct Walk {
+    walk_tree(path, deleting, None)
+}
+
+fn walk_tree(
+    path: &Path,
+    deleting: bool,
+    preview: Option<&mut crate::recovery_tools::Preview>,
+) -> io::Result<Tree> {
+    struct Walk<'a> {
+        root: &'a Path,
+        preview: Option<&'a mut crate::recovery_tools::Preview>,
         remaining: usize,
         digest: Sha256,
         deleting: bool,
         handles: Vec<File>,
     }
-    fn visit(path: &Path, walk: &mut Walk, depth: usize) -> io::Result<u64> {
+    fn visit(path: &Path, walk: &mut Walk<'_>, depth: usize) -> io::Result<u64> {
         let mut children = Vec::new();
         for entry in fs::read_dir(path)? {
             if walk.remaining == 0 || depth == 0 {
@@ -874,6 +891,12 @@ fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
                 return Err(io::Error::other("Folder changed during inspection."));
             }
             let info = handle_info(&file)?;
+            // Preview only metadata already verified for this scan. Never
+            // reopen a displayed name or request permission to read file data.
+            if let Some(preview) = &mut walk.preview {
+                let relative = child.strip_prefix(walk.root).map_err(io::Error::other)?;
+                preview.observe(relative, meta.is_dir(), meta.len());
+            }
             walk.digest.update([depth as u8, meta.is_dir() as u8]);
             for unit in name.encode_wide().chain([0]) {
                 walk.digest.update(unit.to_le_bytes());
@@ -899,6 +922,8 @@ fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
         Ok(bytes)
     }
     let mut walk = Walk {
+        root: path,
+        preview,
         remaining: 100_000,
         digest: Sha256::new(),
         deleting,
@@ -1037,6 +1062,24 @@ mod tests {
                 println!("UNLATCH_BENCH,folder_purge,{i},{purge_us}");
             }
         }
+    }
+
+    #[test]
+    fn preview_uses_the_same_tree_and_never_includes_file_contents() {
+        let (_temp, roots, app) = Fixture::new();
+        let folder = roots.local.join(&app.name);
+        fs::write(folder.join("Slot1.sav"), b"fixture-private-contents").unwrap();
+        let finding = scan_clean(&roots, &app).remove(0);
+        let preview = format!("{:?}", finding.preview);
+        assert!(preview.contains("Slot1.sav"));
+        assert!(preview.contains("settings"));
+        assert!(!preview.contains("private-contents"));
+        assert!(!preview.contains("AppData"));
+        assert!(
+            inspect_tree(&folder, false)
+                .unwrap()
+                .matches(finding.bytes, Some(finding.fingerprint))
+        );
     }
 
     #[test]

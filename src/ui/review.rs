@@ -15,15 +15,15 @@ fn age(created: u64) -> String {
 }
 
 fn danger_button(ui: &mut Ui, title: &str, solid: bool) -> Response {
-    let label = RichText::new(format!("  {title}  "))
+    let label = RichText::new(format!("  {}  ", tr(title)))
         .font(bold(14.))
-        .color(if solid { WHITE } else { DANGER });
+        .color(if solid { WHITE } else { danger() });
     ui.add(
         Button::new(label)
             .min_size(vec2(60., 36.))
             .corner_radius(7)
-            .fill(if solid { DANGER } else { WHITE })
-            .stroke((1., if solid { DANGER } else { EDGE })),
+            .fill(if solid { danger_fill() } else { surface() })
+            .stroke((1., if solid { danger_fill() } else { edge() })),
     )
 }
 
@@ -62,17 +62,17 @@ impl App {
         let enabled = !self.target.trim().is_empty();
         let response = press(ui, scan, "scan");
         ui.painter()
-            .rect_filled(scan, 8, if enabled { ACCENT } else { EDGE });
+            .rect_filled(scan, 8, if enabled { primary_fill() } else { edge() });
         ui.painter().text(
             scan.center(),
             Align2::CENTER_CENTER,
             if self.scan.is_some() {
-                "Scan again"
+                tr("Scan again")
             } else {
-                "Scan"
+                tr("Scan")
             },
             bold(14.),
-            if enabled { WHITE } else { MUTED },
+            if enabled { WHITE } else { muted() },
         );
         // A single-line TextEdit releases its focus when Enter submits it.
         let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -112,25 +112,24 @@ impl App {
             });
             return;
         };
+        if self.flow.pending.iter().any(|p| p.matches(&report.app)) {
+            crate::workflow::timeline(ui, 2);
+        }
         if let Some(reason) = &report.blocked {
-            card()
-                .fill(Color32::from_rgb(255, 249, 234))
-                .show(ui, |ui| {
-                    ui.set_width(width - 42.);
-                    heading(ui, "Review only", 16.);
-                    note(ui, reason);
-                });
+            card().fill(warning_fill()).show(ui, |ui| {
+                ui.set_width(width - 42.);
+                heading(ui, "Review only", 16.);
+                note(ui, reason);
+            });
         }
         if !report.warnings.is_empty() {
-            card()
-                .fill(Color32::from_rgb(255, 249, 234))
-                .show(ui, |ui| {
-                    ui.set_width(width - 42.);
-                    heading(ui, "Skipped items and warnings", 16.);
-                    for warning in &report.warnings {
-                        ui.add(Label::new(warning).wrap().selectable(true));
-                    }
-                });
+            card().fill(warning_fill()).show(ui, |ui| {
+                ui.set_width(width - 42.);
+                heading(ui, "Skipped items and warnings", 16.);
+                for warning in &report.warnings {
+                    ui.add(Label::new(tr(warning)).wrap().selectable(true));
+                }
+            });
         }
         if report.blocked.is_some() && report.found.is_empty() && report.registry.is_empty() {
             return;
@@ -176,10 +175,15 @@ impl App {
                             );
                             note(
                                 ui,
-                                format!("{}    ·    {}", entry.reason, human_bytes(entry.bytes)),
+                                format!(
+                                    "{}    ·    {}",
+                                    tr(&entry.reason),
+                                    human_bytes(entry.bytes)
+                                ),
                             );
                         });
                     });
+                    self.recovery_tools.preview(ui, entry);
                 }
                 let n = self.selected.iter().filter(|v| **v).count();
                 ui.add_space(4.);
@@ -255,7 +259,9 @@ impl App {
         );
         ui.add_space(5.);
         if self.history_failed {
-            ui.label(RichText::new("Could not read history. Refresh to try again.").color(DANGER));
+            ui.label(
+                RichText::new(tr("Could not read history. Refresh to try again.")).color(danger()),
+            );
             return;
         }
         let q = self.history_query.trim().to_lowercase();
@@ -270,15 +276,15 @@ impl App {
                 card().inner_margin(Margin::symmetric(18,14)).show(ui,|ui|{
                     ui.set_width(width-38.);
                     ui.horizontal_wrapped(|ui|{
-                        heading(ui,&event.app,16.);
-                        note(ui,format!("·   {}",event.action));
+                        raw_heading(ui,&event.app,16.);
+                        note(ui,format!("·   {}",tr(&event.action)));
                         ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                             note(ui,age(event.time));
-                            let (status,color)=if event.success {("Completed",GREEN)} else {("Failed",DANGER)};
-                            ui.label(RichText::new(status).font(bold(13.)).color(color));
+                            let (status,color)=if event.success {("Completed",green())} else {("Failed",danger())};
+                            ui.label(RichText::new(tr(status)).font(bold(13.)).color(color));
                         });
                     });
-                    ui.add(Label::new(RichText::new(&event.detail).color(MUTED)).wrap().selectable(true));
+                    ui.add(Label::new(RichText::new(&event.detail).color(muted())).wrap().selectable(true));
                 });
             }
             if count==0 {
@@ -303,25 +309,25 @@ impl App {
             focus,
         );
         let rect = inset(bar, bar.width() - 146., 146.);
-        let r = press(ui, rect, "folder order").on_hover_text("Toggle folder sort order");
+        let r = press(ui, rect, "folder order").on_hover_text(tr("Toggle folder sort order"));
         outlined(ui.painter(), rect, r.hovered() || r.has_focus());
         ui.painter().text(
             rect.center() - vec2(9., 0.),
             Align2::CENTER_CENTER,
             if self.largest_first {
-                "Largest first"
+                tr("Largest first")
             } else {
-                "Newest first"
+                tr("Newest first")
             },
             bold(14.),
-            INK,
+            ink(),
         );
         icon(
             ui.painter(),
             rect.right_center() - vec2(20., 0.),
             "\u{e8cb}",
             14.,
-            ACCENT,
+            accent(),
         );
         if r.clicked() {
             self.largest_first = !self.largest_first;
@@ -334,6 +340,8 @@ impl App {
     fn recovery_list(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         let items = &self.recovery_items;
+        self.recovery_tools
+            .groups(ui, items, self.prefs.reminder_days);
         let q = self.recovery_query.trim().to_lowercase();
         let mut folders: Vec<_> = items
             .folders
@@ -370,12 +378,12 @@ impl App {
             }
         });
         if !items.warnings.is_empty() {
-            card().fill(Color32::from_rgb(255,249,234)).show(ui,|ui|{
+            card().fill(warning_fill()).show(ui,|ui|{
                 ui.set_width(width-42.);
                 heading(ui,"Some backups need attention",16.);
                 note(ui,"Only verified entries are listed and counted. Unverified data may still take up space.");
                 for warning in &items.warnings {
-                    ui.add(Label::new(RichText::new(warning).color(DANGER)).wrap().selectable(true));
+                    ui.add(Label::new(RichText::new(tr(warning)).color(danger())).wrap().selectable(true));
                 }
             });
         }
@@ -394,7 +402,7 @@ impl App {
         for backup in folders {
             card().show(ui, |ui| {
                 ui.set_width(width - 42.);
-                heading(ui, &backup.app, 17.);
+                raw_heading(ui, &backup.app, 17.);
                 ui.add(
                     Label::new(backup.original.display().to_string())
                         .wrap()
@@ -486,7 +494,48 @@ impl App {
         ui.set_width(470.);
         let limit = (ctx.screen_rect().height() - 250.).clamp(150., 420.);
         match dialog {
+            Dialog::Batch => dismiss = self.batch_dialog(ui, limit),
+            Dialog::ClearSnapshot => {
+                heading(ui, "Clear saved snapshot?", 21.);
+                note(
+                    ui,
+                    "This clears the saved comparison baseline. Your installed apps and files stay in place.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if button(ui, "Cancel", false).clicked() {
+                        dismiss = true;
+                    }
+                    if button(ui, "Clear snapshot", true).clicked() {
+                        dismiss = true;
+                        self.start(ctx, Job::Extra(crate::extras::Action::SnapshotClear));
+                    }
+                });
+            }
+            Dialog::Diagnostic(body) => {
+                heading(ui, "Preview bug report", 21.);
+                note(
+                    ui,
+                    "This report stays on your PC. Copy it and add steps to reproduce the issue before sharing.",
+                );
+                ScrollArea::vertical().max_height(limit).show(ui, |ui| {
+                    ui.monospace(body);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if button(ui, "Close", false).clicked() {
+                        dismiss = true;
+                    }
+                    if button(ui, "Copy report", true).clicked() {
+                        ctx.copy_text(body.clone());
+                        dismiss = true
+                    }
+                    ui.hyperlink_to(
+                        tr("Report an issue"),
+                        "https://github.com/MoncefAfif/Unlatch/issues/new/choose",
+                    );
+                });
+            }
             Dialog::Details(app) | Dialog::Uninstall(app) => {
+                let protected = self.prefs.protected(app);
                 let uninstall = matches!(&dialog, Dialog::Uninstall(_));
                 let cmd = inventory::preview(app);
                 heading(
@@ -509,11 +558,11 @@ impl App {
                         ui.add(
                             Label::new(
                                 RichText::new(if app.publisher.is_empty() {
-                                    "Unknown publisher"
+                                    tr("Unknown publisher")
                                 } else {
-                                    &app.publisher
+                                    app.publisher.clone()
                                 })
-                                .color(MUTED),
+                                .color(muted()),
                             )
                             .truncate(),
                         );
@@ -521,9 +570,34 @@ impl App {
                 });
                 ui.separator();
                 let details = ScrollArea::vertical()
-                    .max_height(limit - 55.)
+                    .max_height((limit - 58.).max(85.))
                     .id_salt(if uninstall { "cmd" } else { "details" });
                 details.show(ui, |ui| {
+                    if uninstall {
+                        crate::workflow::timeline(ui, 0);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr("Signature and repair")).clicked() {
+                            dismiss = true;
+                            self.inspect_program(ctx, app.clone());
+                        }
+                        if uninstall {
+                            if ui.button(tr("Create restore point")).clicked() {
+                                dismiss = true;
+                                self.restore_point(ctx, app.clone());
+                            }
+                        } else if ui
+                            .button(tr(if protected {
+                                "Unlock app"
+                            } else {
+                                "Protect app"
+                            }))
+                            .clicked()
+                        {
+                            dismiss = true;
+                            self.toggle_lock(&app.id);
+                        }
+                    });
                     if uninstall {
                         note(
                             ui,
@@ -550,8 +624,10 @@ impl App {
                             ui,
                             "Registration",
                             &format!(
-                                "{scope}   ·   {view} view   ·   {} reported size",
-                                reported(app.size_kb)
+                                "{}   ·   {view}   ·   {} {}",
+                                tr(scope),
+                                reported(app.size_kb),
+                                tr("reported size")
                             ),
                         );
                         field(ui, "Version", &app.version);
@@ -562,7 +638,7 @@ impl App {
                     if let Ok(command) = &cmd {
                         field(ui, "Uninstall command", command);
                     } else if let Err(message) = &cmd {
-                        ui.label(RichText::new(message).color(DANGER));
+                        ui.label(RichText::new(tr(message.as_str())).color(danger()));
                         field(ui, "Registered command", &app.command);
                     }
                 });
@@ -576,7 +652,9 @@ impl App {
                         self.start(ctx, Job::Scan(app.clone()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if cmd.is_ok() {
+                        if protected {
+                            ui.label(tr("Protected"));
+                        } else if cmd.is_ok() {
                             if button(
                                 ui,
                                 if uninstall {
@@ -640,6 +718,7 @@ impl App {
                     dismiss = true;
                 }
             }
+            Dialog::RestoreGroup => dismiss = self.confirm_group(ui),
             Dialog::Restore(backup) => {
                 heading(ui, "Restore this folder?", 22.);
                 note(
@@ -686,11 +765,11 @@ impl App {
                     "Delete all files in this quarantine copy ({}). This skips the Recycle Bin.",
                     human_bytes(backup.bytes)
                 );
-                ui.label(RichText::new(message).color(DANGER));
+                ui.label(RichText::new(tr(message.as_str())).color(danger()));
                 note(ui, "The original path and registry backups are untouched.");
                 ui.checkbox(
                     &mut self.acknowledged,
-                    "I understand this cannot be undone.",
+                    tr("I understand this cannot be undone."),
                 );
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -714,14 +793,14 @@ impl App {
                         field(ui, "Registry path", &key.path());
                         note(ui, key.summary());
                     });
-                ui.label(RichText::new("Removal includes all subkeys and values. Check that no other app needs these settings.").color(DANGER));
+                ui.label(RichText::new(tr("Removal includes all subkeys and values. Check that no other app needs these settings.")).color(danger()));
                 note(
                     ui,
                     "Unlatch verifies an encrypted backup before removal. Recovery restores values and subkeys with inherited permissions.",
                 );
                 ui.checkbox(
                     &mut self.acknowledged,
-                    "I checked the path and want to remove this key.",
+                    tr("I checked the path and want to remove this key."),
                 );
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -802,7 +881,10 @@ impl App {
                     "Encrypted registry backups",
                     r"%LOCALAPPDATA%\Unlatch\RegistryBackups",
                 );
-                ui.hyperlink_to("Source code and MIT license", env!("CARGO_PKG_REPOSITORY"));
+                ui.hyperlink_to(
+                    tr("Source code and MIT license"),
+                    env!("CARGO_PKG_REPOSITORY"),
+                );
                 ui.separator();
                 if button(ui, "Close", false).clicked() {
                     dismiss = true;
@@ -816,7 +898,7 @@ impl App {
                 );
                 ScrollArea::vertical().max_height(limit).show(ui, |ui| {
                     for warning in &self.catalog.warnings {
-                        ui.add(Label::new(warning).wrap().selectable(true));
+                        ui.add(Label::new(tr(warning)).wrap().selectable(true));
                     }
                 });
                 if button(ui, "Close", false).clicked() {
@@ -826,8 +908,12 @@ impl App {
             Dialog::Error(message) => {
                 heading(ui, "Couldn’t complete the action", 21.);
                 ScrollArea::vertical().max_height(limit).show(ui, |ui| {
-                    ui.add(Label::new(message).wrap().selectable(true));
+                    ui.add(Label::new(tr(message)).wrap().selectable(true));
                 });
+                if button(ui, "Preview bug report", false).clicked() {
+                    self.diagnostics(Some(message));
+                    dismiss = true;
+                }
                 if button(ui, "Close", false).clicked() {
                     dismiss = true;
                 }
@@ -843,7 +929,7 @@ fn field(ui: &mut Ui, key: &str, value: &str) {
     }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 3.;
-        ui.label(RichText::new(key).font(bold(13.)).color(MUTED));
+        ui.label(RichText::new(tr(key)).font(bold(13.)).color(muted()));
         ui.add(Label::new(value).wrap().selectable(true));
     });
 }

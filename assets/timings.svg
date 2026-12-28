@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="470" viewBox="0 0 1040 470" role="img">
 <title>Unlatch operation times</title>
-<desc>Filter 10,000 entries took 1.970 ms at the median and 2.340 ms at p95. List 135 installed apps took 12.234 ms at the median and 13.815 ms at p95. Quarantine a folder took 8.858 ms at the median and 14.435 ms at p95. Delete a quarantine copy took 17.270 ms at the median and 29.413 ms at p95. Back up and remove a key took 17.311 ms at the median and 19.227 ms at p95. Restore a key took 6.564 ms at the median and 7.135 ms at p95.</desc>
+<desc>Filter 10,000 entries took 6.373 ms at the median and 11.998 ms at p95. List 135 installed apps took 72.496 ms at the median and 97.999 ms at p95. Quarantine a folder took 33.656 ms at the median and 58.490 ms at p95. Delete a quarantine copy took 58.423 ms at the median and 97.913 ms at p95. Back up and remove a key took 27.744 ms at the median and 45.301 ms at p95. Restore a key took 20.836 ms at the median and 43.941 ms at p95.</desc>
 <g font-family="Segoe UI, Arial, sans-serif">
 <rect x="0" y="0" width="1040.00" height="470" rx="18" fill="#191e37"/>
 <text x="34" y="51" text-anchor="start" fill="#ffffff" font-size="29" font-weight="700">Unlatch operation times</text>
@@ -10,49 +10,49 @@
 <rect x="325.0" y="131" width="1.00" height="261" rx="0" fill="#39415f"/>
 <text x="325.0" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">0</text>
 <rect x="437.5" y="131" width="1.00" height="261" rx="0" fill="#39415f"/>
-<text x="437.5" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">10</text>
+<text x="437.5" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">25</text>
 <rect x="550.0" y="131" width="1.00" height="261" rx="0" fill="#39415f"/>
-<text x="550.0" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">20</text>
+<text x="550.0" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">50</text>
 <rect x="662.5" y="131" width="1.00" height="261" rx="0" fill="#39415f"/>
-<text x="662.5" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">30</text>
+<text x="662.5" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">75</text>
 <rect x="775.0" y="131" width="1.00" height="261" rx="0" fill="#39415f"/>
-<text x="775.0" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">40</text>
+<text x="775.0" y="119" text-anchor="middle" fill="#bec9e2" font-size="14" font-weight="400">100</text>
 <text x="34" y="157" text-anchor="start" fill="#ffffff" font-size="18" font-weight="500">Filter 10,000 entries</text>
-<rect x="325" y="150" width="26.32" height="2" rx="0" fill="#6f7da7"/>
-<rect x="325" y="144" width="22.16" height="14" rx="5" fill="#a79aff"/>
-<circle cx="351.32" cy="151" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
-<text x="880" y="157" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">1.970</text>
-<text x="1002" y="157" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">2.340</text>
+<rect x="325" y="150" width="53.99" height="2" rx="0" fill="#6f7da7"/>
+<rect x="325" y="144" width="28.68" height="14" rx="5" fill="#a79aff"/>
+<circle cx="378.99" cy="151" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
+<text x="880" y="157" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">6.373</text>
+<text x="1002" y="157" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">11.998</text>
 <text x="34" y="201" text-anchor="start" fill="#ffffff" font-size="18" font-weight="500">List 135 installed apps</text>
-<rect x="325" y="194" width="155.42" height="2" rx="0" fill="#6f7da7"/>
-<rect x="325" y="188" width="137.63" height="14" rx="5" fill="#a79aff"/>
-<circle cx="480.42" cy="195" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
-<text x="880" y="201" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">12.234</text>
-<text x="1002" y="201" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">13.815</text>
+<rect x="325" y="194" width="441.00" height="2" rx="0" fill="#6f7da7"/>
+<rect x="325" y="188" width="326.23" height="14" rx="5" fill="#a79aff"/>
+<circle cx="766.00" cy="195" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
+<text x="880" y="201" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">72.496</text>
+<text x="1002" y="201" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">97.999</text>
 <text x="34" y="245" text-anchor="start" fill="#ffffff" font-size="18" font-weight="500">Quarantine a folder</text>
-<rect x="325" y="238" width="162.39" height="2" rx="0" fill="#6f7da7"/>
-<rect x="325" y="232" width="99.65" height="14" rx="5" fill="#a79aff"/>
-<circle cx="487.39" cy="239" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
-<text x="880" y="245" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">8.858</text>
-<text x="1002" y="245" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">14.435</text>
+<rect x="325" y="238" width="263.20" height="2" rx="0" fill="#6f7da7"/>
+<rect x="325" y="232" width="151.45" height="14" rx="5" fill="#a79aff"/>
+<circle cx="588.20" cy="239" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
+<text x="880" y="245" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">33.656</text>
+<text x="1002" y="245" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">58.490</text>
 <text x="34" y="289" text-anchor="start" fill="#ffffff" font-size="18" font-weight="500">Delete a quarantine copy</text>
-<rect x="325" y="282" width="330.90" height="2" rx="0" fill="#6f7da7"/>
-<rect x="325" y="276" width="194.29" height="14" rx="5" fill="#a79aff"/>
-<circle cx="655.90" cy="283" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
-<text x="880" y="289" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">17.270</text>
-<text x="1002" y="289" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">29.413</text>
+<rect x="325" y="282" width="440.61" height="2" rx="0" fill="#6f7da7"/>
+<rect x="325" y="276" width="262.90" height="14" rx="5" fill="#a79aff"/>
+<circle cx="765.61" cy="283" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
+<text x="880" y="289" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">58.423</text>
+<text x="1002" y="289" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">97.913</text>
 <text x="34" y="333" text-anchor="start" fill="#ffffff" font-size="18" font-weight="500">Back up and remove a key</text>
-<rect x="325" y="326" width="216.30" height="2" rx="0" fill="#6f7da7"/>
-<rect x="325" y="320" width="194.75" height="14" rx="5" fill="#a79aff"/>
-<circle cx="541.30" cy="327" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
-<text x="880" y="333" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">17.311</text>
-<text x="1002" y="333" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">19.227</text>
+<rect x="325" y="326" width="203.85" height="2" rx="0" fill="#6f7da7"/>
+<rect x="325" y="320" width="124.85" height="14" rx="5" fill="#a79aff"/>
+<circle cx="528.85" cy="327" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
+<text x="880" y="333" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">27.744</text>
+<text x="1002" y="333" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">45.301</text>
 <text x="34" y="377" text-anchor="start" fill="#ffffff" font-size="18" font-weight="500">Restore a key</text>
-<rect x="325" y="370" width="80.27" height="2" rx="0" fill="#6f7da7"/>
-<rect x="325" y="364" width="73.84" height="14" rx="5" fill="#a79aff"/>
-<circle cx="405.27" cy="371" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
-<text x="880" y="377" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">6.564</text>
-<text x="1002" y="377" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">7.135</text>
+<rect x="325" y="370" width="197.73" height="2" rx="0" fill="#6f7da7"/>
+<rect x="325" y="364" width="93.76" height="14" rx="5" fill="#a79aff"/>
+<circle cx="522.73" cy="371" r="6" fill="#80ebcd" stroke="#191e37" stroke-width="2"/>
+<text x="880" y="377" text-anchor="end" fill="#a79aff" font-size="17" font-weight="600">20.836</text>
+<text x="1002" y="377" text-anchor="end" fill="#80ebcd" font-size="17" font-weight="600">43.941</text>
 <rect x="34" y="405" width="969.00" height="1" rx="0" fill="#39415f"/>
 <text x="34" y="441" text-anchor="start" fill="#bec9e2" font-size="17" font-weight="400">Folders contain 32 files totaling 1 MiB. Registry tests use three keys and four values. UI time is excluded.</text>
 </g>

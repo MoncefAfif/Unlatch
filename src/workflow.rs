@@ -1,0 +1,374 @@
+//! Batch jobs keep commands only in memory. Resume records can initiate a fresh
+//! read-only scan, never a vendor launch or an automatic cleanup.
+use crate::{App, Dialog, Done, Job, Program, history, inventory, preferences::Prefs, style::*};
+use egui::{Context, RichText, ScrollArea, Ui};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Pending {
+    id: String,
+    name: String,
+    publisher: String,
+}
+impl Pending {
+    pub(crate) fn matches(&self, app: &Program) -> bool {
+        self.id == app.id
+    }
+    fn from_app(p: &Program) -> Self {
+        Self {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            publisher: p.publisher.clone(),
+        }
+    }
+    pub(crate) fn target(&self) -> Program {
+        Program {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            publisher: self.publisher.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Flow {
+    pub selected: Vec<Program>,
+    pub pending: Vec<Pending>,
+    pub read_error: bool,
+    pub selecting: bool,
+    pub queue: VecDeque<Program>,
+    pub total: usize,
+    pub index: usize,
+    pub running: bool,
+    pub cancelled: bool,
+    pub active: String,
+    pub summary: Option<String>,
+}
+impl Flow {
+    pub fn load(&mut self) -> Result<(), String> {
+        if let Some(data) = history::read_local("resume.dat").map_err(|e| e.to_string())? {
+            let pending: Vec<Pending> =
+                serde_json::from_slice(&data).map_err(|_| "Invalid pending scans.")?;
+            if pending.len() > 500
+                || pending
+                    .iter()
+                    .any(|p| p.id.is_empty() || p.name.trim().is_empty())
+            {
+                return Err("Invalid scan entries.".into());
+            }
+            self.pending = pending;
+        }
+        Ok(())
+    }
+    fn save(&self, previous: &[Pending]) -> Result<(), String> {
+        if self.read_error {
+            return Err("Saved scan list is unreadable.".into());
+        }
+        if cfg!(any(test, feature = "preview")) {
+            return Ok(());
+        }
+        if self.pending.len() > 500 {
+            return Err("Dismiss some saved scans first.".into());
+        }
+        history::update_local("resume.dat", |raw| {
+            let disk: Vec<Pending> = raw
+                .as_deref()
+                .map(serde_json::from_slice)
+                .transpose()?
+                .unwrap_or_default();
+            if disk != previous {
+                return Err(std::io::Error::other(
+                    "Pending scans changed in another window. Reopen Unlatch and retry.",
+                ));
+            }
+            Ok(serde_json::to_vec(&self.pending)?)
+        })
+        .map_err(|e| e.to_string())
+    }
+    pub fn halt(&mut self) {
+        if self.running {
+            self.summary = Some(format!(
+                "Queue paused at {} of {}. Review the remaining apps before continuing.",
+                self.index, self.total
+            ));
+        }
+        self.running = false;
+        self.queue.clear();
+    }
+    fn ready(&self, prefs: &Prefs, current: &[Program]) -> bool {
+        !self.selected.is_empty()
+            && self.selected.iter().all(|p| {
+                !prefs.protected(p) && current.contains(p) && inventory::preview(p).is_ok()
+            })
+    }
+    fn begin(&mut self) -> Option<Program> {
+        self.queue = self.selected.iter().cloned().collect();
+        self.total = self.queue.len();
+        self.cancelled = false;
+        self.running = self.total > 0;
+        self.index = 1;
+        self.summary = None;
+        self.queue.pop_front()
+    }
+    fn next(&mut self, removed: bool) -> Option<Program> {
+        if !self.running {
+            return None;
+        }
+        if removed {
+            self.selected.retain(|p| p.id != self.active);
+        }
+        if !removed || self.cancelled {
+            self.halt();
+            return None;
+        }
+        if let Some(app) = self.queue.pop_front() {
+            self.index += 1;
+            return Some(app);
+        }
+        self.summary = Some(format!(
+            "{} of {} uninstallers finished. Review the remaining scans individually.",
+            self.index, self.total
+        ));
+        self.selecting = false;
+        self.running = false;
+        None
+    }
+    fn forget(&mut self, id: &str) -> Result<(), String> {
+        let old = self.pending.clone();
+        self.pending.retain(|x| x.id != id);
+        if let Err(e) = self.save(&old) {
+            self.pending = old;
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+impl App {
+    pub(crate) fn before_launch(&mut self, p: &Program) -> Result<(), String> {
+        if self.prefs.protected(p) || (!cfg!(test) && Prefs::local()?.protected(p)) {
+            return Err("This app is protected. Unlock it before uninstalling.".into());
+        }
+        if p.id.is_empty() || p.name.trim().is_empty() {
+            return Err("Missing application identity.".into());
+        }
+        let old = self.flow.pending.clone();
+        self.flow.pending.retain(|x| x.id != p.id);
+        self.flow.pending.insert(0, Pending::from_app(p));
+        self.flow.active = p.id.clone();
+        if let Err(e) = self.flow.save(&old) {
+            self.flow.pending = old;
+            return Err(format!("Cannot save the restart checkpoint. {e}"));
+        }
+        Ok(())
+    }
+    pub(crate) fn finish_launch(&mut self, ctx: &Context, result: &Result<Done, String>) -> bool {
+        let mut removed = false;
+        if let Ok(Done::Scanned(r, Some((apps, warnings)), _)) = result {
+            removed = r.blocked.is_none() && warnings.is_empty() && r.app.id == self.flow.active;
+            if removed && r.found.is_empty() && r.registry.is_empty() && r.warnings.is_empty() {
+                let _ = self.flow.forget(&r.app.id);
+            }
+            if self.flow.running {
+                self.set_apps(ctx, apps.clone());
+                self.catalog.warnings.clone_from(warnings);
+            }
+        }
+        if let Some(app) = self.flow.next(removed) {
+            self.start(ctx, Job::Uninstall(app));
+            return true;
+        }
+        false
+    }
+    pub(crate) fn pending_bar(&mut self, ui: &mut Ui) {
+        if let Some(msg) = &self.flow.summary {
+            let mut dismiss = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr(msg)).color(accent()));
+                dismiss = ui.small_button(tr("Dismiss")).clicked();
+            });
+            if dismiss {
+                self.flow.summary = None
+            }
+        }
+        if self.flow.pending.is_empty() {
+            return;
+        }
+        let mut resume = None;
+        let mut forget = None;
+        ui.horizontal(|ui| {
+            let n = self.flow.pending.len();
+            ui.label(
+                RichText::new(format!("{} ({})", tr("Pending scans"), n))
+                    .color(accent())
+                    .strong(),
+            );
+            let p = &self.flow.pending[0];
+            if n == 1 {
+                ui.add_sized(
+                    [(ui.available_width() - 232.).clamp(64., 280.), 22.],
+                    egui::Label::new(&p.name).truncate(),
+                )
+                .on_hover_text(&p.name);
+                if ui.small_button(tr("Resume scan")).clicked() {
+                    resume = Some(p.target())
+                }
+                if ui.small_button(tr("Dismiss")).clicked() {
+                    forget = Some(p.id.clone())
+                }
+            } else {
+                ui.menu_button(tr("Resume scan"), |ui| {
+                    ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                        for p in &self.flow.pending {
+                            ui.horizontal(|ui| {
+                                if ui.button(&p.name).on_hover_text(&p.id).clicked() {
+                                    resume = Some(p.target());
+                                    ui.close_menu()
+                                }
+                                if ui.small_button(tr("Dismiss")).clicked() {
+                                    forget = Some(p.id.clone());
+                                    ui.close_menu()
+                                }
+                            });
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(id) = forget
+            && let Err(e) = self.flow.forget(&id)
+        {
+            self.dialog = Some(Dialog::Error(e))
+        }
+        if let Some(p) = resume {
+            self.start(ui.ctx(), Job::Scan(p))
+        }
+        ui.add_space(4.);
+    }
+    pub(crate) fn batch_dialog(&mut self, ui: &mut Ui, limit: f32) -> bool {
+        heading(ui, "Review uninstall queue", 21.);
+        note(
+            ui,
+            "Review every command. Wizards run one at a time. A restart, cancellation or incomplete removal stops the queue. Cleanup always needs separate approval.",
+        );
+        let ready = self.flow.ready(&self.prefs, &self.catalog.apps);
+        let mut drop = None;
+        ScrollArea::vertical()
+            .max_height((limit - 40.).max(90.))
+            .show(ui, |ui| {
+                for (i, app) in self.flow.selected.iter().enumerate() {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("{}. {}", i + 1, app.name));
+                        if ui.small_button(tr("Remove from queue")).clicked() {
+                            drop = Some(i)
+                        }
+                    });
+                    if self.prefs.protected(app) || !self.catalog.apps.contains(app) {
+                        ui.colored_label(danger(), tr("Protected or changed. Remove from queue."));
+                    } else {
+                        match inventory::preview(app) {
+                            Ok(cmd) => {
+                                ui.add(egui::Label::new(cmd).wrap().selectable(true));
+                            }
+                            Err(e) => {
+                                ui.colored_label(danger(), tr(&e));
+                            }
+                        }
+                    }
+                }
+            });
+        if let Some(i) = drop {
+            self.flow.selected.remove(i);
+        }
+        let mut dismiss = self.flow.selected.is_empty();
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "Cancel", false).clicked() {
+                dismiss = true
+            }
+            ui.add_enabled_ui(ready && !dismiss, |ui| {
+                if button(ui, "Start queue", true).clicked()
+                    && let Some(app) = self.flow.begin()
+                {
+                    dismiss = true;
+                    self.start(ui.ctx(), Job::Uninstall(app));
+                }
+            });
+        });
+        dismiss
+    }
+}
+pub(crate) fn timeline(ui: &mut Ui, current: usize) {
+    ui.horizontal_wrapped(|ui| {
+        for (i, label) in ["Review", "Uninstall", "Scan", "Recovery"]
+            .iter()
+            .enumerate()
+        {
+            if i > 0 {
+                ui.colored_label(muted(), "›");
+            }
+            let color = match i.cmp(&current) {
+                std::cmp::Ordering::Equal => accent(),
+                std::cmp::Ordering::Less => green(),
+                _ => muted(),
+            };
+            ui.label(RichText::new(tr(label)).color(color).strong());
+        }
+    });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app(id: &str) -> Program {
+        Program {
+            id: id.into(),
+            name: id.into(),
+            command: "private command".into(),
+            icon: "private icon".into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn resume_record_never_stores_commands() {
+        let a = app("app");
+        let p = Pending::from_app(&a);
+        let body = serde_json::to_string(&p).unwrap();
+        assert!(!body.contains("private"));
+        assert!(p.target().command.is_empty());
+        assert!(
+            serde_json::from_str::<Pending>(
+                r#"{"id":"x","name":"x","publisher":"","command":"no"}"#
+            )
+            .is_err()
+        )
+    }
+    #[test]
+    fn batch_runs_in_review_order_and_pauses_on_restart() {
+        let mut f = Flow {
+            selected: vec![app("a"), app("b"), app("c")],
+            ..Default::default()
+        };
+        f.active = f.begin().unwrap().id;
+        assert_eq!(f.active, "a");
+        f.active = f.next(true).unwrap().id;
+        assert_eq!(f.active, "b");
+        assert!(f.next(false).is_none());
+        assert!(!f.running);
+        assert_eq!(f.selected.len(), 2);
+        assert!(f.queue.is_empty());
+    }
+    #[test]
+    fn cancellation_does_not_start_the_next_app() {
+        let mut f = Flow {
+            selected: vec![app("one"), app("two")],
+            ..Default::default()
+        };
+        f.active = f.begin().unwrap().id;
+        f.cancelled = true;
+        assert!(f.next(true).is_none());
+        assert!(!f.running);
+    }
+}

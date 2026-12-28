@@ -1,22 +1,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cleanup;
+mod cli;
 mod desktop;
+mod extras;
 mod history;
+mod i18n;
 mod icon_cache;
 mod icons;
 mod inventory;
 #[cfg(test)]
 mod metrics;
 mod model;
+mod monitor;
 mod paint;
+mod preferences;
 #[cfg(feature = "preview")]
 mod preview;
+mod recovery_tools;
 mod registry;
 mod style;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
+mod updates;
+mod windows_tools;
+mod workflow;
 
 use cleanup::Backup;
 use egui::{Context, TextureHandle};
@@ -33,6 +42,9 @@ use std::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().len() > 1 {
+        std::process::exit(cli::entry());
+    }
     desktop::run()
 }
 
@@ -43,6 +55,10 @@ enum Page {
     Leftovers,
     Recovery,
     History,
+    Dashboard,
+    Windows,
+    Monitor,
+    Settings,
 }
 
 enum Dialog {
@@ -54,6 +70,10 @@ enum Dialog {
     RemoveKey(registry::Item),
     RestoreKey(registry::Backup),
     ClearHistory,
+    RestoreGroup,
+    Batch,
+    Diagnostic(String),
+    ClearSnapshot,
     InventoryWarnings,
     About,
     Error(String),
@@ -84,6 +104,11 @@ struct App {
     history: Vec<history::Event>,
     history_query: String,
     history_failed: bool,
+    prefs: preferences::Prefs,
+    flow: workflow::Flow,
+    extras: extras::Tools,
+    win: windows_tools::WindowsTools,
+    recovery_tools: recovery_tools::Tools,
     scan_stale: bool,
     acknowledged: bool,
     reset_scroll: bool,
@@ -116,6 +141,11 @@ impl App {
             history: vec![],
             history_query: String::new(),
             history_failed: false,
+            prefs: Default::default(),
+            flow: Default::default(),
+            win: Default::default(),
+            recovery_tools: Default::default(),
+            extras: Default::default(),
             scan_stale: false,
             acknowledged: false,
             reset_scroll: true,
@@ -124,6 +154,7 @@ impl App {
         };
         #[cfg(feature = "preview")]
         {
+            app.prefs.theme = style::Theme::Light;
             let mut samples = preview::samples();
             let removed = samples.remove(0);
             app.target = removed.name.clone();
@@ -140,19 +171,30 @@ impl App {
             app.recovery_items.registry.push(registry::example());
             app.history = preview::history();
         }
-        #[cfg(not(feature = "preview"))]
-        app.start(ctx, Job::Refresh);
+        if !cfg!(feature = "preview") {
+            app.start(ctx, Job::Refresh);
+            if !cfg!(test) {
+                app.load_workspace();
+            }
+        }
         app
     }
 
     fn start(&mut self, ctx: &Context, job: Job) {
-        if self.task.is_some() {
+        if self.task.is_some() || self.windows_busy() {
             return;
         }
         if cfg!(feature = "preview") {
             self.dialog = Some(Dialog::Error(
                 "Sample mode cannot interact with installed programs.".into(),
             ));
+            return;
+        }
+        if let Job::Uninstall(ref app) = job
+            && let Err(reason) = self.before_launch(app)
+        {
+            self.flow.halt();
+            self.dialog = Some(Dialog::Error(reason));
             return;
         }
         self.notice = None;
@@ -164,6 +206,8 @@ impl App {
             self.history_failed = false;
         }
         let label = job.label();
+        self.extras.last_operation = label;
+        self.extras.auxiliary = matches!(job, Job::Extra(_));
         let (tx, result) = mpsc::channel();
         let repaint = ctx.clone();
         thread::spawn(move || {
@@ -201,10 +245,18 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => Err("Background task disconnected.".into()),
         };
         let writing = task.writing;
-        let refreshing_apps = self.page == Page::Installed && !writing && task.wait.is_none();
+        let uninstalling = task.wait.is_some();
+        let refreshing_apps = self.page == Page::Installed && !writing && !uninstalling;
         self.task = None;
+        if uninstalling && self.finish_launch(ctx, &result) {
+            return;
+        }
         match result {
             Err(e) => {
+                if self.extras.auxiliary {
+                    self.dialog = Some(Dialog::Error(e));
+                    return;
+                }
                 if self.page == Page::History {
                     // Clear never pre-emptively removes visible rows. A failed
                     // clear must preserve both a readable list and an existing
@@ -240,6 +292,8 @@ impl App {
                 self.notice = status;
             }
             Ok(Done::Backups(entries)) => self.recovery_items = entries,
+            Ok(Done::RecoveryTool(outcome)) => self.recovery_result(ctx, outcome),
+            Ok(Done::Extra(outcome)) => self.extra_result(*outcome),
             Ok(Done::History(events, notice)) => {
                 self.history = events;
                 self.history_failed = false;
@@ -255,7 +309,24 @@ impl App {
     }
 
     fn update(&mut self, ctx: &Context) {
+        style::apply(ctx, self.prefs.theme, self.prefs.language);
+        self.windows_receive(ctx);
         self.receive(ctx);
+        if !cfg!(feature = "preview")
+            && self.task.is_none()
+            && self.dialog.is_none()
+            && !self.windows_busy()
+            && let Some(path) = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .first()
+                    .and_then(|file| file.path.clone())
+            })
+        {
+            self.dropped_executable(ctx, path);
+        }
+        self.check_updates_on_request(ctx);
         self.draw(ctx);
+        self.dispatch_recovery_tool(ctx);
     }
 }

@@ -297,7 +297,7 @@ int wmain(int argc,wchar_t** argv) {
     output=_fdopen(_open_osfhandle((intptr_t)copy,0),"wt");
     if(!output)return 1;
     try {
-        verify(exe(false),"60f4eab2dc6aa378a798f8204c095192feb5ad86aecce1b8332e0225532df2e5");
+        verify(exe(false),"d9667b6e063b7cf5f5e63eed68b2126b0cc361698610dc5633ff3c42af93a558");
         if(pair){
             verify(exe(true),"8d1af75dc31437cc4b8e78ceb7512685cc4f14d81b9854b658b805bd379377f5");
             verify(root+L"RevoUninstaller_Portable\\x64\\RevoSrp.exe","10c7163dcde61ae176d68130b2665be75f61aede5638b84734648f93563b36c8");

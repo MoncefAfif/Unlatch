@@ -1,5 +1,6 @@
 //! Exact-name cleanup only. The UI receives counts and a fingerprint, never
 //! the registry value data. Both cleanup and restore recheck their inputs.
+pub(crate) mod registration;
 mod tree;
 pub(crate) mod vault;
 

@@ -163,6 +163,10 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
         Page::Leftovers => "assets/leftovers.png",
         Page::Recovery => "assets/recovery.png",
         Page::History => "assets/history.png",
+        Page::Dashboard => "assets/dashboard.png",
+        Page::Settings => "assets/settings.png",
+        Page::Monitor => "assets/monitor.png",
+        Page::Windows => "assets/windows-tools.png",
     };
     let mut png = png::Encoder::new(File::create(path).unwrap(), size[0] as u32, size[1] as u32);
     png.set_color(png::ColorType::Rgb);
@@ -180,7 +184,14 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
         Page::Installed => Page::Leftovers,
         Page::Leftovers => Page::Recovery,
         Page::Recovery => Page::History,
-        Page::History => return true,
+        Page::History => {
+            app.prefs.theme = crate::style::Theme::Dark;
+            Page::Dashboard
+        }
+        Page::Dashboard => Page::Settings,
+        Page::Settings => Page::Monitor,
+        Page::Monitor => Page::Windows,
+        Page::Windows => return true,
     };
     false
 }

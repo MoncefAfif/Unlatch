@@ -1,0 +1,484 @@
+use super::{
+    paths,
+    windows::{self, Package, Signature},
+};
+use crate::{
+    App, Dialog, Page, history,
+    inventory::{self, Program},
+    model::Job,
+    preferences::Prefs,
+    registry::registration::{self, Backup, Candidate, Report},
+    style::*,
+};
+use egui::{Context, Label, RichText, ScrollArea, Sense, Ui, vec2};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+};
+
+#[derive(Clone, Copy, Default, Eq, PartialEq, Hash)]
+enum Pane {
+    #[default]
+    Store,
+    Broken,
+    Point,
+    Inspect,
+}
+
+#[derive(Clone)]
+enum Change {
+    Remove(Package),
+    Repair(Candidate),
+    Restore(Backup),
+    Point,
+}
+
+impl Change {
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Remove(_) => "Remove Store app",
+            Self::Repair(_) => "Back up and remove entry",
+            Self::Restore(_) => "Restore entry",
+            Self::Point => "Create restore point",
+        }
+    }
+
+    fn run(self) -> Result<Outcome, String> {
+        // A second Unlatch window may have locked the app during review.
+        if !matches!(self, Self::Point) && !self.allowed(&Prefs::local()?) {
+            return Err("This app is protected. Unlock it before making changes.".into());
+        }
+        let (app, detail) = match &self {
+            Self::Remove(p) => (&p.name[..], &p.full[..]),
+            Self::Repair(c) => (&c.program.name[..], &c.program.id[..]),
+            Self::Restore(b) => (&b.name[..], &b.registration[..]),
+            Self::Point => ("Windows", "System Protection"),
+        };
+        let result = match &self {
+            Self::Remove(p) => windows::remove(p).map(|()| Outcome::Removed(p.family.clone())),
+            Self::Repair(c) => registration::remove(c)
+                .map(|()| Outcome::Repaired(registration::scan()))
+                .map_err(|e| e.to_string()),
+            Self::Restore(b) => registration::restore(b)
+                .map(|()| Outcome::Restored(registration::scan()))
+                .map_err(|e| e.to_string()),
+            Self::Point => windows::restore_point().map(Outcome::Point),
+        };
+        let logged = history::record(app, self.action(), detail, result.is_ok());
+        if logged.is_err() {
+            return result.map(|out| Outcome::Unlogged(Box::new(out)));
+        }
+        result
+    }
+
+    fn allowed(&self, prefs: &Prefs) -> bool {
+        match self {
+            Self::Remove(p) => !prefs.protected_id(&p.family),
+            Self::Repair(c) => !prefs.protected(&c.program),
+            Self::Restore(b) => !prefs.protected_id(&b.registration),
+            Self::Point => true,
+        }
+    }
+}
+
+enum Outcome {
+    Store(Vec<Package>),
+    Scanned(Report),
+    Identified(Program),
+    Checked(Signature),
+    Removed(String),
+    Repaired(Report),
+    Restored(Report),
+    Point(String),
+    Unlogged(Box<Self>),
+}
+
+#[derive(Default)]
+pub(crate) struct WindowsTools {
+    pane: Pane,
+    task: Option<Receiver<Result<Outcome, String>>>,
+    confirm: Option<Change>,
+    store: Option<Vec<Package>>,
+    query: String,
+    report: Option<Report>,
+    inspected: Option<Program>,
+    signature: Option<Signature>,
+    return_to: Option<Program>,
+    point: Option<String>,
+}
+
+fn text(ui: &mut Ui, line: &str) {
+    ui.add(
+        Label::new(RichText::new(line).color(ink()))
+            .wrap()
+            .selectable(true),
+    );
+}
+
+impl App {
+    pub(crate) fn windows_busy(&self) -> bool {
+        self.win.task.is_some()
+    }
+
+    fn windows_start(
+        &mut self,
+        ctx: &Context,
+        op: impl FnOnce() -> Result<Outcome, String> + Send + 'static,
+    ) {
+        if self.windows_busy() || self.task.is_some() || cfg!(feature = "preview") {
+            return;
+        }
+        self.notice = None;
+        let (tx, rx) = mpsc::channel();
+        self.win.task = Some(rx);
+        let repaint = ctx.clone();
+        thread::spawn(move || {
+            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(op))
+                .unwrap_or_else(|_|Err("The background operation stopped unexpectedly. Refresh to check its status.".into()));
+            let _ = tx.send(result);
+            repaint.request_repaint();
+        });
+    }
+
+    pub(crate) fn windows_receive(&mut self, ctx: &Context) {
+        let Some(rx) = &self.win.task else { return };
+        let result = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Background task disconnected.".into()),
+            Ok(result) => result,
+        };
+        self.win.task = None;
+        match result {
+            Err(e) => self.dialog = Some(Dialog::Error(e)),
+            Ok(out) => self.windows_result(ctx, out),
+        }
+    }
+
+    fn windows_result(&mut self, ctx: &Context, out: Outcome) {
+        match out {
+            Outcome::Store(packages) => self.win.store = Some(packages),
+            Outcome::Scanned(report) => self.win.report = Some(report),
+            Outcome::Identified(app) => self.win.inspected = Some(app),
+            Outcome::Checked(sig) => self.win.signature = Some(sig),
+            Outcome::Point(label) => {
+                self.win.point = Some(label);
+                self.notice = Some("Restore point created and verified.".into());
+            }
+            Outcome::Removed(family) => {
+                if let Some(entries) = &mut self.win.store {
+                    entries.retain(|p| p.family != family)
+                }
+                self.notice = Some("Store app removed for this user.".into());
+            }
+            Outcome::Unlogged(inner) => {
+                self.windows_result(ctx, *inner);
+                self.dialog = Some(Dialog::Error(
+                    "Change completed, but the history entry could not be saved.".into(),
+                ));
+            }
+            Outcome::Repaired(report) | Outcome::Restored(report) => {
+                self.win.report = Some(report);
+                self.win.inspected = None;
+                self.win.signature = None;
+                self.scan_stale = self.scan.is_some();
+                self.start(ctx, Job::Refresh);
+                self.notice = Some("Registration updated. The encrypted backup was kept.".into());
+            }
+        }
+    }
+
+    fn windows_open(&mut self, pane: Pane) {
+        self.page = Page::Windows;
+        self.dialog = None;
+        self.notice = None;
+        self.win.confirm = None;
+        self.win.pane = pane;
+    }
+
+    pub(crate) fn windows_refresh(&mut self, ctx: &Context) {
+        if self.windows_busy() || self.task.is_some() {
+            return;
+        }
+        self.win.confirm = None;
+        match self.win.pane {
+            Pane::Store => self.windows_start(ctx, || windows::packages().map(Outcome::Store)),
+            Pane::Broken => self.windows_start(ctx, || Ok(Outcome::Scanned(registration::scan()))),
+            Pane::Inspect => {
+                if let Some(app) = self.win.inspected.clone() {
+                    self.inspect_program(ctx, app)
+                }
+            }
+            Pane::Point => (),
+        }
+    }
+
+    pub(crate) fn restore_point(&mut self, _ctx: &Context, app: Program) {
+        self.windows_open(Pane::Point);
+        self.win.return_to = Some(app);
+        self.win.point = None;
+        self.win.confirm = Some(Change::Point);
+    }
+
+    pub(crate) fn inspect_program(&mut self, ctx: &Context, app: Program) {
+        self.windows_open(Pane::Inspect);
+        self.win.inspected = Some(app.clone());
+        self.win.signature = None;
+        self.windows_start(ctx, move || windows::signature(&app).map(Outcome::Checked));
+    }
+
+    pub(crate) fn dropped_executable(&mut self, ctx: &Context, path: PathBuf) {
+        self.windows_open(Pane::Inspect);
+        self.win.inspected = None;
+        self.win.signature = None;
+        self.windows_start(ctx, move || paths::identify(&path).map(Outcome::Identified));
+    }
+
+    pub(crate) fn windows_page(&mut self, ctx: &Context, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (pane, label) in [
+                (Pane::Store, "Store apps"),
+                (Pane::Broken, "Broken entries"),
+                (Pane::Point, "Restore point"),
+                (Pane::Inspect, "Inspection"),
+            ] {
+                if button(ui, label, self.win.pane == pane).clicked() {
+                    self.windows_open(pane);
+                    self.win.return_to = None;
+                }
+            }
+        });
+        ui.add_space(12.);
+        if self.windows_busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                note(ui, "Checking Windows…");
+            });
+            return;
+        }
+        if cfg!(feature = "preview") {
+            ui.disable()
+        }
+        ScrollArea::vertical()
+            .id_salt(("windows", self.win.pane, self.win.confirm.is_some()))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                if let Some(change) = self.win.confirm.clone() {
+                    self.windows_confirm(ctx, ui, change);
+                    return;
+                }
+                match self.win.pane {
+                    Pane::Store => self.store_page(ctx, ui),
+                    Pane::Broken => self.registrations_page(ctx, ui),
+                    Pane::Point => self.point_page(ui),
+                    Pane::Inspect => self.inspect_page(ctx, ui),
+                }
+            });
+    }
+
+    fn windows_confirm(&mut self, ctx: &Context, ui: &mut Ui, change: Change) {
+        card().show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            heading(ui,change.action(),20.);
+            ui.add_space(8.);
+            match &change{
+                Change::Remove(p)=>{
+                    text(ui,&p.full);
+                    note(ui,"This removes the app and may delete its local data for this user. Unlatch cannot undo this.");
+                },
+                Change::Repair(c)=>{
+                    text(ui,&c.program.name);
+                    text(ui,&c.program.id);
+                    text(ui,&c.missing);
+                    note(ui,"Removing a listing does not uninstall the program or delete files.");
+                    note(ui,"An encrypted backup will be saved first. Use Registration backups to restore this entry.");
+                },
+                Change::Restore(b)=>{
+                    text(ui,&b.name);
+                    text(ui,&b.registration);
+                    text(ui,&b.id);
+                    note(ui,"An existing entry will never be overwritten. This does not reinstall the program.");
+                },
+                Change::Point=>{
+                    if let Some(p)=&self.win.return_to{text(ui,&p.name)}
+                    note(ui,"Windows may require administrator access and System Protection. A restore point is not a file backup.");
+                    note(ui,"Windows may limit restore points to one every 24 hours.");
+                },
+            }
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui|{
+                if button(ui,"Cancel",false).clicked(){self.win.confirm=None}
+                if change.allowed(&self.prefs) && button(ui,change.action(),true).clicked(){
+                    self.win.confirm=None;
+                    self.windows_start(ctx,move ||change.run());
+                }
+            });
+        });
+    }
+
+    fn store_page(&mut self, ctx: &Context, ui: &mut Ui) {
+        #[cfg(feature = "preview")]
+        self.win.store.get_or_insert_with(|| {
+            [
+                ("BlueCove.PhotoStudio", "3.2.5.0", "b1uec0ve5ampl"),
+                ("Northwind.Notes", "1.8.2.0", "n0r7hwind5amp"),
+                ("PineHarbor.Music", "4.0.1.0", "pineharb0r591"),
+            ]
+            .into_iter()
+            .map(|(name, version, publisher)| Package {
+                name: name.into(),
+                version: version.into(),
+                full: format!("{name}_{version}_x64__{publisher}"),
+                family: format!("{name}_{publisher}"),
+            })
+            .collect()
+        });
+        note(
+            ui,
+            "Current user only. Frameworks, protected components and system packages are excluded.",
+        );
+        ui.add_space(8.);
+        if button(ui, "Read Store apps", true).clicked() {
+            self.windows_refresh(ctx)
+        }
+        let Some(apps) = &self.win.store else { return };
+        ui.add_space(8.);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
+        search_input(ui, rect, &mut self.win.query, "Search Store apps", false);
+        let query = self.win.query.trim().to_lowercase();
+        let mut lock = None;
+        let mut count = 0;
+        for app in apps
+            .iter()
+            .filter(|a| a.full.to_lowercase().contains(&query))
+        {
+            count += 1;
+            let locked = self.prefs.protected_id(&app.family);
+            ui.add_space(8.);
+            card().inner_margin(12).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                raw_heading(ui, &app.name, 16.);
+                text(ui, &app.full);
+                ui.horizontal_wrapped(|ui| {
+                    if button(ui, if locked { "Unlock" } else { "Lock" }, false).clicked() {
+                        lock = Some(app.family.clone())
+                    }
+                    if !locked && button(ui, "Review removal", false).clicked() {
+                        self.win.confirm = Some(Change::Remove(app.clone()))
+                    }
+                });
+            });
+        }
+        if count == 0 {
+            note(ui, "No matching Store apps.")
+        }
+        if let Some(id) = lock {
+            self.toggle_lock(&id)
+        }
+    }
+
+    fn registrations_page(&mut self, ctx: &Context, ui: &mut Ui) {
+        note(
+            ui,
+            "Only current-user registrations with a missing local uninstaller are eligible.",
+        );
+        ui.add_space(8.);
+        if button(ui, "Scan registrations", true).clicked() {
+            self.windows_refresh(ctx)
+        }
+        let Some(report) = &self.win.report else {
+            return;
+        };
+        for warning in &report.warnings {
+            ui.colored_label(danger(), warning);
+        }
+        ui.add_space(12.);
+        heading(ui, "Missing uninstallers", 18.);
+        if report.entries.is_empty() {
+            note(ui, "No eligible entries found.")
+        }
+        for c in &report.entries {
+            card().inner_margin(12).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                raw_heading(ui, &c.program.name, 16.);
+                text(ui, &c.missing);
+                if self.prefs.protected(&c.program) {
+                    note(ui, "Locked")
+                } else if button(ui, "Review removal", false).clicked() {
+                    self.win.confirm = Some(Change::Repair(c.clone()))
+                }
+            });
+        }
+        ui.add_space(12.);
+        heading(ui, "Registration backups", 18.);
+        if report.backups.is_empty() {
+            note(ui, "No registration backups.")
+        }
+        for b in &report.backups {
+            card().inner_margin(12).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                raw_heading(ui, &b.name, 16.);
+                text(ui, &b.registration);
+                text(ui, &b.id);
+                if self.prefs.protected_id(&b.registration) {
+                    note(ui, "Locked")
+                } else if button(ui, "Review restore", false).clicked() {
+                    self.win.confirm = Some(Change::Restore(b.clone()))
+                }
+            });
+        }
+    }
+
+    fn point_page(&mut self, ui: &mut Ui) {
+        card().show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            heading(ui,"Restore point",20.);
+            note(ui,"Windows may require administrator access and System Protection. A restore point is not a file backup.");
+            if let Some(label)=&self.win.point{text(ui,label)}
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui|{
+                if button(ui,"Create restore point",true).clicked(){self.win.confirm=Some(Change::Point)}
+                if self.win.return_to.is_some() && button(ui,"Back to uninstall",false).clicked(){
+                    self.dialog=self.win.return_to.take().map(Dialog::Uninstall);
+                    self.page=Page::Installed;
+                }
+            });
+        });
+    }
+
+    fn inspect_page(&mut self, ctx: &Context, ui: &mut Ui) {
+        note(
+            ui,
+            "Drag a local .exe or .lnk here to find its installed desktop app.",
+        );
+        let Some(app) = self.win.inspected.clone() else {
+            return;
+        };
+        ui.add_space(8.);
+        card().show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            raw_heading(ui,&app.name,20.);
+            text(ui,&app.id);
+            ui.add_space(8.);
+            heading(ui,"Uninstaller signature",16.);
+            if let Ok(path)=inventory::executable(&app){
+                text(ui,&path);
+                if path.to_ascii_lowercase().ends_with(r"\msiexec.exe"){
+                    note(ui,"This signature covers Windows Installer only. It does not verify the installed product.");
+                }
+            }
+            if let Some(sig)=&self.win.signature{
+                let color=if sig.status=="Valid"{green()}else{danger()};
+                ui.colored_label(color,&sig.status);
+                if !sig.publisher.is_empty(){text(ui,&sig.publisher)}
+                note(ui,"A valid signature does not guarantee that the file is safe.");
+            }
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui|{
+                if button(ui,"App details",false).clicked(){self.dialog=Some(Dialog::Details(app.clone()))}
+                if button(ui,"Check signature",true).clicked(){self.inspect_program(ctx,app)}
+            });
+        });
+    }
+}

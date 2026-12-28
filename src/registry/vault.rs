@@ -32,6 +32,7 @@ const MAX_SEALED: usize = MAX_PLAIN + 64 * 1024;
 
 pub(super) struct Vault {
     local: PathBuf,
+    registrations: bool,
     // A file handle alone would not protect against renaming a parent.
     pinned_parents: OnceLock<Vec<File>>,
 }
@@ -56,6 +57,12 @@ impl Vault {
         Self::new(known_folder(CSIDL_LOCAL_APPDATA)?)
     }
 
+    pub(super) fn registrations() -> io::Result<Self> {
+        let mut vault = Self::current()?;
+        vault.registrations = true;
+        Ok(vault)
+    }
+
     fn new(local: PathBuf) -> io::Result<Self> {
         let root: Vec<u16> = local
             .ancestors()
@@ -77,12 +84,17 @@ impl Vault {
         }
         Ok(Self {
             local,
+            registrations: false,
             pinned_parents: OnceLock::new(),
         })
     }
 
     pub(super) fn directory(&self) -> PathBuf {
-        self.local.join("Unlatch").join("RegistryBackups")
+        self.local.join("Unlatch").join(if self.registrations {
+            "RegistrationBackups"
+        } else {
+            "RegistryBackups"
+        })
     }
 
     fn path(&self, id: &str) -> io::Result<PathBuf> {
@@ -131,7 +143,7 @@ impl Vault {
     pub(super) fn save(&self, id: &str, data: &[u8]) -> io::Result<()> {
         let path = self.path(id)?;
         check_size(data.len() as u64, MAX_PLAIN)?;
-        let encrypted = dpapi(id, data, true)?;
+        let encrypted = self.dpapi(id, data, true)?;
         let _parents = guard_path(&self.local)?;
         let _unlatch = ensure_directory(&self.local.join("Unlatch"))?;
         let _backups = ensure_directory(&self.directory())?;
@@ -173,7 +185,7 @@ impl Vault {
         check_size(meta.len(), MAX_SEALED)?;
         let mut encrypted = vec![0; meta.len() as usize];
         (&file).read_exact(&mut encrypted)?;
-        let plain = dpapi(id, &encrypted, false).map_err(|_| {
+        let plain = self.dpapi(id, &encrypted, false).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData,
                 "Windows could not decrypt this backup. Check the file and original Windows account.")
         })?;
@@ -204,9 +216,15 @@ fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
     }
 }
 
-fn dpapi(id: &str, data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
-    let context = format!("Unlatch.RegistryBackup.v1/{id}");
-    crypt(&context, data, protect)
+impl Vault {
+    fn dpapi(&self, id: &str, data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+        let kind = if self.registrations {
+            "RegistrationBackup"
+        } else {
+            "RegistryBackup"
+        };
+        crypt(&format!("Unlatch.{kind}.v1/{id}"), data, protect)
+    }
 }
 
 pub(crate) fn crypt(context: &str, data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
@@ -302,6 +320,24 @@ pub(super) mod tests {
             drop(pinned);
             vault.save(LATER, DATA).unwrap();
             assert_eq!(vault.ids().unwrap(), [LATER, ID]);
+        });
+    }
+
+    #[test]
+    fn registration_and_leftover_backups_are_isolated() {
+        fixture(|vault| {
+            let mut registrations = Vault::new(vault.local.clone()).unwrap();
+            registrations.registrations = true;
+            vault.save(ID, DATA).unwrap();
+            assert_eq!(
+                registrations.read(ID).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            registrations.save(ID, b"registration fixture").unwrap();
+            assert_eq!(registrations.read(ID).unwrap(), b"registration fixture");
+            fs::copy(vault.path(ID).unwrap(), registrations.path(ID).unwrap()).unwrap();
+            assert!(registrations.read(ID).is_err());
+            assert_eq!(vault.read(ID).unwrap(), DATA);
         });
     }
 

@@ -309,7 +309,7 @@ fn registrations(mut purpose: Purpose<'_>) -> Result<Vec<Program>, String> {
     Ok(programs)
 }
 
-fn system_directory() -> Result<String, String> {
+pub(crate) fn system_directory() -> Result<String, String> {
     let mut buf = vec![0; 32768];
     // SAFETY: buf is writable for its full reported capacity.
     let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
@@ -474,6 +474,33 @@ pub fn preview(program: &Program) -> Result<String, String> {
     Ok(format!("\"{}\" {}", launch.exe, launch.args)
         .trim_end()
         .to_owned())
+}
+
+pub(crate) fn executable(program: &Program) -> Result<String, String> {
+    Launch::parse(program, &system_directory()?).map(|launch| launch.exe)
+}
+
+pub(crate) fn stale_registration(key: &RegKey, expected: &Program) -> bool {
+    // Never offer updates, MSI-managed products or child components for repair.
+    // Malformed protection flags are not evidence of a removable listing.
+    for name in ["NoRemove", "SystemComponent", "WindowsInstaller"] {
+        if !matches!(optional(key.get_value::<u32, _>(name)), Ok(None | Some(0))) {
+            return false;
+        }
+    }
+    if [
+        "ParentKeyName",
+        "ParentDisplayName",
+        "ReleaseType",
+        "QuietUninstallString",
+    ]
+    .iter()
+    .any(|name| !string_value(key, name).is_ok_and(|s| s.is_empty()))
+    {
+        return false;
+    }
+    matches!(entry(key, expected.id.clone(), true, expected.is_32bit, &mut Purpose::Verify),
+        Ok(Some(current)) if current == *expected && !current.hidden)
 }
 
 pub fn open_settings() -> Result<(), String> {
@@ -786,6 +813,38 @@ mod tests {
         test(&key);
         drop(key);
         tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn stale_repair_rejects_hidden_changed_or_managed_entries() {
+        with_registration(|key| {
+            key.set_value("DisplayName", &"Example").unwrap();
+            key.set_value("UninstallString", &r#""C:\Example\fixture.exe" /remove"#)
+                .unwrap();
+            let p = entry(key, "Fixture".into(), true, false, &mut Purpose::Verify)
+                .unwrap()
+                .unwrap();
+            assert!(stale_registration(key, &p));
+            for flag in ["SystemComponent", "NoRemove", "WindowsInstaller"] {
+                key.set_value(flag, &1u32).unwrap();
+                assert!(!stale_registration(key, &p));
+                key.set_value(flag, &"0").unwrap();
+                assert!(!stale_registration(key, &p));
+                key.delete_value(flag).unwrap();
+            }
+            for flag in [
+                "QuietUninstallString",
+                "ParentDisplayName",
+                "ParentKeyName",
+                "ReleaseType",
+                "Publisher",
+            ] {
+                key.set_value(flag, &"Other").unwrap();
+                assert!(!stale_registration(key, &p));
+                key.delete_value(flag).unwrap();
+            }
+            assert!(stale_registration(key, &p));
+        });
     }
 
     #[test]

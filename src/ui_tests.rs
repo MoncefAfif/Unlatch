@@ -360,7 +360,68 @@ fn uninstaller_timeout_can_be_extended_or_stopped() {
     assert!(!flag.load(std::sync::atomic::Ordering::Relaxed));
     assert!(h.label("Keep waiting").is_none());
     h.click_label("Stop waiting");
+    assert!(h.app.flow.cancelled);
     assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+fn queue_requires_review_and_supports_cancel_without_launch() {
+    let mut h = Harness::new();
+    h.click_label("Batch uninstall");
+    assert!(h.app.flow.selecting);
+    h.click_label("Select");
+    assert_eq!(h.app.flow.selected.len(), 1);
+    h.click_label("Review queue");
+    assert!(matches!(h.app.dialog, Some(Dialog::Batch)));
+    assert!(h.app.task.is_none());
+    h.click_label("Cancel");
+    assert!(h.app.dialog.is_none());
+    assert!(h.app.task.is_none());
+    h.click_label("Exit batch");
+    assert!(h.app.flow.selected.is_empty());
+}
+
+#[test]
+fn protected_rows_cannot_launch_or_join_batch() {
+    let mut h = Harness::new();
+    h.app.prefs.locked.insert("fixture".into());
+    h.click_label("Protected");
+    assert!(matches!(h.app.dialog, Some(Dialog::Details(_))));
+    assert!(h.label("Unlock app").is_some());
+    assert!(h.label("Run uninstaller").is_none());
+    h.key(egui::Key::Escape);
+    let p = h.app.catalog.apps[0].clone();
+    assert!(h.app.before_launch(&p).is_err());
+    assert!(h.app.flow.pending.is_empty());
+    assert!(h.app.task.is_none());
+}
+
+#[test]
+fn error_report_excludes_untrusted_text_and_app_identity() {
+    let mut h = Harness::new();
+    h.app.dialog = Some(Dialog::Error(
+        "private error from Fixture (os error 32)".into(),
+    ));
+    h.click_label("Preview bug report");
+    let Some(Dialog::Diagnostic(body)) = h.app.dialog else {
+        panic!("Expected preview")
+    };
+    assert!(body.contains("code: 32"));
+    assert!(!body.contains("Fixture") && !body.contains("private"));
+}
+
+#[test]
+fn compact_windows_fit_settings_and_about_navigation() {
+    let mut h = Harness::new();
+    h.screen = Rect::from_min_size(Pos2::ZERO, vec2(770., 440.));
+    for label in ["Settings", "About", "Batch uninstall", "Refresh"] {
+        let pos = h.label(label).unwrap();
+        assert!(h.screen.contains(pos), "{label} {pos:?}");
+    }
+    h.click_label("Settings");
+    assert!(h.app.page == Page::Settings);
+    assert!(!h.app.prefs.updates);
+    assert!(h.app.task.is_none());
 }
 
 #[test]

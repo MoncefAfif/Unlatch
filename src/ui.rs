@@ -11,7 +11,7 @@ mod review;
 
 impl App {
     pub(super) fn draw(&mut self, ctx: &Context) {
-        let busy = self.task.is_some();
+        let busy = self.task.is_some() || self.windows_busy();
         let shortcuts = !busy && self.dialog.is_none();
         let focus = shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F));
         if shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
@@ -38,26 +38,26 @@ impl App {
                 self.sidebar(ui);
             });
         CentralPanel::default()
-            .frame(Frame::new().fill(PAPER).inner_margin(Margin::symmetric(
+            .frame(Frame::new().fill(paper()).inner_margin(Margin::symmetric(
                 if width < 190. { 20 } else { 32 },
                 if compact { 12 } else { 26 },
             )))
             .show(ctx, |ui| {
-                if busy {
+                if self.task.is_some() {
                     ui.disable();
                 }
                 self.top(ui);
                 if let Some(message) = self.notice.clone() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(message).color(GREEN).size(14.));
+                        ui.label(RichText::new(tr(message.as_str())).color(green()).size(14.));
                         if self.page == Page::Leftovers
-                            && ui.small_button("View Recovery").clicked()
+                            && ui.small_button(tr("View Recovery")).clicked()
                         {
                             self.page = Page::Recovery;
                             self.recovery_query.clear();
                             self.refresh(ctx);
                         }
-                        if ui.small_button("Dismiss").clicked() {
+                        if ui.small_button(tr("Dismiss")).clicked() {
                             self.notice = None;
                         }
                     });
@@ -68,6 +68,10 @@ impl App {
                     Page::Leftovers => self.leftovers(ui, focus),
                     Page::Recovery => self.recovery(ui, focus),
                     Page::History => self.activity(ui, focus),
+                    Page::Dashboard => self.dashboard(ui, ctx),
+                    Page::Windows => self.windows_page(ctx, ui),
+                    Page::Monitor => self.monitor_page(ui),
+                    Page::Settings => self.settings_page(ui),
                 }
             });
         if self.task.is_none() {
@@ -76,12 +80,24 @@ impl App {
         self.icons.dispatch(ctx);
         if let Some(task) = &mut self.task {
             Modal::new(Id::new("busy")).frame(card()).show(ctx, |ui| {
-                ui.set_width(335.);
+                ui.set_width(384.);
+                if self.flow.running {
+                    heading(ui,format!("{}   {} / {}",tr("Batch uninstall"),self.flow.index,self.flow.total),18.);
+                    if let Some(app)=self.flow.selected.first(){
+                        ui.add(Label::new(&app.name).truncate()).on_hover_text(&app.name);
+                    }
+                    ui.add(ProgressBar::new((self.flow.index-1) as f32 / self.flow.total as f32));
+                    if self.flow.cancelled {note(ui,"No more uninstallers will start.");}
+                    else if !self.flow.queue.is_empty() && button(ui,"Cancel remaining",false).clicked(){
+                        self.flow.cancelled=true;
+                    }
+                }
+                if task.wait.is_some(){crate::workflow::timeline(ui,1);}
                 let timeout = task.wait.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs() >= 120);
                 if timeout { heading(ui,"Still waiting after 2 minutes",18.); }
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.add(Label::new(task.label).wrap());
+                    ui.add(Label::new(tr(task.label)).wrap());
                 });
                 if let Some((stop, since)) = &mut task.wait {
                     note(ui, "Stopping the wait leaves the vendor uninstaller running. You can scan later.");
@@ -91,6 +107,7 @@ impl App {
                         }
                         ui.add_enabled_ui(!stop.load(Ordering::Relaxed), |ui| {
                             if button(ui,"Stop waiting",false).clicked() {
+                                self.flow.cancelled=true;
                                 stop.store(true, Ordering::Relaxed);
                             }
                         });
@@ -103,11 +120,15 @@ impl App {
         }
     }
 
-    fn refresh(&mut self, ctx: &Context) {
+    pub(crate) fn refresh(&mut self, ctx: &Context) {
         let job = match self.page {
             Page::Installed => Job::Refresh,
             Page::Recovery => Job::Recovery,
             Page::History => Job::History,
+            Page::Windows => return self.windows_refresh(ctx),
+            Page::Dashboard => Job::RecoveryTool(crate::recovery_tools::Action::Dashboard),
+            Page::Monitor => Job::Extra(crate::extras::Action::SnapshotLoad),
+            Page::Settings => return,
             Page::Leftovers => {
                 if self.target.trim().is_empty() {
                     return;
@@ -139,20 +160,26 @@ impl App {
         ui.painter().text(
             label.left_center() + vec2(14., 0.),
             Align2::LEFT_CENTER,
-            "MANAGE",
+            tr("MANAGE"),
             bold(11.),
             Color32::from_rgb(144, 155, 186),
         );
+        let row_h =
+            ((ui.available_height() - 54.) / 8. - ui.spacing().item_spacing.y).clamp(26., 44.);
         for (i, (page, symbol, label)) in [
             (Page::Installed, "\u{e71d}", "Installed apps"),
             (Page::Leftovers, "\u{e721}", "Leftover scan"),
             (Page::Recovery, "\u{e81c}", "Recovery"),
             (Page::History, "\u{e823}", "History"),
+            (Page::Dashboard, "\u{e9d2}", "Disk usage"),
+            (Page::Windows, "\u{e8a9}", "Windows tools"),
+            (Page::Monitor, "\u{e9d9}", "Install monitor"),
+            (Page::Settings, "\u{e713}", "Settings"),
         ]
         .into_iter()
         .enumerate()
         {
-            let rect = row_rect(ui, 44.);
+            let rect = row_rect(ui, row_h);
             let response = press(ui, rect, ("page", i));
             let active = self.page == page;
             let p = ui.painter();
@@ -170,15 +197,17 @@ impl App {
             p.text(
                 center + vec2(45., 0.),
                 Align2::LEFT_CENTER,
-                label,
+                tr(label),
                 bold(14.),
                 if active { WHITE } else { NAV_TEXT },
             );
             if response.clicked() {
                 self.page = page;
                 self.notice = None;
-                if matches!(page, Page::Recovery | Page::History)
-                    || (page == Page::Leftovers && self.scan_stale)
+                if matches!(
+                    page,
+                    Page::Recovery | Page::History | Page::Dashboard | Page::Monitor
+                ) || (page == Page::Leftovers && self.scan_stale)
                 {
                     self.refresh(ui.ctx());
                 }
@@ -200,7 +229,7 @@ impl App {
             ui.painter().text(
                 about.left_center() + vec2(45., 0.),
                 Align2::LEFT_CENTER,
-                "About",
+                tr("About"),
                 bold(14.),
                 NAV_TEXT,
             );
@@ -224,9 +253,15 @@ impl App {
             Page::Installed => {
                 let c = &self.catalog;
                 let count = if c.rows.len() == c.apps.len() {
-                    format!("{} apps", c.rows.len())
+                    format!("{} {}", c.rows.len(), tr("apps"))
                 } else {
-                    format!("{} of {} apps", c.rows.len(), c.apps.len())
+                    format!(
+                        "{} {} {} {}",
+                        c.rows.len(),
+                        tr("of"),
+                        c.apps.len(),
+                        tr("apps")
+                    )
                 };
                 let prefix = if c.warnings.is_empty() {
                     ""
@@ -236,8 +271,10 @@ impl App {
                 (
                     "Installed apps",
                     format!(
-                        "{prefix}{count}    ·    {} reported size",
-                        reported(c.total_kb)
+                        "{}{count}    ·    {} {}",
+                        tr(prefix),
+                        reported(c.total_kb),
+                        tr("reported size")
                     ),
                 )
             }
@@ -253,29 +290,70 @@ impl App {
                 "Cleanup history",
                 "Recent actions encrypted for this Windows account.".into(),
             ),
+            Page::Dashboard => ("Disk usage", "Installed apps and recovery storage.".into()),
+            Page::Windows => (
+                "Windows tools",
+                "Store apps, signatures and system protection.".into(),
+            ),
+            Page::Monitor => (
+                "Install monitor",
+                "Compare local snapshots before and after an installation.".into(),
+            ),
+            Page::Settings => (
+                "Settings",
+                "Appearance, preferences and inventory exports.".into(),
+            ),
         };
         let header = row_rect(ui, 62.);
         let p = ui.painter();
-        p.text(header.min, Align2::LEFT_TOP, title, bold(29.), INK);
+        p.text(header.min, Align2::LEFT_TOP, tr(title), bold(29.), ink());
         p.text(
             header.left_bottom(),
             Align2::LEFT_BOTTOM,
-            detail,
+            tr(&detail),
             FontId::proportional(14.),
-            MUTED,
+            muted(),
         );
-        if self.page != Page::Leftovers {
+        if self.page == Page::Installed {
+            let rect =
+                Rect::from_center_size(header.right_center() - vec2(191., 1.), vec2(138., 38.));
+            let r = press(ui, rect, "batch")
+                .on_hover_text(tr("Select several apps to uninstall in order."));
+            outlined(p, rect, r.hovered() || r.has_focus());
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                tr(if self.flow.selecting {
+                    "Exit batch"
+                } else {
+                    "Batch uninstall"
+                }),
+                bold(13.),
+                accent(),
+            );
+            if r.clicked() {
+                self.flow.selecting = !self.flow.selecting;
+                self.flow.selected.clear();
+            }
+        }
+        if !matches!(self.page, Page::Leftovers | Page::Settings) {
             let rect =
                 Rect::from_center_size(header.right_center() - vec2(56., 1.), vec2(112., 38.));
-            let r = press(ui, rect, "refresh").on_hover_text("Refresh list  ·  F5");
+            let r = press(ui, rect, "refresh").on_hover_text(tr("Refresh list  ·  F5"));
             outlined(p, rect, r.hovered() || r.has_focus());
-            icon(p, rect.left_center() + vec2(22., 0.), "\u{e72c}", 15., INK);
+            icon(
+                p,
+                rect.left_center() + vec2(22., 0.),
+                "\u{e72c}",
+                15.,
+                ink(),
+            );
             p.text(
                 rect.left_center() + vec2(40., 0.),
                 Align2::LEFT_CENTER,
-                "Refresh",
+                tr("Refresh"),
                 bold(14.),
-                INK,
+                ink(),
             );
             if r.clicked() {
                 self.refresh(ui.ctx());
@@ -285,13 +363,28 @@ impl App {
     }
 
     fn installed(&mut self, ui: &mut Ui, focus: bool) {
+        self.pending_bar(ui);
+        if self.flow.selecting {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("{}   {}", tr("Selected"), self.flow.selected.len()));
+                ui.add_enabled_ui(!self.flow.selected.is_empty(), |ui| {
+                    if button(ui, "Review queue", true).clicked() {
+                        self.dialog = Some(Dialog::Batch)
+                    }
+                    if button(ui, "Clear selection", false).clicked() {
+                        self.flow.selected.clear()
+                    }
+                });
+            });
+            ui.add_space(6.);
+        }
         if !self.catalog.warnings.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Some app details could not be read.").color(DANGER));
-                if ui.small_button("Show details").clicked() {
+                ui.label(RichText::new(tr("Some app details could not be read.")).color(danger()));
+                if ui.small_button(tr("Show details")).clicked() {
                     self.dialog = Some(Dialog::InventoryWarnings);
                 }
-                if ui.small_button("Retry").clicked() {
+                if ui.small_button(tr("Retry")).clicked() {
                     self.refresh(ui.ctx());
                 }
             });
@@ -313,7 +406,7 @@ impl App {
         )
         .changed();
         ui.painter()
-            .rect(filters, 8, WHITE, (1., EDGE), StrokeKind::Inside);
+            .rect(filters, 8, surface(), (1., edge()), StrokeKind::Inside);
         for (i, (scope, label, x, w)) in [
             (Scope::All, "All apps", 4., 78.),
             (Scope::Personal, "Per-user", 82., 80.),
@@ -331,14 +424,14 @@ impl App {
             let active = c.scope == scope;
             if active || r.hovered() || r.has_focus() {
                 ui.painter()
-                    .rect_filled(segment, 6, if active { PALE } else { PAPER });
+                    .rect_filled(segment, 6, if active { pale() } else { paper() });
             }
             ui.painter().text(
                 segment.center(),
                 Align2::CENTER_CENTER,
-                label,
+                tr(label),
                 bold(13.),
-                if active { ACCENT } else { MUTED },
+                if active { accent() } else { muted() },
             );
         }
         if changed {
@@ -348,7 +441,7 @@ impl App {
         ui.add_space(9.);
         let body = ui.available_rect_before_wrap();
         ui.painter()
-            .rect(body, 12, WHITE, (1., EDGE), StrokeKind::Inside);
+            .rect(body, 12, surface(), (1., edge()), StrokeKind::Inside);
         let width = body.width() - 16.;
         let names = width - if width > 715. { 470. } else { 344. };
         let version = if width > 715. { 126. } else { 0. };
@@ -372,10 +465,10 @@ impl App {
             let col = inset(bar, start, length);
             let pos = col.left_center() + vec2(if i == 0 { 20. } else { 0. }, 0.);
             let active = order == Some(c.sort);
-            let color = if active { ACCENT } else { MUTED };
+            let color = if active { accent() } else { muted() };
             let label = ui
                 .painter()
-                .text(pos, Align2::LEFT_CENTER, title, bold(13.), color);
+                .text(pos, Align2::LEFT_CENTER, tr(title), bold(13.), color);
             if order.is_some() {
                 let r = press(ui, col, ("sort", i));
                 if r.clicked() {
@@ -401,20 +494,20 @@ impl App {
             self.reset_scroll = true;
         }
         ui.painter()
-            .hline(bar.x_range().shrink(1.), bar.bottom(), (1., EDGE));
+            .hline(bar.x_range().shrink(1.), bar.bottom(), (1., edge()));
         if c.rows.is_empty() {
             ui.painter().text(
                 body.center(),
                 Align2::CENTER_CENTER,
                 if !c.warnings.is_empty() {
-                    "No matches in the available entries."
+                    tr("No matches in the available entries.")
                 } else if c.apps.is_empty() {
-                    "No desktop apps found"
+                    tr("No desktop apps found")
                 } else {
-                    "No apps match your search and filter."
+                    tr("No apps match your search and filter.")
                 },
                 bold(16.),
-                MUTED,
+                muted(),
             );
             return;
         }
@@ -427,27 +520,59 @@ impl App {
         if std::mem::take(&mut self.reset_scroll) {
             scroll = scroll.vertical_scroll_offset(0.);
         }
+        let mut inspect = None;
+        let mut lock = None;
         scroll.show_rows(&mut inner, 66., c.rows.len(), |ui, range| {
             for i in range {
                 let app = &c.apps[c.rows[i]];
                 let row = row_rect(ui, 66.);
                 let info = press(ui, inset(row, 0., to_action), ("info", &app.id))
-                    .on_hover_text(format!("{}  ·  View details", app.name));
+                    .on_hover_text(format!("{}  ·  {}", app.name, tr("View details")));
                 let uninstall = Rect::from_center_size(
                     row.left_center() + vec2(to_action + 72., 0.),
                     vec2(95., 32.),
                 );
                 let action = press(ui, uninstall, ("uninstall", &app.id));
+                let locked = self.prefs.protected(app);
+                let selected = self.flow.selected.iter().position(|p| p.id == app.id);
+                info.context_menu(|ui| {
+                    if ui.button(tr("Properties")).clicked() {
+                        self.dialog = Some(Dialog::Details(app.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button(tr("Signature and repair")).clicked() {
+                        inspect = Some(app.clone());
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.add_enabled_ui(!app.location.is_empty(), |ui| {
+                        if ui.button(tr("Open folder")).clicked() {
+                            let path = std::path::Path::new(&app.location);
+                            if let Err(e) = crate::cleanup::show_storage_folder(path) {
+                                self.dialog = Some(Dialog::Error(e));
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.button(tr("Copy path")).clicked() {
+                            ui.ctx().copy_text(app.location.clone());
+                            ui.close_menu()
+                        }
+                    });
+                    ui.separator();
+                    if ui
+                        .button(tr(if locked { "Unlock app" } else { "Protect app" }))
+                        .clicked()
+                    {
+                        lock = Some(app.id.clone());
+                        ui.close_menu()
+                    }
+                });
                 let p = ui.painter();
                 if info.hovered() || action.hovered() || info.has_focus() {
-                    p.rect_filled(row, 0, Color32::from_rgb(249, 249, 255));
+                    p.rect_filled(row, 0, hover_fill());
                 }
                 if i != 0 {
-                    p.hline(
-                        row.x_range().shrink(14.),
-                        row.top(),
-                        (1., Color32::from_rgb(235, 237, 244)),
-                    );
+                    p.hline(row.x_range().shrink(14.), row.top(), (1., divider()));
                 }
                 let artwork =
                     Rect::from_center_size(row.left_center() + vec2(35., 0.), vec2(32., 32.));
@@ -460,18 +585,21 @@ impl App {
                     label.translate(vec2(0., -10.)),
                     &app.name,
                     bold(15.),
-                    INK,
+                    ink(),
                 );
+                let unknown;
+                let publisher = if app.publisher.is_empty() {
+                    unknown = tr("Unknown publisher");
+                    &unknown
+                } else {
+                    &app.publisher
+                };
                 text_line(
                     p,
                     label.translate(vec2(0., 11.)),
-                    if app.publisher.is_empty() {
-                        "Unknown publisher"
-                    } else {
-                        &app.publisher
-                    },
+                    publisher,
                     FontId::proportional(13.),
-                    MUTED,
+                    muted(),
                 );
                 for (x, w, val) in [
                     (names, version, &app.version),
@@ -484,7 +612,7 @@ impl App {
                             inset(row, x, w - 12.),
                             if val.is_empty() { "—" } else { val },
                             FontId::proportional(14.),
-                            MUTED,
+                            muted(),
                         );
                     }
                 }
@@ -493,17 +621,49 @@ impl App {
                 p.text(
                     uninstall.center(),
                     Align2::CENTER_CENTER,
-                    "Uninstall",
+                    tr(if locked {
+                        "Protected"
+                    } else if self.flow.selecting {
+                        if selected.is_some() {
+                            "Selected"
+                        } else {
+                            "Select"
+                        }
+                    } else {
+                        "Uninstall"
+                    }),
                     bold(13.),
-                    if hover { ACCENT } else { INK },
+                    if locked {
+                        muted()
+                    } else if selected.is_some() {
+                        green()
+                    } else if hover {
+                        accent()
+                    } else {
+                        ink()
+                    },
                 );
                 if info.clicked() {
                     self.dialog = Some(Dialog::Details(app.clone()));
                 }
-                if action.clicked() {
+                if action.clicked() && locked {
+                    self.dialog = Some(Dialog::Details(app.clone()));
+                } else if action.clicked() && self.flow.selecting {
+                    if let Some(i) = selected {
+                        self.flow.selected.remove(i);
+                    } else {
+                        self.flow.selected.push(app.clone())
+                    }
+                } else if action.clicked() {
                     self.dialog = Some(Dialog::Uninstall(app.clone()));
                 }
             }
         });
+        if let Some(p) = inspect {
+            self.inspect_program(ui.ctx(), p)
+        }
+        if let Some(id) = lock {
+            self.toggle_lock(&id)
+        }
     }
 }

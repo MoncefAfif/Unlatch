@@ -174,7 +174,7 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let mut result = Self::default();
         match cleanup::backups_with_warnings() {
             Ok((folders, warnings)) => {
@@ -263,6 +263,8 @@ fn rescan(app: Program, notice: Option<String>, mut problems: Vec<String>) -> Do
 }
 
 pub enum Job {
+    RecoveryTool(crate::recovery_tools::Action),
+    Extra(crate::extras::Action),
     Refresh,
     Scan(Program),
     Uninstall(Program),
@@ -279,6 +281,8 @@ pub enum Job {
 type Listing = (Vec<Program>, Vec<String>);
 
 pub enum Done {
+    RecoveryTool(crate::recovery_tools::Outcome),
+    Extra(Box<crate::extras::Outcome>),
     List(Listing),
     Scanned(Box<Report>, Option<Listing>, Option<String>),
     Changed(String),
@@ -319,6 +323,12 @@ fn recovered(
 
 impl Job {
     pub fn writing(&self) -> bool {
+        if let Self::RecoveryTool(action) = self {
+            return action.writing();
+        }
+        if let Self::Extra(action) = self {
+            return action.writing();
+        }
         matches!(
             self,
             Self::Move(..)
@@ -332,6 +342,8 @@ impl Job {
 
     pub fn label(&self) -> &'static str {
         match self {
+            Self::RecoveryTool(action) => action.label(),
+            Self::Extra(action) => action.label(),
             Self::Refresh => "Reading installed apps…",
             Self::Scan(_) => "Checking AppData and the registry…",
             Self::Uninstall(_) => {
@@ -352,6 +364,8 @@ impl Job {
         match self {
             Self::Refresh => inventory::list_with_warnings().map(Done::List),
             Self::Recovery => Ok(Done::Backups(Recovery::load())),
+            Self::RecoveryTool(action) => Ok(Done::RecoveryTool(action.run())),
+            Self::Extra(action) => action.run().map(|result| Done::Extra(Box::new(result))),
             Self::History => history::load().map(|events| Done::History(events, None)),
             Self::ClearHistory => {
                 history::clear()?;
@@ -412,7 +426,7 @@ impl Job {
                     backup.original.display(),
                     human_bytes(backup.bytes)
                 ),
-                cleanup::purge(&backup),
+                crate::recovery_tools::purge(&backup),
                 format!(
                     "Permanently deleted {} of quarantined files.",
                     human_bytes(backup.bytes)
@@ -466,7 +480,7 @@ fn after_uninstall(app: Program, status: inventory::LaunchStatus) -> Done {
             "Stopped waiting. The vendor uninstaller may still be running. Finish it, then select Scan again."
         }
         inventory::LaunchStatus::Restart => {
-            "The uninstaller requested a restart. Restart Windows, then scan for this app by name."
+            "The uninstaller requested a restart. Restart Windows, then choose Resume scan in Installed apps."
         }
     };
     Done::Scanned(Box::new(Report::paused(app, reason.into())), None, None)

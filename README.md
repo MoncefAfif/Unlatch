@@ -44,14 +44,57 @@ These are dated snapshots. Open a report for its current results.
 
 *Screenshots use fictional apps and sample paths.*
 
-## What's new in 0.4.2
+## What's new in 0.5.0
 
-- **Clearer recovery after a failed move.** Unlatch checks the destination drive first. If a move fails, it removes its own temporary records only when it can verify the folder stayed in place. Recovery labels interrupted moves separately.
-- **High-DPI display support.** The window fits the available desktop when opened or moved between monitors. Long paths scroll inside confirmation dialogs so the buttons stay reachable.
-- **Partial app lists are labeled.** If Windows cannot read some registrations, choose **Show details** to see what failed or **Retry** to refresh. Cleanup still requires a complete verification.
-- **Readable history stays visible.** If Windows refuses to clear the log, you keep your current entries and search filter.
-- **Specific registry backup errors.** Recovery shows the affected filename and reason. Select **Open registry backups** to inspect the folder.
-- **Accurate install dates.** Impossible dates, including February 29 in a non-leap year, appear as unknown.
+**Removing several apps?** Choose **Batch uninstall**, select apps in the order you want, then **Review queue**. Unlatch shows each vendor command before you start. It checks each registration again before opening its wizard and pauses if an app remains installed, a wizard fails or Windows needs to restart. **Cancel remaining** leaves the current wizard alone. After a restart, reopen Unlatch and choose **Pending scans → Resume scan**. Saved checkpoints can start a new scan only. Cleanup always requires your review.
+
+| If you want to… | Start here |
+| --- | --- |
+| Identify an unfamiliar app | Drop a local EXE or shortcut onto Unlatch. Right-click a desktop app for its properties, installation folder, path or uninstaller signature. |
+| Keep an app off the uninstall queue | Right-click it and select **Protect app**. Find saved locks in **Settings**. Locks apply inside Unlatch. |
+| Inspect an install | Open **Install monitor**, capture a snapshot, run the installer yourself, then choose **Compare now**. Changes from other programs can appear too. |
+| Repair a stale listing | Under **Windows tools → Broken entries**, scan for eligible per-user entries with a missing uninstaller. Review and back up an entry before removing its listing. Restore it from the same screen. |
+| Review personal data | Expand **File preview** in a scan to check a sample of filenames, sizes and potential saves before quarantining a folder. |
+| Recover several items | Expand **Recovery → Restore by app** to review and restore selected folders and registry trees together. Each item can succeed or fail independently. |
+| See where space went | Open **Disk usage** to compare reported installation sizes, verified recovery storage and measured free-space changes after permanent deletion. Other disk activity can affect that measurement. |
+
+![Disk usage showing installed size estimates, recovery storage, measured gains and the largest apps](assets/dashboard.png)
+
+### Windows tools
+
+**Store apps** lists eligible packages for the current user. Review the package identity before removing it. Windows handles removal, which can delete local app data. System components, frameworks and protected packages are excluded. **Inspection** checks the registered uninstaller’s Authenticode signature, or the Windows Installer engine for MSI commands. A signature on the engine does not identify the package publisher.
+
+**Restore point** asks Windows to create a system restore point and verifies that it exists. This is optional and depends on System Protection, permissions and Windows creation limits. The Store, signature and restore-point tools use Windows PowerShell on demand. Unlatch does not elevate itself.
+
+![Windows tools showing a sample of removable Store apps](assets/windows-tools.png)
+
+### Appearance and privacy
+
+Use **Settings** to choose a light, dark or Windows theme and English, French or Arabic labels. **Save portable settings** writes the theme and language to `Unlatch.settings.json` beside the executable. App protection, scan checkpoints, backup reminders and update preferences stay with your Windows account. Reminders never delete a backup.
+
+Update checks are off by default. **Check now** or an optional check on startup requests public release metadata from GitHub. You choose when to download and install an update. **Preview bug report** shows the version, Windows build, screen, last job and any available numeric Windows error code. Review the text and copy it yourself. Nothing is submitted automatically.
+
+<details>
+<summary>See the settings and install monitor screens</summary>
+
+![Dark appearance, language options, backup reminders, update checks and exports](assets/settings.png)
+![Install monitor before the baseline snapshot](assets/monitor.png)
+
+</details>
+
+### Inventory exports and command line
+
+Export desktop registrations from **Settings** to a new CSV or JSON file. Exports include the app name, publisher, version, installation date, reported size, scope and registry view. Review the app names before sharing. The command line also supports read-only leftover scans, whose output can contain personal paths.
+
+```powershell
+.\Unlatch.exe --version | Out-Host
+.\Unlatch.exe --list | ConvertFrom-Json
+.\Unlatch.exe --export .\apps.csv | Out-Host
+.\Unlatch.exe --export .\apps.json | Out-Host
+.\Unlatch.exe --scan "Alpine Studio" | ConvertFrom-Json
+```
+
+PowerShell waits for the portable GUI executable when you pipe its output. Choose a new filename for each export. The CLI has no uninstall, restore or cleanup command.
 
 ## Cleanup and recovery
 
@@ -67,34 +110,32 @@ These are dated snapshots. Open a report for its current results.
 
 If you want a small portable app for Windows desktop programs, Unlatch gives you **one executable, the full Rust source and per-key registry recovery** in the same free release.
 
-- **A 67.1% smaller download in the 0.3.1 comparison.** Unlatch 0.3.1 was a 4.12 MiB EXE. [Revo Uninstaller Free Portable 2.7.5](https://www.revouninstaller.com/start-freeware-download-portable/) was a 12.51 MiB ZIP that included both x86 and x64 builds. The main x64 executables measured 4.12 MiB and 21.09 MiB respectively.
+- **A 59.8% smaller portable download.** Unlatch 0.5.0 is a 5.03 MiB EXE. [Revo Uninstaller Free Portable 2.7.5](https://www.revouninstaller.com/start-freeware-download-portable/) was a 12.51 MiB ZIP containing x86 and x64 builds. Comparing only the main x64 executables, Unlatch measured 5.03 MiB and Revo measured 21.09 MiB.
 - **Recover individual keys or folders.** Unlatch checks an encrypted backup before removing each selected key. You can restore a single tree from Recovery. Revo describes its [Backup Manager and automatic registry backups](https://www.revouninstaller.com/products/revo-uninstaller-free/) as features of its Pro product.
 - **Inspect and change the cleanup rules.** The [registry safeguards](src/registry.rs), [folder checks](src/cleanup.rs) and [uninstaller launcher](src/inventory.rs) are available under the MIT license. You can audit the code, build your own copy and contribute fixes.
 
-![Portable downloads are 4.12 versus 12.51 MiB, unpacked files 4.12 versus 46.39 MiB, and main x64 executables 4.12 versus 21.09 MiB](assets/sizes.svg)
+![Portable downloads of 5.03 and 12.51 MiB, extracted files of 5.03 and 46.39 MiB, and main x64 executables of 5.03 and 21.09 MiB for Unlatch and Revo respectively](assets/sizes.svg)
 
-**When Revo is a better fit.** [Revo Free](https://www.revouninstaller.com/products/revo-uninstaller-free/) includes Windows Apps removal, Hunter Mode and extra cleaning utilities. Unlatch focuses on registered desktop programs and exact-name matches. It can miss leftovers stored under unrelated names.
+**Which tool fits your workflow?** [Revo Free](https://www.revouninstaller.com/products/revo-uninstaller-free/) includes Hunter Mode and additional cleaning utilities. Unlatch can identify an app from a dropped executable or shortcut, compare installation snapshots and review eligible Store apps. Exact-name scans can miss leftovers under unrelated names.
 
 [Package measurements, SHA-256 digests and reproduction steps](benchmarks/README.md#portable-package-sizes) · [Revo version history](https://www.revouninstaller.com/version-history/)
 
-## Unlatch 0.3.1 vs Revo Free Portable benchmarks
+## Unlatch 0.5.0 vs Revo Free Portable benchmarks
 
-These measurements and the component timings below predate the 0.4.0 release. They describe the tested builds only.
-
-**Unlatch used 20.7% less private committed memory** at five seconds on this Windows 11 PC. It also had a smaller working set and reached a responsive window sooner in all six pairs. Each x64 app had one warm-up before measurement.
+On this Windows 11 PC, Unlatch opened a responsive window sooner in all six pairs. At five seconds its median working set was **33.8% smaller**, and it used **17.7% less private committed memory**. We alternated which app started first after a warm-up for each. The [raw results](benchmarks/desktop/README.md) include every measured run.
 
 ![Median startup, CPU, working-set RAM, private committed memory and registry access timings](assets/desktop.svg)
 
-| Median of six runs | Unlatch 0.3.1 | Revo Free Portable 2.7.5 |
+| Median of six runs | Unlatch 0.5.0 | Revo Free Portable 2.7.5 |
 | --- | ---: | ---: |
-| Startup to a responsive window | 268 ms | 2,902 ms |
-| RAM at 5 seconds (working set) | 23.3 MiB | 37.2 MiB |
-| Private committed memory at 5 seconds | 7.3 MiB | 9.2 MiB |
-| CPU over the first 5 seconds | 0.16% | 2.71% |
-| Launch to opening all 296 uninstall entries | 334 ms | 18,038 ms |
-| First to last distinct entry opened | 42.2 ms | 16,111.2 ms |
+| Startup to a responsive window | 94 ms | 540 ms |
+| RAM at 5 seconds (working set) | 25.5 MiB | 38.5 MiB |
+| Private committed memory at 5 seconds | 8.0 MiB | 9.7 MiB |
+| CPU over the first 5 seconds | 0.20% | 5.58% |
+| Launch to opening all 296 uninstall entries | 64 ms | 8,229 ms |
+| First to last distinct entry opened | 38.8 ms | 7,571.1 ms |
 
-**What changed in 0.3.1.** Unlatch draws the window 64 rows at a time, shares the font files across text styles and rasterizes glyphs on demand. Its median private commit fell from 14.49 MiB in the [previous session](https://github.com/MoncefAfif/Unlatch/tree/d1ddd4fa2a17e8a0d71520f6b68e478a3742f2ad/benchmarks/desktop) to 7.31 MiB here. Both apps started more slowly in this session. Results vary with hardware and background activity.
+**Test conditions.** Both main executables ran elevated to match Revo’s requirements. Unlatch opened at 1130 × 752 and Revo at 1920 × 1005. Window size, hardware, caches and background activity can affect the results. See the [previous 0.3.1 run](https://github.com/MoncefAfif/Unlatch/tree/724903fbebc7dd6e9ad8a03eb1ba20656768d4f4/benchmarks/desktop) for historical measurements.
 
 **How to read the memory figures.** Private commit measures memory Windows has committed to the process for its own use. The working set measures pages currently in RAM, including shared pages. The two overlap.
 
@@ -113,7 +154,7 @@ These measurements and the component timings below predate the 0.4.0 release. Th
 
 ## Unlatch component timings
 
-On one Windows 11 PC, Unlatch listed 135 registered apps in **12.23 ms** and backed up and removed a small test registry tree in **17.31 ms** at the median. The chart shows 31 measurements per operation after five warmups.
+In a separate release-build test, Unlatch listed 135 desktop apps in **72.50 ms** and backed up and removed a small test registry tree in **27.74 ms** at the median. These component tests ran alongside other development checks. The head-to-head tests ran separately after the checks finished. The chart shows 31 measurements per operation after five warm-ups.
 
 ![Unlatch median and 95th percentile operation times in milliseconds, including registry backup and restore and folder quarantine and deletion](assets/timings.svg)
 
@@ -124,7 +165,7 @@ These timings cover individual Unlatch operations without the user interface or 
 1. Run `Unlatch.exe` as your regular Windows user. The portable build is unsigned, so Windows may show a publisher warning.
 2. Press **Ctrl+F** to search by name, publisher or version. Click an app to see its details or choose **Uninstall** to review the command. Only run a command you trust.
 3. Choose **Run uninstaller** and finish the vendor’s wizard. It can request administrator permission and remove files independently. Unlatch cannot undo changes made by that wizard.
-4. After a successful exit, Unlatch refreshes the inventory and scans for leftovers. If you use **Stop waiting**, finish the wizard before choosing **Scan again**. If the wizard requests a restart, restart Windows first, then enter the exact app name in **Leftover scan**. **F5** repeats the scan or refreshes a list.
+4. After a successful exit, Unlatch refreshes the inventory and scans for leftovers. If you use **Stop waiting**, finish the wizard before choosing **Scan again**. After a requested Windows restart, reopen Unlatch and select **Resume scan** in **Installed apps**. **F5** repeats the scan or refreshes a list.
 
 ![Leftover scan showing a matching AppData folder, its size and a registry key ready for review](assets/leftovers.png)
 
@@ -173,7 +214,9 @@ cargo test --release --locked -- --include-ignored --test-threads=1
 
 Tests exercise command parsing, a harmless launch of the test executable, read-only Windows inventory, native icon handling, simulated UI clicks, disposable registry keys and isolated recovery folders. They never invoke a registered uninstaller.
 
-`cargo run --release --features preview` writes the four sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
+`cargo run --release --features preview` writes eight sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
+
+The v0.5.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 

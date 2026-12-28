@@ -213,7 +213,7 @@ impl Surface {
         self.painter.paint_bands(
             size,
             output.pixels_per_point,
-            style::PAPER,
+            style::paper(),
             &meshes,
             output.textures_delta,
             |top, pixels| {
@@ -269,7 +269,9 @@ impl ApplicationHandler<Instant> for Host {
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested if self.app.task.as_ref().is_some_and(|t| t.writing) => {
+            WindowEvent::CloseRequested
+                if self.app.windows_busy() || self.app.task.as_ref().is_some_and(|t| t.writing) =>
+            {
                 if let Some(task) = &mut self.app.task {
                     task.close_requested = true;
                     self.ctx.request_repaint();

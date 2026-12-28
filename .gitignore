@@ -6,4 +6,5 @@
 Thumbs.db
 Desktop.ini
 /tools/release-scans/.wrangler/
+/.wrangler/
 /tools/release-scans/.dev.vars*

@@ -58,7 +58,7 @@ def render(panels, individual):
     label(34, 49, title, 31, 700)
     label(35, 82, "Windows 11  /  x64  /  6 measured pairs per test" if individual else
           "Windows 11  /  x64  /  median of 6 trials per app", 19, 400, MUTED)
-    for i, name in enumerate(("Unlatch 0.3.1", "Revo Free 2.7.5")):
+    for i, name in enumerate(("Unlatch 0.5.0", "Revo Free 2.7.5")):
         x = 679 + i*181
         mark(x, 48, i)
         label(x+17, 55, name, 20, 600)
