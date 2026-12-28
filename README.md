@@ -9,8 +9,6 @@
 <!-- unlatch:release-scan -->
 [![VirusTotal for v0.8.0 (0/69 flagged)](https://img.shields.io/badge/VirusTotal-v0.8.0%200%2F69%20flagged-047857?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/6909500c0c2f6f00b4a92c8c46b18f389258802314ab6bc1729048de4c141a45/detection)
 
-> On 2026-12-28 UTC, **0 of 69 reporting engines** flagged this file (0 malicious, 0 suspicious). A scan cannot guarantee safety.
-
 <details>
 <summary>Verify the v0.8.0 download in PowerShell</summary>
 

@@ -141,8 +141,8 @@ test('retry a README conflict without resubmission and preserve intervening edit
   f.github.write=write
   f.github.text+='\nnew footer'
   await f.check(1)
-  assert.match(f.github.text,/0 of 70/)
-  assert.match(f.github.text,/cannot guarantee safety/)
+  assert.match(f.github.text,/VirusTotal for v0\.5\.0 \(0\/70 flagged\).*\/detection\)\n\n<details>/)
+  assert.doesNotMatch(f.github.text,/0 of 70 reporting engines|cannot guarantee safety/)
   assert.match(f.github.text,/new footer$/)
   assert.equal(f.vt.uploads,0)
 })

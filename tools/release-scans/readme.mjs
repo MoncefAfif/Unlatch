@@ -23,10 +23,10 @@ function badge({ hash, tag, report }) {
 function finding(result) {
   if (!result) return '> [!NOTE]\n> The VirusTotal scan is pending. No verdict is available yet.'
   const n = flagged(result)
+  if (!n) return ''
   const detail = '> On ' + day(result) + ' UTC, **' + n + ' of ' + result.total +
     ' reporting engines** flagged this file (' + result.malicious + ' malicious, ' +
     result.suspicious + ' suspicious).'
-  if (!n) return detail + ' A scan cannot guarantee safety.'
   const names = result.vendors.slice(0, 12)
     // VirusTotal lists the APEX engine under SecureAge on the public detection tab.
     .map(value => value === 'APEX' ? 'SecureAge' : value)
@@ -40,7 +40,7 @@ function primary(job) {
     '<details>\n<summary>Verify the ' + job.tag + ' download in PowerShell</summary>',
     'Compare the SHA-256 below with ' + code('Get-FileHash .\\Unlatch.exe -Algorithm SHA256') +
       ' in the download folder. A match confirms file identity only.',
-    '\x60\x60\x60text\n' + job.hash + '\n\x60\x60\x60', '</details>'].join('\n\n')
+    '\x60\x60\x60text\n' + job.hash + '\n\x60\x60\x60', '</details>'].filter(Boolean).join('\n\n')
 }
 
 // Keep historical results clearly dated and separate from the current stable download.
