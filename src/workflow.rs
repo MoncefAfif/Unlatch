@@ -158,6 +158,7 @@ impl Flow {
             ));
         }
         self.running = false;
+        self.quiet = false;
         self.queue.clear();
     }
     fn ready(&self, prefs: &Prefs, current: &[Program]) -> bool {
@@ -196,7 +197,34 @@ impl Flow {
         ));
         self.selecting = false;
         self.running = false;
+        self.quiet = false;
         None
+    }
+    /// A resumed scan and the rescan after a cleanup can finish a checkpoint
+    /// just as the initial scan can. Keep uncertain results available to retry.
+    pub(crate) fn reconcile_scan(&mut self, result: &mut Result<Done, String>) {
+        let Ok(Done::Scanned(report, Some((_, warnings)), _)) = result else {
+            return;
+        };
+        if report.blocked.is_some()
+            || !warnings.is_empty()
+            || !report.warnings.is_empty()
+            || !report.found.is_empty()
+            || !report.registry.is_empty()
+            || report.app.id.is_empty()
+            || !self.pending.contains(&Pending::from_app(&report.app))
+        {
+            return;
+        }
+        if let Err(e) = self.forget(&report.app.id) {
+            report
+                .warnings
+                .push(format!("Could not clear the pending scan. {e}"));
+            // Keep the current report visible instead of starting another job.
+            if self.running {
+                self.cancelled = true;
+            }
+        }
     }
     fn forget(&mut self, id: &str) -> Result<(), String> {
         let old = self.pending.clone();
@@ -231,9 +259,6 @@ impl App {
         let mut removed = false;
         if let Ok(Done::Scanned(r, Some((apps, warnings)), _)) = result {
             removed = r.blocked.is_none() && warnings.is_empty() && r.app.id == self.flow.active;
-            if removed && r.found.is_empty() && r.registry.is_empty() && r.warnings.is_empty() {
-                let _ = self.flow.forget(&r.app.id);
-            }
             if self.flow.running {
                 self.set_apps(ctx, apps.clone());
                 self.catalog.warnings.clone_from(warnings);
@@ -390,6 +415,9 @@ impl App {
                 }
             });
         });
+        if dismiss && !self.flow.running {
+            self.flow.quiet = false;
+        }
         dismiss
     }
 }
@@ -480,5 +508,79 @@ mod tests {
         f.cancelled = true;
         assert!(f.next(true).is_none());
         assert!(!f.running);
+    }
+    #[test]
+    fn quiet_mode_covers_the_current_batch_only() {
+        for completed in [false, true] {
+            let mut f = Flow {
+                selected: vec![app("one"), app("two")],
+                quiet: true,
+                ..Default::default()
+            };
+            f.active = f.begin().unwrap().id;
+            f.active = f.next(true).unwrap().id;
+            assert!(f.quiet);
+            assert!(f.next(completed).is_none());
+            assert!(!f.quiet);
+        }
+    }
+
+    fn scan_result() -> Result<Done, String> {
+        let report = crate::Report {
+            app: app("one"),
+            found: vec![],
+            registry: vec![],
+            warnings: vec![],
+            blocked: None,
+        };
+        Ok(Done::Scanned(
+            Box::new(report),
+            Some((vec![], vec![])),
+            None,
+        ))
+    }
+
+    #[test]
+    fn uncertain_unrelated_or_unresolved_scans_keep_their_checkpoint() {
+        let mut f = Flow {
+            pending: vec![Pending::from_app(&app("one"))],
+            ..Default::default()
+        };
+        for case in 0..8 {
+            let mut result = scan_result();
+            let Ok(Done::Scanned(report, listing, _)) = &mut result else {
+                unreachable!()
+            };
+            match case {
+                0 => report.blocked = Some("Still installed".into()),
+                1 => report.warnings.push("Incomplete scan".into()),
+                2 => report.found.push(crate::cleanup::sample_finding()),
+                3 => report.registry.push(crate::registry::example().item),
+                4 => *listing = None,
+                5 => listing.as_mut().unwrap().1.push("Inventory warning".into()),
+                6 => report.app.name = "Different app".into(),
+                _ => report.app.publisher = "New publisher".into(),
+            }
+            f.reconcile_scan(&mut result);
+            assert_eq!(f.pending.len(), 1, "case {case}");
+        }
+    }
+
+    #[test]
+    fn checkpoint_write_failure_preserves_record_and_pauses_queue_for_review() {
+        let mut f = Flow {
+            pending: vec![Pending::from_app(&app("one"))],
+            running: true,
+            read_error: true,
+            ..Default::default()
+        };
+        let mut result = scan_result();
+        f.reconcile_scan(&mut result);
+        assert_eq!(f.pending.len(), 1);
+        assert!(f.cancelled);
+        let Ok(Done::Scanned(report, _, _)) = result else {
+            unreachable!()
+        };
+        assert!(report.warnings[0].contains("Could not clear the pending scan"));
     }
 }

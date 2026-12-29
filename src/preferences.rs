@@ -12,6 +12,8 @@ pub(crate) struct Prefs {
     pub updates: bool,
     pub auto_install: bool,
     pub locked: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub exclusions: BTreeSet<String>,
     #[serde(skip)]
     pub portable: bool,
     #[serde(skip)]
@@ -27,6 +29,7 @@ impl Default for Prefs {
             updates: false,
             auto_install: false,
             locked: BTreeSet::new(),
+            exclusions: BTreeSet::new(),
             portable: false,
             failed: false,
         }
@@ -60,7 +63,14 @@ impl Prefs {
         };
         let prefs: Self =
             serde_json::from_slice(&data).map_err(|_| "Invalid local settings file.")?;
-        if prefs.locked.len() > 10000 || prefs.reminder_days > 3650 {
+        if prefs.exclusions.len() > 500
+            || prefs
+                .exclusions
+                .iter()
+                .any(|s| !crate::exclusions::valid(s))
+            || prefs.locked.len() > 10000
+            || prefs.reminder_days > 3650
+        {
             return Err("Invalid settings.".into());
         }
         Ok(prefs)
@@ -82,6 +92,7 @@ impl Prefs {
                 .transpose()?
                 .unwrap_or_default();
             if disk.locked != previous.locked
+                || disk.exclusions != previous.exclusions
                 || disk.updates != previous.updates
                 || disk.auto_install != previous.auto_install
                 || disk.reminder_days != previous.reminder_days

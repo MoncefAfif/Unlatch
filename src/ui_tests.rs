@@ -489,6 +489,9 @@ fn enter_on_a_scan_result_does_not_start_another_scan() {
     h.click(342., 133.);
     h.key(egui::Key::Tab); // Scan again
     h.key(egui::Key::Tab); // Deep scan
+    h.key(egui::Key::Tab); // Cleanup report
+    h.key(egui::Key::Tab); // Open Recovery
+    h.key(egui::Key::Tab); // Report a bug
     h.key(egui::Key::Tab); // First folder
     h.key(egui::Key::Enter);
     assert_eq!(h.app.selected, [true]);
@@ -606,4 +609,119 @@ fn command_palette_and_simulation_do_not_start_removal() {
     h.click_label("Fixture");
     h.click_label("Simulate cleanup");
     assert!(h.app.page == Page::Deep && h.app.task.is_none() && !h.app.deep.is_busy());
+}
+
+#[test]
+fn quiet_msi_needs_fresh_consent_in_each_batch_review() {
+    let mut h = Harness::new();
+    h.click_label("Batch uninstall");
+    h.click_label("Select");
+    h.click_label("Review queue");
+    h.click_label("Quiet MSI removal without restart");
+    assert!(h.app.flow.quiet);
+    h.click_label("Cancel");
+    h.click_label("Exit batch");
+    h.click_label("Batch uninstall");
+    h.click_label("Select");
+    h.click_label("Review queue");
+    assert!(!h.app.flow.quiet);
+    assert!(h.app.task.is_none());
+}
+
+#[test]
+fn clean_resumed_scans_and_final_cleanup_rescans_resolve_only_their_checkpoint() {
+    for writing in [false, true] {
+        let mut h = Harness::new();
+        let mut other = h.app.catalog.apps[0].clone();
+        other.id = "second".into();
+        h.app.before_launch(&other).unwrap();
+        h.app.before_launch(&h.app.catalog.apps[0].clone()).unwrap();
+        let target = h.app.flow.pending[0].target();
+        let report = Report {
+            app: target,
+            found: vec![],
+            registry: vec![],
+            warnings: vec![],
+            blocked: None,
+        };
+        h.deliver(
+            writing,
+            Ok(Done::Scanned(
+                Box::new(report),
+                Some((vec![], vec![])),
+                None,
+            )),
+        );
+        assert_eq!(h.app.flow.pending.len(), 1);
+        assert!(h.app.flow.pending[0].matches(&other));
+    }
+}
+
+#[test]
+fn failed_restore_keeps_the_job_and_code_during_refresh() {
+    let mut h = Harness::new();
+    h.app.page = Page::Recovery;
+    let (tx, result) = mpsc::channel();
+    h.app.task = Some(Task {
+        label: Job::Restore(cleanup::sample_backup()).label(),
+        result,
+        wait: None,
+        writing: true,
+        close_requested: false,
+    });
+    tx.send(Err("fixture (os error 32)".into())).unwrap();
+    h.app.receive(&h.ctx);
+    let Some(Dialog::Error(message)) = h.app.dialog.take() else {
+        panic!("No error")
+    };
+    h.app.diagnostics(Some(&message));
+    let Some(Dialog::Diagnostic(body)) = h.app.dialog else {
+        panic!("No diagnosis")
+    };
+    assert!(
+        body.contains("Restoring the original folder")
+            && body.contains("code: 32")
+            && !body.contains("fixture")
+    );
+}
+#[test]
+fn report_dialog_and_exclusions_do_not_start_a_move() {
+    let mut h = Harness::new();
+    h.app.page = Page::Leftovers;
+    let example = cleanup::sample_finding();
+    h.app
+        .prefs
+        .protect_path(example.path.to_str().unwrap())
+        .unwrap();
+    h.app.scan = Some(Report {
+        app: h.app.catalog.apps[0].clone(),
+        found: vec![example],
+        registry: vec![],
+        warnings: vec![],
+        blocked: None,
+    });
+    h.app.selected = vec![true];
+    assert!(h.label("Protected by your settings").is_some());
+    assert_eq!(h.app.selected, [false]);
+    h.click_label("Report a bug");
+    assert!(matches!(h.app.dialog, Some(Dialog::Diagnostic(_))));
+    assert!(h.label("Copy and open GitHub").is_some());
+    assert!(h.app.task.is_none());
+}
+
+#[test]
+fn guided_preview_requires_a_fresh_explicit_uninstall_decision() {
+    let mut h = Harness::new();
+    let program = h.app.catalog.apps[0].clone();
+    h.app.deep.test_preview(&program);
+    h.app.page = Page::Deep;
+    h.app.prefs.locked.insert(program.id.to_lowercase());
+    h.click_label("Review uninstaller");
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
+    h.app.prefs.locked.clear();
+    h.click_label("Review uninstaller");
+    assert!(matches!(h.app.dialog.as_ref(),Some(Dialog::Uninstall(p)) if *p==program));
+    assert!(h.app.baseline.is_some() && h.app.task.is_none());
+    h.click_label("Cancel");
+    assert!(h.app.dialog.is_none() && h.app.task.is_none() && h.app.flow.pending.is_empty());
 }

@@ -173,6 +173,9 @@ pub(crate) fn scan() -> Report {
 
 pub(crate) fn remove(entry: &Candidate) -> io::Result<()> {
     let app = &entry.program;
+    let prefs = crate::exclusions::current().map_err(io::Error::other)?;
+    crate::exclusions::check(prefs.excludes(&app.id) || prefs.protected(app))
+        .map_err(io::Error::other)?;
     let (root, name) = parent(&app.id, false)?;
     if !inventory::checked_list()
         .map_err(io::Error::other)?

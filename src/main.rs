@@ -5,7 +5,9 @@ mod cli;
 mod deep;
 mod desktop;
 mod discovery;
+mod exclusions;
 mod extras;
+mod guide;
 mod history;
 mod i18n;
 mod icon_cache;
@@ -79,6 +81,7 @@ enum Dialog {
     RestoreGroup,
     Batch,
     Diagnostic(String),
+    Summary(guide::Summary),
     ClearSnapshot,
     InventoryWarnings,
     About,
@@ -96,6 +99,7 @@ struct Task {
 struct App {
     page: Page,
     deep: deep::Deep,
+    baseline: Option<guide::Baseline>,
     discovery: discovery::Discovery,
     live: live::Session,
     nav: navigator::Navigator,
@@ -138,6 +142,7 @@ impl App {
             logo,
             page: Page::default(),
             deep: Default::default(),
+            baseline: None,
             discovery: Default::default(),
             live: Default::default(),
             nav: Default::default(),
@@ -255,7 +260,7 @@ impl App {
     fn receive(&mut self, ctx: &Context) {
         self.icons.receive(ctx);
         let Some(task) = &self.task else { return };
-        let result = match task.result.try_recv() {
+        let mut result = match task.result.try_recv() {
             Ok(outcome) => outcome,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err("Background task disconnected.".into()),
@@ -263,7 +268,9 @@ impl App {
         let writing = task.writing;
         let uninstalling = task.wait.is_some();
         let refreshing_apps = self.page == Page::Installed && !writing && !uninstalling;
+        let failed_job = task.label;
         self.task = None;
+        self.flow.reconcile_scan(&mut result);
         if uninstalling && self.finish_launch(ctx, &result) {
             return;
         }
@@ -289,6 +296,7 @@ impl App {
                 } else if refreshing_apps {
                     self.catalog.warnings = vec![format!("Refresh failed. {e}")];
                 }
+                self.extras.last_operation = failed_job;
                 self.dialog = Some(Dialog::Error(e));
             }
             Ok(Done::List((apps, warnings))) => {

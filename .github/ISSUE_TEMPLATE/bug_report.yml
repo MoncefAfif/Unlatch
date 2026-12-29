@@ -1,0 +1,25 @@
+name: Bug report
+description: Report unexpected behavior in Unlatch
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove usernames, file paths, uninstall commands and other personal information. This issue will be public. Never upload backups or registry exports.
+  - type: textarea
+    id: report
+    attributes:
+      label: What happened?
+      description: Paste your reviewed report from Settings → Preview bug report, or describe the issue below.
+      placeholder: |
+        Unlatch version and Windows build
+        Steps to reproduce
+        Expected result
+        Actual result and error code
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Include the affected app and its version if you are comfortable sharing them.

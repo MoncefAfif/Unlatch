@@ -166,6 +166,9 @@ fn in_use(folder: &std::path::Path, apps: &[Program]) -> bool {
 
 #[derive(Default)]
 pub struct Recovery {
+    /// This listing requested content verification. Legacy folders without
+    /// a saved checksum remain metadata-only even in a full inspection.
+    pub content_checked: bool,
     pub folder_warning: bool,
     pub registry_warning: bool,
     pub folders: Vec<Backup>,
@@ -175,8 +178,20 @@ pub struct Recovery {
 
 impl Recovery {
     pub(crate) fn load() -> Self {
-        let mut result = Self::default();
-        match cleanup::backups_with_warnings() {
+        Self::read_backups(false)
+    }
+
+    pub(crate) fn read_backups(content_checked: bool) -> Self {
+        let mut result = Self {
+            content_checked,
+            ..Self::default()
+        };
+        let listing = if content_checked {
+            cleanup::verify_backups()
+        } else {
+            cleanup::backups_with_warnings()
+        };
+        match listing {
             Ok((folders, warnings)) => {
                 result.folders = folders;
                 result.warnings = warnings;
@@ -420,20 +435,28 @@ impl Job {
                 cleanup::restore(&backup),
                 "Folder restored to its original location.".into(),
             ),
-            Self::Purge(backup) => recovered(
-                &backup.app,
-                "Delete permanently",
-                format!(
-                    "{} · {}",
-                    backup.original.display(),
-                    human_bytes(backup.bytes)
-                ),
-                crate::recovery_tools::purge(&backup),
-                format!(
-                    "Permanently deleted {} of quarantined files.",
-                    human_bytes(backup.bytes)
-                ),
-            ),
+            Self::Purge(backup) => {
+                let result = crate::recovery_tools::purge(&backup);
+                let space = match &result {
+                    Ok(Some(bytes)) => format!("Observed free-space change {bytes:+} bytes"),
+                    _ => "Free-space change unavailable".into(),
+                };
+                recovered(
+                    &backup.app,
+                    "Delete permanently",
+                    format!(
+                        "{} · {} · {}",
+                        backup.original.display(),
+                        human_bytes(backup.bytes),
+                        space
+                    ),
+                    result.map(|_| ()),
+                    format!(
+                        "Permanently deleted {} of quarantined files. {space}.",
+                        human_bytes(backup.bytes)
+                    ),
+                )
+            }
             Self::RemoveKey(app, item) => {
                 let result = inventory::checked_list().and_then(|current| {
                     if still_installed(&app, &current) {

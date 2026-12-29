@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
+mod guided;
 mod messages;
 mod upgrade;
 mod western;
@@ -25,6 +26,10 @@ pub fn select(language: Language) {
 }
 
 pub fn tr(text: &str) -> String {
+    // Leave the Windows error detail in its original order, even for Arabic.
+    if let Some(detail) = text.strip_prefix("Could not clear the pending scan. ") {
+        return format!("{} {detail}", tr("Could not clear the pending scan."));
+    }
     match ACTIVE.get() {
         Language::English => text.to_owned(),
         Language::Arabic => {
@@ -53,6 +58,7 @@ fn localized(text: &str, language: Language) -> Option<String> {
             }),
         };
         base.or_else(|| upgrade::message(s, language))
+            .or_else(|| guided::message(s, language))
     };
     if let Some(s) = lookup(text) {
         return Some(s.to_owned());
@@ -257,6 +263,76 @@ pub fn arabic(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guided_and_recovery_labels_cover_all_display_languages() {
+        for lang in [
+            Language::Spanish,
+            Language::German,
+            Language::French,
+            Language::Arabic,
+        ] {
+            select(lang);
+            for key in [
+                "Verify backups",
+                "Verifying backups…",
+                "Metadata checked",
+                "SHA-256 verified",
+                "No saved checksum",
+                "Registry backups verified",
+                "Warnings",
+                "Changing the search clears hidden selections.",
+                "Guided uninstall",
+                "Review uninstaller",
+                "Review leftovers",
+                "Cleanup report",
+                "Copy report",
+                "Save report",
+                "Open Recovery",
+                "Add exclusion",
+                "Remove exclusion",
+                "Permanent exclusions",
+                "Protected by your settings",
+                "Protect key",
+                "Always protect folder",
+                "Protected by exclusion",
+                "Report a bug",
+                "Open Discord",
+                "Steps to reproduce",
+                "Expected result",
+                "Actual result",
+                "Copy and open GitHub",
+                "Start guided uninstall",
+                "Scan complete",
+                "Review required",
+                "Back to results",
+                "Cleanup summary",
+                "Cleanup history",
+                "Matched folders",
+                "Registry matches",
+                "Next steps",
+                "Recovery and report",
+                "Starting",
+                "Ready",
+                "Polling only",
+                "Unavailable",
+                "Stop recording, check the folder and try again.",
+                "Could not clear the pending scan.",
+                "File events incomplete. Take a fresh snapshot.",
+                "Registry",
+                "Folder",
+                "Installed apps",
+                "Incomplete",
+            ] {
+                let label = tr(key);
+                assert!(!label.trim().is_empty());
+                assert_ne!(label, key, "{lang:?} — {key}");
+            }
+            assert!(tr("Permanent exclusions (3)").contains("(3)"));
+            assert!(tr("Could not clear the pending scan. Code 42").ends_with("Code 42"));
+        }
+        select(Language::English);
+    }
+
     #[test]
     fn all_languages_cover_navigation_and_destructive_confirmations() {
         for lang in [

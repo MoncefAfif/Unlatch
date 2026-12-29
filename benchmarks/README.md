@@ -1,6 +1,8 @@
 # Windows performance measurements
 
-[Unlatch 0.8.0 and Revo Uninstaller Pro 5.5.6](pro/README.md) includes the Pro comparison, raw data and collector source.
+[Cleanup accuracy and recovery tests](accuracy/README.md) · [Latest Revo Pro measurements](pro/README.md)
+
+[Archived v0.8.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.8.0/benchmarks/pro) includes the previous raw data and collector source.
 
 ## Archived measurements for Unlatch 0.5.0
 

@@ -74,6 +74,7 @@ pub(crate) struct Deep {
     tab: Tab,
     name: String,
     selection: Option<Box<Program>>,
+    former: bool,
     plan: Option<Box<Plan>>,
     orphans: Option<Discovery>,
     review: Option<Box<Review>>,
@@ -93,10 +94,57 @@ impl Deep {
         if self.is_busy() {
             return;
         }
+        self.former = false;
         self.name.clone_from(&app.name);
         self.selection = Some(Box::new(app.clone()));
         self.tab = Tab::Preview;
         self.reset();
+    }
+
+    pub(crate) fn start_for(&mut self, ctx: &Context, app: &Program, former: bool) {
+        if self.is_busy() {
+            return;
+        }
+        self.select(app);
+        self.former = former;
+        self.simulate(ctx, &[]);
+    }
+    pub(crate) fn former_target(&self) -> Option<&Program> {
+        if self.is_busy() || self.review.is_some() || !self.former {
+            return None;
+        }
+        self.selection.as_deref()
+    }
+    pub(crate) fn preview_paths(&self) -> Vec<String> {
+        self.plan
+            .iter()
+            .flat_map(|p| p.rows.iter())
+            .map(|r| format!("{} · {}", r.path.display(), r.reason))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_preview(&mut self, p: &Program) {
+        self.select(p);
+        self.plan = Some(Box::new(Plan {
+            app: p.clone(),
+            state: State::Installed,
+            rows: vec![],
+            dependencies: Default::default(),
+            total: files::Stats::default(),
+            skipped: 0,
+            command: None,
+            matched_rule: None,
+        }));
+    }
+    pub(crate) fn installed_preview(&self) -> Option<(&Program, usize, u64)> {
+        let plan = self.plan.as_ref()?;
+        (!self.former
+            && plan.state == State::Installed
+            && !plan.app.id.is_empty()
+            && self.tab == Tab::Preview
+            && !self.is_busy())
+        .then_some((&plan.app, plan.rows.len(), plan.total.bytes))
     }
 
     fn reset(&mut self) {
@@ -174,7 +222,7 @@ impl Deep {
         }
     }
 
-    fn simulate(&mut self, ui: &Ui, apps: &[Program]) {
+    fn simulate(&mut self, ctx: &Context, apps: &[Program]) {
         let name = self.name.trim();
         let target = self
             .selection
@@ -186,12 +234,13 @@ impl Deep {
                 ..Default::default()
             });
         self.reset();
+        let former = self.former;
         self.start(
-            ui.ctx(),
+            ctx,
             "Scanning local folders and registry keys",
             false,
             move |progress| {
-                engine::scan(target, progress)
+                engine::scan(target, former, progress)
                     .map(Box::new)
                     .map(ResultPage::Plan)
             },
@@ -268,7 +317,7 @@ impl Deep {
                 Tab::Map => dependencies(ui, plan),
                 Tab::Privacy => privacy(ui, plan),
                 Tab::Preview => {
-                    if let Some(decision) = preview(ui, plan, &mut self.whole, unlocked) {
+                    if let Some(decision) = preview(ui, plan, &mut self.whole, unlocked,prefs) {
                         self.start(ui.ctx(), "Verifying this folder", false, move |progress| {
                             engine::review(decision, progress).map(Box::new).map(ResultPage::Review)
                         });
@@ -293,6 +342,7 @@ impl Deep {
                 );
                 if edit.changed() {
                     self.selection = None;
+                    self.former = false;
                     self.reset();
                 }
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -336,7 +386,7 @@ impl Deep {
             self.select(app);
         }
         if launch {
-            self.simulate(ui, apps);
+            self.simulate(ui.ctx(), apps);
         }
     }
 
@@ -395,8 +445,9 @@ impl Deep {
         if let Some(name) = choice {
             self.name = name;
             self.selection = None;
+            self.former = false;
             self.tab = Tab::Preview;
-            self.simulate(ui, apps);
+            self.simulate(ui.ctx(), apps);
         }
     }
 
@@ -405,7 +456,9 @@ impl Deep {
             return;
         };
         let force = review.decision.row.access == Access::Force;
-        let unlocked = complete && !prefs.protected(&review.decision.app);
+        let unlocked = complete
+            && !prefs.protected(&review.decision.app)
+            && !prefs.excludes_path(&review.finding.path);
         let mut cancel = false;
         let mut commit = false;
         ScrollArea::vertical().id_salt("review-deep").show(ui, |ui| {
@@ -499,7 +552,13 @@ fn tag(ui: &mut Ui, label: &str, color: egui::Color32) {
     );
 }
 
-fn preview(ui: &mut Ui, plan: &Plan, whole: &mut bool, unlocked: bool) -> Option<Decision> {
+fn preview(
+    ui: &mut Ui,
+    plan: &Plan,
+    whole: &mut bool,
+    unlocked: bool,
+    prefs: &Prefs,
+) -> Option<Decision> {
     let mut result = None;
     ui.horizontal_wrapped(|ui| {
         raw_heading(ui, &plan.app.name, 19.);
@@ -520,7 +579,7 @@ fn preview(ui: &mut Ui, plan: &Plan, whole: &mut bool, unlocked: bool) -> Option
         State::Installed => {
             note(
                 ui,
-                "Simulation only. The vendor may change or keep these items. Run its wizard from Installed, then scan again using the former name.",
+                "Simulation only. The vendor may change or keep these items. Review the uninstaller to continue.",
             );
             if let Some(command) = &plan.command {
                 ui.collapsing(tr("Vendor command"), |ui| {
@@ -561,11 +620,11 @@ fn preview(ui: &mut Ui, plan: &Plan, whole: &mut bool, unlocked: bool) -> Option
     for row in &plan.rows {
         if row.subcache {
             ui.indent(&row.path, |ui| {
-                if path_card(ui, row, !*whole, unlocked) {
+                if path_card(ui, row, !*whole, unlocked, prefs) {
                     result = Some(row);
                 }
             });
-        } else if path_card(ui, row, !*whole, unlocked) {
+        } else if path_card(ui, row, !*whole, unlocked, prefs) {
             result = Some(row);
         }
     }
@@ -576,14 +635,18 @@ fn preview(ui: &mut Ui, plan: &Plan, whole: &mut bool, unlocked: bool) -> Option
     })
 }
 
-fn path_card(ui: &mut Ui, row: &Row, keep: bool, unlocked: bool) -> bool {
+fn path_card(ui: &mut Ui, row: &Row, keep: bool, unlocked: bool, prefs: &Prefs) -> bool {
+    let excluded = row.path.is_absolute() && prefs.excludes_path(&row.path);
+    let unlocked = unlocked && !excluded;
     let mut clicked = false;
     ui.push_id(&row.path, |ui| {
         card().inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 let can_move = unlocked && engine::eligible(row, keep);
-                if !row.owners.is_empty() {
+                if excluded {
+                    tag(ui, "Protected by exclusion", danger());
+                } else if !row.owners.is_empty() {
                     tag(ui, "Shared · protected", danger());
                 } else if row.stats.incomplete {
                     tag(ui, "Partial · protected", danger());
@@ -710,6 +773,23 @@ fn dependencies(ui: &mut Ui, plan: &Plan) {
             }
         });
     }
+}
+
+pub(crate) fn json(name: &str) -> Result<serde_json::Value, String> {
+    let app = Program {
+        name: name.into(),
+        ..Default::default()
+    };
+    let plan = engine::scan(app, false, &Progress::default())?;
+    let prefs = crate::exclusions::current()?;
+    let rows=plan.rows.iter().map(|row|serde_json::json!({
+        "path":row.path.to_string_lossy(),"reason":row.reason,"bytes":row.stats.bytes,
+        "personal":row.stats.hints>0,"incomplete":row.stats.incomplete,
+        "eligible_cache":row.access==Access::Cache && engine::eligible(row,true) && !prefs.excludes_path(&row.path)
+    })).collect::<Vec<_>>();
+    Ok(
+        serde_json::json!({"rows":rows,"skipped":plan.skipped,"bytes":plan.total.bytes,"incomplete":plan.total.incomplete}),
+    )
 }
 
 #[cfg(test)]

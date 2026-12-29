@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-29",
+  "fixture": 1,
+  "query": "ZefiraCanvas090",
+  "targets": 3,
+  "decoys": 3,
+  "unlatch": {
+    "version": "0.9.0",
+    "sha256": "dcbec88bf3fb9a91506c66c8314ea29303e97e4adbd55457a5b848be2cb44849",
+    "standard": {
+      "exact_hits": 3,
+      "decoy_hits": 0,
+      "extra_rows": 0,
+      "duplicate_rows": 0,
+      "warnings": 0,
+      "review_only": false
+    },
+    "deep": {
+      "exact_hits": 3,
+      "decoy_hits": 0,
+      "extra_rows": 0,
+      "duplicate_rows": 0,
+      "skipped": 0,
+      "incomplete": false,
+      "eligible_cache": 1,
+      "unexpected_eligible": 0,
+      "personal_folders": 2
+    }
+  },
+  "revo": {
+    "version": "5.5.6 trial",
+    "workflow": "Forced Uninstall",
+    "mode": null,
+    "observation": "Operator-assisted, visually verified result trees",
+    "registry_keys": 1,
+    "registry_values": 1,
+    "folders_including_nested": 4,
+    "files": 3,
+    "exact_hits": 3,
+    "decoy_hits": 0
+  },
+  "post_check": "intact",
+  "fixture_cleanup": "verified",
+  "unlatch_only": {
+    "apps": 12,
+    "targets": 24,
+    "decoys": 48,
+    "true_positives": 24,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "restored_folders": 24,
+    "verified_files": 48,
+    "restored_bytes": 3072,
+    "untouched_decoys": 48
+  }
+}

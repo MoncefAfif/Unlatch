@@ -73,12 +73,15 @@ impl App {
                     Page::Windows => self.windows_page(ctx, ui),
                     Page::Monitor => self.monitor_page(ui),
                     Page::Settings => self.settings_page(ui),
-                    Page::Deep => self.deep.show(
-                        ui,
-                        &self.catalog.apps,
-                        &self.prefs,
-                        self.catalog.warnings.is_empty() && !self.catalog.apps.is_empty(),
-                    ),
+                    Page::Deep => {
+                        self.guided_preview(ui);
+                        self.deep.show(
+                            ui,
+                            &self.catalog.apps,
+                            &self.prefs,
+                            self.catalog.warnings.is_empty() && !self.catalog.apps.is_empty(),
+                        );
+                    }
                     Page::Discover => {
                         if let Some(id) = self.discovery.show(ui, &self.catalog.apps, focus)
                             && let Some(p) = self.catalog.apps.iter().find(|p| p.id == id)
@@ -226,13 +229,6 @@ impl App {
                 WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), tr(label))
             });
             let active = self.page == page;
-            if page == Page::Monitor && self.live.running() {
-                ui.painter().circle_filled(
-                    rect.right_center() - vec2(9., 0.),
-                    4.,
-                    Color32::from_rgb(77, 220, 170),
-                );
-            }
             let p = ui.painter();
             if active || response.hovered() || response.has_focus() {
                 p.rect_filled(rect, 8, if active { NAV_ACTIVE } else { NAV_HOVER });
@@ -265,6 +261,18 @@ impl App {
                 bold(14.),
                 if active { WHITE } else { NAV_TEXT },
             );
+            if page == Page::Monitor && self.live.running() {
+                // The timeline isn't drawn on other pages, but the indicator
+                // must still reflect changes to the live watchers.
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+                let status = if self.live.healthy() {
+                    Color32::from_rgb(77, 220, 170)
+                } else {
+                    Color32::from_rgb(255, 193, 94)
+                };
+                p.circle_filled(rect.right_center() - vec2(9., 0.), 4., status);
+            }
             if response.clicked() {
                 self.page = page;
                 self.notice = None;
@@ -420,6 +428,7 @@ impl App {
             if r.clicked() {
                 self.flow.selecting = !self.flow.selecting;
                 self.flow.selected.clear();
+                self.flow.quiet = false;
             }
         }
         if !matches!(
@@ -461,6 +470,7 @@ impl App {
                 ui.strong(format!("{}   {}", tr("Selected"), self.flow.selected.len()));
                 ui.add_enabled_ui(!self.flow.selected.is_empty(), |ui| {
                     if button(ui, "Review queue", true).clicked() {
+                        self.flow.quiet = false;
                         self.dialog = Some(Dialog::Batch)
                     }
                     if button(ui, "Clear selection", false).clicked() {

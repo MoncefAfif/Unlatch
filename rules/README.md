@@ -2,19 +2,25 @@
 
 [apps.json](apps.json) maps Windows display names to exact folder names. Unlatch embeds this file when it builds. The scanner runs on demand and never downloads rules or runs code from them.
 
+Version 0.9.0 covers **121 apps**, 33 alternate display names and 128 directory names. The [folder reference table](evidence.md) lists the source for each spelling and explains the limits of the evidence. It includes desktop app profiles, install directories and earlier releases. It does not imply that all 121 products have been installed and removed in a lab.
+
 For example, a program listed as GitHub Desktop can also use a folder called GitHubDesktop.
 
 ```json
 {"name":"GitHub Desktop","aliases":[],"folders":["GitHub Desktop","GitHubDesktop"]}
 ```
 
-The **name** is the usual Windows display name. **aliases** lists alternate display names. **folders** lists individual directory names. Use the spelling shown by the application. Matching ignores ASCII case and a small set of architecture suffixes on display names.
+The **name** is the usual Windows display name. **aliases** lists alternate display names. **folders** lists individual directory names. Use the spelling shown by the application. Matching ignores ASCII case and strips the exact suffixes ` (x64)`, ` (x86)`, ` (64-bit)` and ` (32-bit)` from incoming display names. Leave those suffixes out of the catalog. A display name, alias and folder can share a spelling only within the same rule.
+
+## Validate the catalog
+
+Run `cargo test --locked deep::rules::` on Windows. The tests look up every display name and alias, exercise the architecture variants, and reject similar names. They create a temporary directory for each exact folder name and a similarly named neighbor, then run the real orphan folder discovery code. Protected folders with a cache must stay out of the results. A separate example checks that an unknown folder with a cache stays distinguishable from a rule match.
 
 ## Submit a rule
 
 1. Check the app on a clean profile. Record its version and the directory names it creates. Remove identifying details from any evidence you publish.
 2. Edit [apps.json](apps.json) and use one object per application. A rule supports up to 16 aliases and 16 folders. Keep shared publishers, Windows names, profile folders, drive names, wildcards and path separators out of the lists. Each folder should map to one app.
-3. Add a test covering the expected match and a similar name that should stay separate. See [the rule tests](../src/deep/rules.rs).
+3. Add an entry to [the folder reference table](evidence.md) and include a test for any unusual spelling or similar product that should stay separate. The [rule tests](../src/deep/rules.rs) exercise new mappings automatically.
 4. Run `cargo test --locked deep::` on Windows. In a pull request, describe the tested versions and include an example of a nearby unrelated folder.
 
 The parser rejects unknown fields, duplicate mappings and unsafe names. Invalid data disables the bundled rules. Folder aliases are read-only discovery hints. Adding a mapping cannot grant a rule permission to move files.

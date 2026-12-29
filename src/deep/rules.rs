@@ -1,7 +1,7 @@
 //! Embedded, declarative discovery hints. Rules never authorize an operation.
 use crate::cleanup;
 use serde::Deserialize;
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -20,13 +20,17 @@ impl Rule {
 }
 
 pub(super) fn by_app(input: &str) -> Option<&'static Rule> {
-    all().iter().find(|rule| rule.matches(input))
+    let catalog = catalog();
+    let key = cleanup::app_folder(input).to_ascii_lowercase();
+    catalog.names.get(&key).map(|&index| &catalog.rules[index])
 }
 
 pub(super) fn by_folder(input: &str) -> Option<&'static Rule> {
-    all()
-        .iter()
-        .find(|rule| rule.folders.iter().any(|s| s.eq_ignore_ascii_case(input)))
+    let catalog = catalog();
+    catalog
+        .folders
+        .get(&input.to_ascii_lowercase())
+        .map(|&index| &catalog.rules[index])
 }
 
 pub(super) fn component(name: &str) -> bool {
@@ -46,34 +50,63 @@ pub(super) fn component(name: &str) -> bool {
             | "registry" | "config.msi" | "installer" | "windows kits")
 }
 
-fn parse(data: &str) -> Option<Vec<Rule>> {
+// Orphan discovery compares a candidate with every installed registration.
+// Build both exact-match indexes only when a scan first needs the catalog.
+#[derive(Default)]
+struct Catalog {
+    rules: Vec<Rule>,
+    names: BTreeMap<String, usize>,
+    folders: BTreeMap<String, usize>,
+}
+
+fn parse(data: &str) -> Option<Catalog> {
     let rules = serde_json::from_str::<Vec<Rule>>(data).ok()?;
     if rules.is_empty() || rules.len() > 1024 {
         return None;
     }
-    let mut names = BTreeSet::new();
-    let mut folders = BTreeSet::new();
-    for rule in &rules {
-        if rule.aliases.len() > 16
-            || rule.folders.is_empty()
-            || rule.folders.len() > 16
-            || std::iter::once(&rule.name)
-                .chain(&rule.aliases)
-                .any(|n| !component(n) || !names.insert(cleanup::app_folder(n).to_lowercase()))
-            || rule
-                .folders
-                .iter()
-                .any(|f| !component(f) || !folders.insert(f.to_lowercase()))
-        {
+    let mut names = BTreeMap::new();
+    let mut folders = BTreeMap::new();
+    let mut owners = BTreeMap::new();
+    for (index, rule) in rules.iter().enumerate() {
+        if rule.aliases.len() > 16 || rule.folders.is_empty() || rule.folders.len() > 16 {
             return None;
         }
+        let labels = std::iter::once(&rule.name).chain(&rule.aliases);
+        for (key, is_folder) in labels
+            .map(|s| (s, false))
+            .chain(rule.folders.iter().map(|s| (s, true)))
+        {
+            // The scanner resolves display names and folder names in either
+            // direction. A shared spelling must identify the very same app.
+            // Reject ambiguous Unicode case variants without widening matches.
+            if !component(key)
+                || cleanup::app_folder(key) != key
+                || owners
+                    .insert(key.to_uppercase().to_lowercase(), index)
+                    .is_some_and(|owner| owner != index)
+            {
+                return None;
+            }
+            let map = if is_folder { &mut folders } else { &mut names };
+            if map.insert(key.to_ascii_lowercase(), index).is_some() {
+                return None;
+            }
+        }
     }
-    Some(rules)
+    Some(Catalog {
+        rules,
+        names,
+        folders,
+    })
+}
+
+fn catalog() -> &'static Catalog {
+    static RULES: OnceLock<Catalog> = OnceLock::new();
+    RULES.get_or_init(|| parse(include_str!("../../rules/apps.json")).unwrap_or_default())
 }
 
 pub(super) fn all() -> &'static [Rule] {
-    static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
-    RULES.get_or_init(|| parse(include_str!("../../rules/apps.json")).unwrap_or_default())
+    &catalog().rules
 }
 
 #[cfg(test)]
@@ -82,7 +115,7 @@ mod tests {
 
     #[test]
     fn shipped_rules_identify_known_aliases_without_substrings() {
-        assert!(all().len() >= 20);
+        assert!(all().len() >= 121);
         let name = "Microsoft Visual Studio Code (User)";
         assert_eq!(by_folder("Code").unwrap().name, by_app(name).unwrap().name);
         assert_eq!(
@@ -91,6 +124,79 @@ mod tests {
         );
         assert!(by_app("Discord Pro").is_none());
         assert!(by_folder("DiscordBackup").is_none());
+    }
+
+    #[test]
+    fn every_mapping_resolves_only_its_own_display_and_directory_names() {
+        for rule in all() {
+            for label in std::iter::once(&rule.name).chain(&rule.aliases) {
+                for suffix in ["", " (x64)", " (x86)", " (64-bit)", " (32-bit)"] {
+                    let input = format!("{}{suffix}", label.to_ascii_uppercase());
+                    assert!(rule.matches(&input), "{input}");
+                    assert!(std::ptr::eq(by_app(&input).unwrap(), rule), "{input}");
+                }
+                for near in [format!("{label} Backup"), format!("Old {label}")] {
+                    assert!(by_app(&near).is_none(), "{near}");
+                    assert!(!rule.matches(&near));
+                }
+            }
+            for name in &rule.folders {
+                let found = by_folder(&name.to_ascii_uppercase()).unwrap();
+                assert!(std::ptr::eq(found, rule), "{name}");
+                assert!(by_folder(&format!("{name}-old")).is_none(), "{name}");
+                assert!(by_folder(&format!("Copy of {name}")).is_none(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn orphan_discovery_on_disposable_exact_and_neighboring_directories() {
+        use crate::deep::{Progress, files};
+        use std::{collections::BTreeSet, fs, time::SystemTime};
+
+        let root = std::env::temp_dir().join(format!(
+            "unlatch-rules-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut expected = BTreeSet::new();
+        let mut created = Vec::new();
+        for name in all().iter().flat_map(|rule| &rule.folders) {
+            expected.insert((name.clone(), true));
+            for dir in [root.join(name), root.join(format!("{name}-old"))] {
+                fs::create_dir(&dir).unwrap();
+                created.push(dir);
+            }
+        }
+        // A known cache can be discovered without a rule, but it must never
+        // cause system, shared or user-profile roots to appear as candidates.
+        for name in [
+            "Windows",
+            "Microsoft",
+            "OneDrive",
+            "Documents",
+            "Fixture Tool",
+        ] {
+            let dir = root.join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::create_dir(dir.join("Cache")).unwrap();
+            created.push(dir.clone());
+            created.push(dir.join("Cache"));
+        }
+        expected.insert(("Fixture Tool".into(), false));
+        let found = files::discover(&root, &Progress::default());
+        for dir in created.into_iter().rev() {
+            fs::remove_dir(dir).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+        assert_eq!(
+            found.unwrap().into_iter().collect::<BTreeSet<_>>(),
+            expected
+        );
     }
 
     #[test]
@@ -103,6 +209,12 @@ mod tests {
             r#"[{"name":"Test","folders":["C:\\Users"],"aliases":[]}]"#,
             r#"[{"name":"Test","folders":["*"],"aliases":[]}]"#,
             r#"[{"name":"Test","folders":["Microsoft"],"aliases":[]}]"#,
+            r#"[{"name":"Windows (x64)","folders":["Fixture"],"aliases":[]}]"#,
+            r#"[{"name":"Alpha","folders":["Beta"],"aliases":[]},{"name":"BETA","folders":["Other"],"aliases":[]}]"#,
+            r#"[{"name":"Alpha","folders":["Alpha"],"aliases":["Beta"]},{"name":"Gamma","folders":["beta"],"aliases":[]}]"#,
+            r#"[{"name":"Alpha","folders":["Alpha"],"aliases":[]},{"name":"Beta","folders":["Gamma"],"aliases":["ALPHA"]}]"#,
+            r#"[{"name":"Alpha","folders":["Omega"],"aliases":[]},{"name":"Beta","folders":["omega"],"aliases":[]}]"#,
+            r#"[{"name":"Alpha","folders":["Straße"],"aliases":[]},{"name":"Beta","folders":["STRASSE"],"aliases":[]}]"#,
         ] {
             assert!(parse(data).is_none(), "{data}");
         }

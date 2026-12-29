@@ -22,12 +22,105 @@ use windows_sys::Win32::{
 };
 use winreg::{RegKey, enums::*};
 type Rows = Arc<Mutex<VecDeque<(u64, String)>>>;
+
+// Keep source health outside the rolling log. A filter or 2,048 later events
+// must not hide the fact that one of the watchers failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Source {
+    #[default]
+    Starting,
+    Ready,
+    Polling,
+    Incomplete,
+    Unavailable,
+}
+
+impl Source {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "Starting",
+            Self::Ready => "Ready",
+            Self::Polling => "Polling only",
+            Self::Incomplete => "Incomplete",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Coverage {
+    folder: Source,
+    registry: Source,
+    apps: Source,
+    subscriptions: usize,
+}
+
+impl Coverage {
+    fn healthy(self) -> bool {
+        self.folder == Source::Ready
+            && self.registry == Source::Ready
+            && self.apps == Source::Ready
+            && self.subscriptions > 0
+    }
+
+    fn sample(&mut self, registry: bool, apps: bool, subscriptions: usize, partial: bool) {
+        self.subscriptions = subscriptions;
+        self.registry = if !registry {
+            Source::Unavailable
+        } else if subscriptions == 0 {
+            Source::Polling
+        } else if partial {
+            Source::Incomplete
+        } else {
+            Source::Ready
+        };
+        self.apps = if apps {
+            Source::Ready
+        } else {
+            Source::Unavailable
+        };
+    }
+
+    fn show(self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (label, status) in [
+                ("Folder", self.folder),
+                ("Registry", self.registry),
+                ("Installed apps", self.apps),
+            ] {
+                let color = match status {
+                    Source::Ready => green(),
+                    Source::Starting => muted(),
+                    _ => danger(),
+                };
+                let mut text = format!("{} · {}", tr(label), tr(status.label()));
+                if label == "Registry" && status != Source::Starting {
+                    text.push_str(&format!(" ({}/3)", self.subscriptions));
+                }
+                ui.colored_label(color, text);
+            }
+        });
+        if self.folder == Source::Unavailable {
+            ui.colored_label(
+                danger(),
+                tr("Stop recording, check the folder and try again."),
+            );
+        } else if self.folder == Source::Incomplete {
+            ui.colored_label(
+                danger(),
+                tr("File events incomplete. Take a fresh snapshot."),
+            );
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     path: String,
     branch: String,
     filter: String,
     rows: Rows,
+    coverage: Arc<Mutex<Coverage>>,
     stop: Option<Arc<AtomicBool>>,
     started: Option<Instant>,
     initialized: bool,
@@ -40,10 +133,17 @@ impl Drop for Session {
 #[derive(Clone)]
 struct Log {
     rows: Rows,
+    coverage: Arc<Mutex<Coverage>>,
     stop: Arc<AtomicBool>,
     start: Instant,
 }
 impl Log {
+    fn update(&self, change: impl FnOnce(&mut Coverage)) {
+        if let Ok(mut state) = self.coverage.lock() {
+            change(&mut state);
+        }
+    }
+
     fn push(&self, text: String) {
         if let Ok(mut rows) = self.rows.lock() {
             if rows.len() >= 2048 {
@@ -138,6 +238,7 @@ fn files(path: &Path, log: &Log) -> io::Result<()> {
             let mut wait = WAIT_TIMEOUT;
             while !log.stopped() && wait == WAIT_TIMEOUT {
                 if first {
+                    log.update(|s| s.folder = Source::Ready);
                     log.push("Watching folder and descendants".into());
                     first = false;
                 }
@@ -158,11 +259,18 @@ fn files(path: &Path, log: &Log) -> io::Result<()> {
             }
             let data = std::slice::from_raw_parts(buffer.as_ptr().cast(), n as usize);
             if changes(data, |s| log.push(s)).is_none() {
+                log.update(|s| s.folder = Source::Incomplete);
                 log.push("File events incomplete. Take a fresh snapshot.".into());
             }
         }
     }
     Ok(())
+}
+fn watch_folder(path: &Path, log: &Log) {
+    if let Err(e) = files(path, log) {
+        log.update(|s| s.folder = Source::Unavailable);
+        log.push(format!("Folder watch stopped. {e}"));
+    }
 }
 type State = BTreeMap<String, String>;
 fn diff(before: &State, after: &State, mut send: impl FnMut(String)) {
@@ -307,15 +415,22 @@ fn registry(branch: &str) -> Option<State> {
     Some(state)
 }
 fn watch_registry(branch: String, log: Log) {
-    let mut watches: Vec<_> = roots()
-        .into_iter()
-        .filter_map(|(root, label, view)| {
-            let key = RegKey::predef(root)
-                .open_subkey_with_flags(&branch, KEY_NOTIFY | view)
-                .ok()?;
-            Subscription::subscribe(key, format!(r"{label}\{branch}")).ok()
-        })
-        .collect();
+    let mut watches = Vec::new();
+    let mut partial = false;
+    for (root, label, view) in roots() {
+        let key = match RegKey::predef(root).open_subkey_with_flags(&branch, KEY_NOTIFY | view) {
+            Ok(key) => key,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                partial = true;
+                continue;
+            }
+        };
+        match Subscription::subscribe(key, format!(r"{label}\{branch}")) {
+            Ok(watch) => watches.push(watch),
+            Err(_) => partial = true,
+        }
+    }
     log.push(format!("Live registry subscriptions   {} / 3 existing branches. Other changes use periodic comparisons.",watches.len()));
     let mut prev = None;
     let mut apps = None;
@@ -324,6 +439,7 @@ fn watch_registry(branch: String, log: Log) {
         let start = Instant::now();
         let current = registry(&branch);
         let next = programs();
+        log.update(|s| s.sample(current.is_some(), next.is_some(), watches.len(), partial));
         for (old, new) in [(&prev, &current), (&apps, &next)] {
             if let (Some(a), Some(b)) = (old, new) {
                 diff(a, b, |line| log.push(line));
@@ -342,7 +458,16 @@ fn watch_registry(branch: String, log: Log) {
         prev = current;
         apps = next;
         loop {
+            let previous = watches.len();
             watches.retain(|s| s.poll(&log));
+            if watches.len() != previous {
+                partial = true;
+                log.update(|s| s.sample(prev.is_some(), apps.is_some(), watches.len(), true));
+                log.push(format!(
+                    "Registry notifications reduced to {} / 3 branches.",
+                    watches.len()
+                ));
+            }
             if log.stopped() || start.elapsed() >= Duration::from_secs(1) {
                 break;
             }
@@ -360,26 +485,30 @@ impl Session {
         self.end();
         let stop = Arc::new(AtomicBool::new(false));
         self.rows = Rows::default();
+        self.coverage = Default::default();
         let start = Instant::now();
         self.started = Some(start);
         self.stop = Some(stop.clone());
         let log = Log {
             rows: self.rows.clone(),
+            coverage: self.coverage.clone(),
             stop,
             start,
         };
         let dir = PathBuf::from(&self.path);
         let l = log.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = files(&dir, &l) {
-                l.push(format!("Folder watch stopped. {e}"));
-            }
-        });
+        std::thread::spawn(move || watch_folder(&dir, &l));
         let b = self.branch.clone();
         std::thread::spawn(move || watch_registry(b, log));
     }
     pub fn running(&self) -> bool {
         self.stop.is_some()
+    }
+    fn coverage(&self) -> Coverage {
+        self.coverage.lock().map(|s| *s).unwrap_or_default()
+    }
+    pub(crate) fn healthy(&self) -> bool {
+        self.running() && self.coverage().healthy()
     }
     pub fn show(&mut self, ui: &mut Ui) {
         if !self.initialized {
@@ -397,7 +526,8 @@ impl Session {
                 heading(ui,"Installation timeline",18.);
                 if self.running(){
                     ui.ctx().request_repaint_after(Duration::from_millis(350));
-                    ui.colored_label(green(),format!("●  {} s",self.started.map_or(0,|t|t.elapsed().as_secs())));
+                    let color = if self.healthy() { green() } else { muted() };
+                    ui.colored_label(color,format!("●  {} s",self.started.map_or(0,|t|t.elapsed().as_secs())));
                     if button(ui,"Stop recording",true).clicked(){self.end();}
                 }else{
                     ui.add_enabled_ui(!cfg!(feature="preview") && !self.path.is_empty() && branch_valid(&self.branch),|ui|{
@@ -406,6 +536,9 @@ impl Session {
                     if self.started.is_some() && button(ui,"Clear timeline",false).clicked(){self.rows=Rows::default();self.started=None;self.filter.clear();}
                 }
             });
+            if self.running() {
+                self.coverage().show(ui);
+            }
             note(ui,"Live file events in one folder. Every second, compare apps and immediate subkeys under HKCU and HKLM. Other programs can contribute changes.");
             ui.add_enabled_ui(!self.running(),|ui|{
                 egui::Grid::new("live path").num_columns(2).show(ui,|ui|{
@@ -447,6 +580,7 @@ mod tests {
             start: Instant::now(),
             stop: Arc::new(AtomicBool::new(false)),
             rows: Rows::default(),
+            coverage: Default::default(),
         };
         let watcher = log.clone();
         let p = dir.clone();
@@ -468,6 +602,7 @@ mod tests {
             false
         };
         let ready = wait("Watching");
+        assert_eq!(log.coverage.lock().unwrap().folder, Source::Ready);
         let file = dir.join("unlatch-event.txt");
         std::fs::write(&file, b"fixture").unwrap();
         let seen = wait("unlatch-event.txt");
@@ -476,6 +611,61 @@ mod tests {
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
         assert!(ready && seen);
+    }
+    #[test]
+    fn missing_folder_stays_visible_when_later_events_roll_the_log() {
+        let missing = std::env::temp_dir().join(format!(
+            "unlatch-missing-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut session = Session::default();
+        assert!(!session.running());
+        let stop = Arc::new(AtomicBool::new(false));
+        session.stop = Some(stop.clone());
+        let log = Log {
+            start: Instant::now(),
+            stop,
+            rows: session.rows.clone(),
+            coverage: session.coverage.clone(),
+        };
+        log.update(|s| s.sample(true, true, 3, false));
+        assert!(!session.healthy());
+        watch_folder(&missing, &log);
+        for _ in 0..2048 {
+            log.push("Registry activity".into());
+        }
+        assert!(!session.healthy());
+        assert_eq!(session.coverage().folder, Source::Unavailable);
+        assert_eq!(session.coverage().registry, Source::Ready);
+        session.end();
+        assert!(!session.running());
+    }
+
+    #[test]
+    fn partial_subscriptions_and_failed_samples_do_not_signal_full_capture() {
+        let mut s = Coverage {
+            folder: Source::Ready,
+            ..Default::default()
+        };
+        assert!(!s.healthy());
+        s.sample(true, true, 2, false);
+        assert!(s.healthy());
+        s.sample(true, true, 1, true);
+        assert_eq!(s.registry, Source::Incomplete);
+        assert!(!s.healthy());
+        s.sample(true, true, 0, true);
+        assert_eq!(s.registry, Source::Polling);
+        assert!(!s.healthy());
+        s.sample(false, true, 3, false);
+        assert_eq!(s.registry, Source::Unavailable);
+        assert!(!s.healthy());
+        s.sample(true, false, 3, false);
+        assert_eq!(s.apps, Source::Unavailable);
+        assert!(!s.healthy());
     }
     #[test]
     fn notifications_are_bounded_and_utf16() {
@@ -509,6 +699,7 @@ mod tests {
             start: Instant::now(),
             stop: Arc::new(AtomicBool::new(false)),
             rows: Rows::default(),
+            coverage: Default::default(),
         };
         watch.key.set_value("UnlatchFixture", &"before").unwrap();
         for _ in 0..100 {
@@ -541,6 +732,7 @@ mod tests {
             start: Instant::now(),
             stop: Arc::new(AtomicBool::new(false)),
             rows: Rows::default(),
+            coverage: Default::default(),
         };
         for i in 0..3000 {
             log.push(i.to_string())

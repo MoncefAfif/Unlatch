@@ -132,7 +132,7 @@ impl App {
                 metric(&mut cols[0],"Installed apps",reported(total),
                     format!("{}  ·  {rated} / {}",tr("Reported size"),apps.len()),ink());
                 metric(&mut cols[1],"In Recovery",human_bytes(bytes),
-                    format!("{}  ·  {}",tr("Verified folders"),folders.len()),accent());
+                    format!("{}  ·  {}",tr("Metadata checked"),folders.len()),accent());
                 metric(&mut cols[2],"Free space gained",gained,deleted,green());
             });
             ui.add_space(4.);
@@ -157,7 +157,7 @@ impl App {
                     note(ui,"Some disk measurements are unavailable.");
                 }
                 if !disk.items.warnings.is_empty() {
-                    note(ui,"Only verified folders are included. Open Recovery to review warnings.");
+                    note(ui,"Some backups need attention. Open Recovery to review warnings.");
                 }
                 reminder(ui,&disk.items,self.prefs.reminder_days);
                 ui.horizontal_wrapped(|ui|{

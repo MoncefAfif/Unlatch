@@ -65,6 +65,14 @@ impl Item {
     pub fn path(&self) -> String {
         self.scope.path(&self.name)
     }
+    pub(crate) fn exclusion_key(&self) -> String {
+        let hive = if self.scope == Scope::User {
+            "HKCU"
+        } else {
+            "HKLM"
+        };
+        format!(r"{hive}\Software\{}", self.name)
+    }
     pub fn summary(&self) -> String {
         format!(
             "{} subkeys    ·    {} values",
@@ -220,6 +228,8 @@ pub fn scan(app: &Program, installed: &[Program]) -> (Vec<Item>, Vec<String>) {
 }
 
 pub fn remove(app: &Program, installed: &[Program], item: &Item) -> Result<(), String> {
+    let prefs = crate::exclusions::current()?;
+    crate::exclusions::check(prefs.excludes(&item.exclusion_key()) || prefs.protected(app))?;
     if !allowed(app, installed) || item.name != cleanup::app_folder(&app.name) {
         return Err("This key is protected or does not match the scan.".into());
     }

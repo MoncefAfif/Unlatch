@@ -7,15 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.8.0 (0/69 flagged)](https://img.shields.io/badge/VirusTotal-v0.8.0%200%2F69%20flagged-047857?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/6909500c0c2f6f00b4a92c8c46b18f389258802314ab6bc1729048de4c141a45/detection)
+[![VirusTotal for v0.9.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.9.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/dcbec88bf3fb9a91506c66c8314ea29303e97e4adbd55457a5b848be2cb44849/detection)
+
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.8.0 download in PowerShell</summary>
+<summary>Verify the v0.9.0 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-6909500c0c2f6f00b4a92c8c46b18f389258802314ab6bc1729048de4c141a45
+dcbec88bf3fb9a91506c66c8314ea29303e97e4adbd55457a5b848be2cb44849
 ```
 
 </details>
@@ -28,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.8.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.8.0) | 2026-12-28 | [0/69 flagged](https://www.virustotal.com/gui/file/6909500c0c2f6f00b4a92c8c46b18f389258802314ab6bc1729048de4c141a45/detection) |
 | [v0.5.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.5.0) | 2026-12-28 | [2/70 flagged](https://www.virustotal.com/gui/file/d9667b6e063b7cf5f5e63eed68b2126b0cc361698610dc5633ff3c42af93a558/detection) |
 | [v0.4.2](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.4.2) | 2026-12-28 | [1/69 flagged](https://www.virustotal.com/gui/file/263d5baaf8801e614dff643f77462cb207960e5debb7302e686f4f4e04bb8208/detection) |
 | [v0.4.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.4.1) | 2026-12-28 | [3/70 flagged](https://www.virustotal.com/gui/file/75b75c828154f2168fc346591377cfb128f679adbbc5e2274899a469127bc001/detection) |
@@ -41,7 +45,26 @@ These are dated snapshots. Open a report for its current results.
 
 *Screenshots use fictional apps and sample paths.*
 
-## What's new in 0.8.0
+## What's new in 0.9.0
+
+**Preview an uninstall before running it.** Open an app's details and choose **Guided uninstall**. Unlatch estimates the locations and size it can see. Use **Review uninstaller** to inspect the command. Only **Run uninstaller** launches the vendor wizard. When the wizard finishes, review the remaining matches and open **Cleanup report** to see what changed.
+
+![A completed leftover scan with actions for reporting, protection and recovery](assets/leftovers.png)
+
+| I want to… | In Unlatch |
+| --- | --- |
+| Keep a folder or key | Pick **Always protect folder** or **Protect key** beside a scan result. Manage local paths and HKCU or HKLM keys in **Settings → Permanent exclusions**. Protecting a child also blocks cleanup of its parent. Registry exclusions cover both views. |
+| Check a backup | **Recovery → Verify backups** reads saved folder contents and checks registry snapshots. Ordinary listing checks folder metadata. Older backups may lack a saved checksum. |
+| Understand disk usage | **Cleanup report** lists the latest scan, warnings, protected matches and retained history for the app name. **History → Cleanup report** covers the retained log across apps. Copy or save a new text file. Quarantine keeps files on disk. New permanent deletion entries record the observed change in free space when available. |
+| Report an issue | Choose **Report a bug** after a scan, or **Settings → Preview bug report**. Fill in the steps and expected and actual results. **Copy and open GitHub** opens the [bug form](https://github.com/MoncefAfif/Unlatch/issues/new?template=bug_report.yml). Review and paste the report yourself. You can also share it on [Discord](https://discord.gg/nwGXqeJ3NJ). |
+
+Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other tools and vendor uninstallers have their own behavior. Reports may include private paths and earlier actions under the same app name. Review them before sharing. The pre-uninstall estimate covers a wider scan area, so subtracting the final scan size does not measure freed space.
+
+**Seven fixes** address stale Deep scan results after removal, inconsistent save-file hints, quiet mode carrying into a new queue, missing monitor warnings, completed checkpoints staying pending, hidden Recovery selections and misleading job names after a failed restore.
+
+**121 app rules** now cover 33 alternative display names and 128 folder names. See [references and test coverage](rules/evidence.md). The tests use disposable directories and name variants. A rule alone cannot authorize removal.
+
+## Scanning and app management
 
 **Want to keep your settings and saves?** Right-click an installed app and choose **Simulate cleanup**. Run **Simulate** to see what Unlatch can find before you start an uninstaller. After removal, enter the former name in **Deep scan**. Leave **Keep my data** on to limit eligible moves to recognized cache folders. Review each path before confirming. The ordinary **Leftover scan** still offers whole folders.
 
@@ -71,7 +94,7 @@ These are dated snapshots. Open a report for its current results.
 
 ### What the new tools can verify
 
-- Deep scan checks exact names and [20 bundled detection rules](rules/README.md). It checks AppData, trusted installation roots, ProgramData, temporary folders, shortcuts and direct or publisher-nested Software keys. Machine-wide matches, aliases, registry entries and shortcuts in this view are read-only. The dependency map uses registered paths and names. It cannot see every runtime dependency or unregistered application.
+- Deep scan checks exact names and [121 bundled detection rules](rules/README.md). It checks AppData, trusted installation roots, ProgramData, temporary folders, shortcuts and direct or publisher-nested Software keys. Machine-wide matches, aliases, registry entries and shortcuts in this view are read-only. The dependency map uses registered paths and names. It cannot see every runtime dependency or unregistered application.
 - **Keep my data** reduces the risk of moving personal files. A cache can still contain important data. Previews estimate current contents and cannot predict a vendor wizard's actions. Moving a folder to Recovery does not free space.
 - The live timeline records Windows file notifications under the selected directory, registry activity in available branches, and roughly once-per-second comparisons of immediate subkeys and installed versions. It retains up to 2,048 events in memory. Fast changes may be missed or combined. Events can come from unrelated programs. No background service runs after exit.
 - New folder backups include a SHA-256 content check for regular files' default data streams. Older copies can only be compared around restoration. Registry restores check the backed-up key tree and typed values. **Recovery** flags interrupted operations for review. Keep independent backups. Partial permanent deletions cannot be undone.
@@ -89,7 +112,7 @@ These are dated snapshots. Open a report for its current results.
 | Repair a stale listing | Under **Windows tools → Broken entries**, scan for eligible per-user entries with a missing uninstaller. Review and back up an entry before removing its listing. Restore it from the same screen. |
 | Review personal data | Expand **File preview** in a scan to check a sample of filenames, sizes and potential saves before quarantining a folder. |
 | Recover several items | Expand **Recovery → Restore by app** to review and restore selected folders and registry trees together. Each item can succeed or fail independently. |
-| See where space went | Open **Disk usage** to compare reported installation sizes, verified recovery storage and measured free-space changes after permanent deletion. Other disk activity can affect that measurement. |
+| See where space went | Open **Disk usage** to compare reported installation sizes, listed recovery storage and measured free-space changes after permanent deletion. Other disk activity can affect that measurement. |
 
 ![Disk usage showing installed size estimates, recovery storage, measured gains and the largest apps](assets/dashboard.png)
 
@@ -125,36 +148,49 @@ Export desktop registrations from **Settings** to a new CSV or JSON file. Export
 .\Unlatch.exe --export .\apps.csv | Out-Host
 .\Unlatch.exe --export .\apps.json | Out-Host
 .\Unlatch.exe --scan "Alpine Studio" | ConvertFrom-Json
+.\Unlatch.exe --deep-scan "Alpine Studio" | ConvertFrom-Json
 ```
 
-PowerShell waits for the portable GUI executable when you pipe its output. Choose a new filename for each export. The CLI has no uninstall, restore or cleanup command.
+The read-only Deep scan command includes match reasons, byte estimates, incomplete locations, possible personal data and cache review eligibility. PowerShell waits for the portable GUI executable when you pipe its output. Choose a new filename for each export. The CLI has no uninstall, restore or cleanup command.
 
 ## Cleanup and recovery
 
 - **Keep reviewing after a change.** Move a folder or remove a key and the original scan refreshes. Remaining items stay available, with fresh confirmations and details of any failures.
 - **See what Unlatch skipped.** The scan explains why it skipped a folder or key. If Unlatch cannot verify installed programs, you can review results while cleanup stays disabled. Hidden registrations also protect files in use.
 - **Stop waiting safely.** Leave a vendor wizard running and come back to the scan later. After two minutes, Unlatch offers to keep waiting or stop tracking the process. It never kills the uninstaller.
-- **Find a backup.** Search Recovery by app or path and sort folders by date or size. Unverified backups are flagged and excluded from the verified total. Inspect the quarantine directory with **Open storage**.
+- **Find a backup.** Search Recovery by app or path and sort folders by date or size. A full check flags unreadable or changed backups. Read the status on each folder before restoring. Inspect the quarantine directory with **Open storage**.
 - **Review local history.** Search the last 200 cleanup and recovery actions, including failures. Clearing the log leaves backups intact.
 
 ![Searchable cleanup history with completed actions and a failed restore](assets/history.png)
 
-## Unlatch 0.8.0 vs Revo Uninstaller Pro 5.5.6
+## Cleanup accuracy
 
-On this Windows 11 PC, Unlatch reached a responsive window sooner in every pair. It also used less memory and CPU during startup. **Revo Pro was faster between its first and last registry entries** once it began reading the program list.
+In one name-only test, **both products found the two target AppData folders and the registry key**. Neither listed a similarly named decoy. No removal was performed in this comparison. Revo's scan mode could not be confirmed.
 
-![Unlatch in green and Revo Pro in red. Unlatch started sooner and used less memory and CPU. Revo read the common entries in a shorter interval.](assets/pro.svg)
+| Same synthetic app | Targets found | Decoys reported |
+| --- | ---: | ---: |
+| Unlatch 0.9.0 · Leftover scan | 3 / 3 | 0 / 3 |
+| Unlatch 0.9.0 · Deep scan | 3 / 3 | 0 / 3 |
+| Revo Uninstaller Pro 5.5.6 · Forced Uninstall | 3 / 3 | 0 / 3 |
 
-| Median | Unlatch 0.8.0 | Revo Pro 5.5.6 trial | Pairs |
+Separately, the Unlatch recovery test found **24 of 24** target folders across 12 synthetic apps. It left all 48 neighboring folders alone and restored 48 files byte-for-byte. This small, controlled test does not establish how either product will handle every real installation. [See the fixture, results and instructions](benchmarks/accuracy/README.md).
+
+## Unlatch 0.9.0 vs Revo Uninstaller Pro 5.5.6
+
+On this Windows 11 PC, Unlatch reached a responsive window in **77.51 ms** at the median, compared with **1,318.88 ms** for Revo Pro. Unlatch used 39.3% less working-set memory and 32.6% less private committed memory at five seconds. **Revo Pro read the common registry entries in a shorter interval** once it began reading them.
+
+![Six paired launches on one Windows 11 PC, Unlatch in green and Revo Pro in red](assets/pro.svg)
+
+| Median | Unlatch 0.9.0 | Revo Pro 5.5.6 trial | Pairs |
 | --- | ---: | ---: | ---: |
-| Startup to a responsive window | **111.86 ms** | 2,740.43 ms | 6 |
-| Working set at five seconds | **25.90 MiB** | 42.20 MiB | 5 |
-| Private commit at five seconds | **8.18 MiB** | 11.87 MiB | 5 |
-| Share of system CPU over the first five seconds | **0.195%** | 1.855% | 5 |
-| Launch to last common registry entry | **83.68 ms** | 2,368.83 ms | 6 |
-| First to last common entry | 39.17 ms | **5.84 ms** | 6 |
+| Startup to a responsive window | **77.51 ms** | 1,318.88 ms | 6 |
+| Working set at five seconds | **25.16 MiB** | 41.46 MiB | 6 |
+| Private commit at five seconds | **8.04 MiB** | 11.92 MiB | 6 |
+| Share of system CPU over the first five seconds | **0.195%** | 1.084% | 6 |
+| Launch to last common registry entry | **58.64 ms** | 1,001.57 ms | 6 |
+| First to last common entry | 31.27 ms | **6.00 ms** | 6 |
 
-The last two rows time access to the same 297 uninstall registry entries. They cannot establish when every row appeared on screen or how thoroughly either product removes leftovers. The Revo Pro trial ran with its own startup behavior and a larger window. In pair 1 its window responded after 6.11 seconds, so both apps' late-pair resource readings are excluded from the five-second medians. All observations are available in the [method and raw results](benchmarks/pro/README.md).
+The last two rows measure when each process opened the same 297 uninstall registry entries. They exclude leftover detection and cannot determine when all rows finished displaying. Revo Pro ran with its trial startup behavior and a larger window. All six pairs met the time cutoff. [Method, collector and raw results](benchmarks/pro/README.md).
 
 ## Previous comparison with Revo Free
 
@@ -226,8 +262,6 @@ These timings cover individual Unlatch operations without the user interface or 
 3. Choose **Run uninstaller** and finish the vendor’s wizard. It can request administrator permission and remove files independently. Unlatch cannot undo changes made by that wizard.
 4. After a successful exit, Unlatch refreshes the inventory and scans for leftovers. If you use **Stop waiting**, finish the wizard before choosing **Scan again**. After a requested Windows restart, reopen Unlatch and select **Resume scan** in **Installed apps**. **F5** repeats the scan or refreshes a list.
 
-![Leftover scan showing a matching AppData folder, its size and a registry key ready for review](assets/leftovers.png)
-
 **A matching name does not prove ownership.** Check for profiles, saves and shared settings. Folder moves and key removals are independent. Each action requires confirmation.
 
 | Action | What happens |
@@ -275,7 +309,7 @@ Tests exercise command parsing, a harmless launch of the test executable, read-o
 
 `cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.8.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.9.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 

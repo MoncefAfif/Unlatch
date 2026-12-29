@@ -37,12 +37,13 @@ fn reminder(ui: &mut Ui, items: &Recovery, days: u32) {
 }
 
 impl Entry {
-    fn detail(&self) -> String {
+    fn detail(&self, content_checked: bool) -> String {
         let info = match self {
-            Self::Folder(b) if b.has_checksum() => {
-                format!("{}   ·   SHA-256", human_bytes(b.bytes))
-            }
-            Self::Folder(b) => format!("{}   ·   {}", human_bytes(b.bytes), tr("Legacy backup")),
+            Self::Folder(b) => format!(
+                "{}   ·   {}",
+                human_bytes(b.bytes),
+                integrity_label(b, content_checked)
+            ),
             Self::Key(b) => tr(&b.item.summary()),
         };
         let elapsed = now().saturating_sub(self.created());
@@ -54,12 +55,15 @@ impl Entry {
         };
         format!("{info}    ·    {age}")
     }
+}
 
-    fn listed(&self, items: &Recovery) -> bool {
-        match self {
-            Self::Folder(b) => items.folders.contains(b),
-            Self::Key(b) => items.registry.contains(b),
-        }
+pub(crate) fn integrity_label(backup: &cleanup::Backup, content_checked: bool) -> String {
+    if !backup.has_checksum() {
+        format!("{}  ·  {}", tr("Legacy backup"), tr("No saved checksum"))
+    } else if content_checked {
+        tr("SHA-256 verified")
+    } else {
+        tr("Metadata checked")
     }
 }
 
@@ -157,31 +161,32 @@ impl Tools {
         }
     }
 
-    pub(crate) fn groups(&mut self, ui: &mut Ui, items: &Recovery, days: u32) {
+    pub(crate) fn groups(
+        &mut self,
+        ui: &mut Ui,
+        items: &Recovery,
+        visible: &Visible<'_>,
+        days: u32,
+    ) {
         self.report(ui);
         reminder(ui, items, days);
-        if !items.folders.is_empty() {
-            note(
-                ui,
-                "Restore checks file contents before and after moving. New backups also have a SHA-256 checksum from quarantine.",
-            );
-        }
-        if !items.registry.is_empty() {
-            note(
-                ui,
-                "Restore verifies every registry value and subkey after Windows commits the transaction.",
-            );
-        }
-        self.selection.retain(|s| s.listed(items));
+        self.selection.retain(|s| visible.contains(s));
         if items.folders.len() + items.registry.len() < 2 {
+            self.selection.clear();
+            return;
+        }
+        if visible.folders.is_empty() && visible.registry.is_empty() {
             return;
         }
         CollapsingHeader::new(RichText::new(tr("Restore by app")).font(bold(16.)).color(accent()))
             .id_salt("grouped recovery")
             .show(ui,|ui|{
                 note(ui,"Select one backup per destination. Existing files and registry keys are never overwritten.");
-                let entries=items.folders.iter().cloned().map(Entry::Folder)
-                    .chain(items.registry.iter().cloned().map(Entry::Key));
+                if visible.filtered || !self.selection.is_empty() {
+                    note(ui, "Changing the search clears hidden selections.");
+                }
+                let entries=visible.folders.iter().copied().cloned().map(Entry::Folder)
+                    .chain(visible.registry.iter().copied().cloned().map(Entry::Key));
                 let mut groups=BTreeMap::<String,Vec<Entry>>::new();
                 for entry in entries {groups.entry(entry.app().to_lowercase()).or_default().push(entry);}
                 for (name,mut group) in groups {
@@ -190,7 +195,7 @@ impl Tools {
                     let selected=self.selection.first().is_none_or(|e|e.app().to_lowercase()==name);
                     CollapsingHeader::new(RichText::new(title).font(bold(15.)).color(ink()))
                         .id_salt(("restore group",name))
-                        .default_open(items.folders.len()+items.registry.len()<=4)
+                        .default_open(visible.folders.len()+visible.registry.len()<=4)
                         .show(ui,|ui| {
                             for entry in group {
                                 let mut checked=self.selection.contains(&entry);
@@ -199,7 +204,7 @@ impl Tools {
                                 if response.changed() {
                                     if checked{self.selection.push(entry.clone())}else{self.selection.retain(|s|s!=&entry)}
                                 }
-                                note(ui,entry.detail());
+                                note(ui,entry.detail(items.content_checked));
                             }
                         });
                 }
@@ -219,6 +224,37 @@ impl Tools {
 }
 
 impl App {
+    pub(crate) fn backup_integrity(&mut self, ui: &mut Ui) {
+        let items = &self.recovery_items;
+        let verify = ui.horizontal_wrapped(|ui| {
+            let clicked = ui.add_enabled_ui(!cfg!(feature = "preview"), |ui| {
+                button(ui, "Verify backups", false).clicked()
+            }).inner;
+            if items.content_checked {
+                let hashed = items.folders.iter().filter(|b| b.has_checksum()).count();
+                for (label, count, color) in [
+                    ("SHA-256 verified", hashed, green()),
+                    ("Registry backups verified", items.registry.len(), green()),
+                    ("No saved checksum", items.folders.len() - hashed, muted()),
+                    ("Warnings", items.warnings.len(), danger()),
+                ] {
+                    if count > 0 {
+                        ui.label(RichText::new(format!("{}  ·  {count}", tr(label))).font(bold(14.)).color(color));
+                    }
+                }
+                if items.warnings.is_empty() && items.registry.is_empty() && items.folders.is_empty() {
+                    note(ui, "No backups found.");
+                }
+            } else {
+                note(ui, "Check all saved folder checksums and encrypted registry backups without restoring anything.");
+            }
+            clicked
+        }).inner;
+        if verify {
+            self.start(ui.ctx(), Job::RecoveryTool(Action::Verify));
+        }
+    }
+
     pub(crate) fn dispatch_recovery_tool(&mut self, ctx: &Context) {
         if std::mem::take(&mut self.recovery_tools.requested)
             && self.task.is_none()
@@ -234,7 +270,8 @@ impl App {
         let Some(entries) = &self.recovery_tools.review else {
             return true;
         };
-        if !valid_set(entries) || !entries.iter().all(|e| e.listed(&self.recovery_items)) {
+        let visible = Visible::new(&self.recovery_items, &self.recovery_query, false);
+        if !valid_set(entries) || !entries.iter().all(|e| visible.contains(e)) {
             note(ui, "Invalid recovery selection. Review the backups again.");
             return button(ui, "Cancel", false).clicked();
         }
@@ -255,7 +292,7 @@ impl App {
             .show(ui, |ui| {
                 for entry in entries {
                     ui.add(Label::new(entry.destination()).wrap().selectable(true));
-                    note(ui, entry.detail());
+                    note(ui, entry.detail(self.recovery_items.content_checked));
                 }
             });
         ui.add_space(8.);
@@ -278,6 +315,7 @@ impl App {
     pub(crate) fn recovery_result(&mut self, ctx: &Context, outcome: Outcome) {
         match outcome {
             Outcome::Dashboard(disk) => self.recovery_tools.disk = Some(disk),
+            Outcome::Verified(items) => self.recovery_items = *items,
             Outcome::Restored(summary) => {
                 self.recovery_tools.summary = Some(summary);
                 self.recovery_tools.selection.clear();

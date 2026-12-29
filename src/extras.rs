@@ -10,6 +10,8 @@ type Check = Result<Option<String>, String>;
 
 #[derive(Default)]
 pub(crate) struct Tools {
+    pub feedback: [String; 3],
+    pub exclusions: crate::exclusions::Editor,
     pub last_operation: &'static str,
     pub update_due: bool,
     pub auxiliary: bool,
@@ -20,6 +22,8 @@ pub(crate) struct Tools {
     loaded: bool,
 }
 pub(crate) enum Action {
+    Report(crate::guide::Summary),
+    SaveReport(PathBuf, String),
     SnapshotLoad,
     SnapshotSave,
     SnapshotDiff,
@@ -28,11 +32,15 @@ pub(crate) enum Action {
 }
 pub(crate) enum Outcome {
     Snapshot(Option<monitor::Comparison>),
+    Report(crate::guide::Summary),
+    SavedReport,
     Exported,
 }
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Report(_) => "Preparing cleanup report…",
+            Self::SaveReport(..) => "Saving cleanup report…",
             Self::SnapshotLoad => "Opening saved snapshot…",
             Self::SnapshotSave => "Capturing installation snapshot…",
             Self::SnapshotDiff => "Comparing local snapshots…",
@@ -43,11 +51,19 @@ impl Action {
     pub fn writing(&self) -> bool {
         matches!(
             self,
-            Self::SnapshotSave | Self::SnapshotClear | Self::Export(..)
+            Self::SnapshotSave | Self::SnapshotClear | Self::Export(..) | Self::SaveReport(..)
         )
     }
     pub fn run(self) -> Result<Outcome, String> {
         Ok(Outcome::Snapshot(match self {
+            Self::Report(mut report) => {
+                report.build(&crate::history::load()?);
+                return Ok(Outcome::Report(report));
+            }
+            Self::SaveReport(path, body) => {
+                cli::save_report(&path, &body)?;
+                return Ok(Outcome::SavedReport);
+            }
             Self::SnapshotLoad => monitor::load()?,
             Self::SnapshotSave => Some(monitor::capture()?),
             Self::SnapshotDiff => Some(monitor::compare()?),
@@ -65,6 +81,8 @@ impl Action {
 impl App {
     pub(crate) fn extra_result(&mut self, result: Outcome) {
         match result {
+            Outcome::Report(s) => self.dialog = Some(Dialog::Summary(s)),
+            Outcome::SavedReport => self.notice = Some("Cleanup report saved.".into()),
             Outcome::Snapshot(s) => {
                 self.extras.snapshot = s;
                 self.extras.loaded = true;
@@ -183,6 +201,7 @@ impl App {
                     if days!=self.prefs.reminder_days{self.prefs.reminder_days=days;changed=true;}
                 });
                 note(ui,"Right-click an app to protect it from removal in Unlatch. Drop an EXE or shortcut to identify its app.");
+                changed |= self.extras.exclusions.show(ui,&mut self.prefs);
                 if !self.prefs.locked.is_empty(){
                     ui.collapsing(format!("{} ({})",tr("Protected apps"),self.prefs.locked.len()),|ui|{
                         for key in &self.prefs.locked{
@@ -273,8 +292,9 @@ impl App {
             crate::Page::Deep => "Deep scan",
             crate::Page::Discover => "Explore",
         };
+        self.extras.feedback = Default::default();
         self.dialog = Some(Dialog::Diagnostic(format!(
-            "Unlatch {} ({})\nWindows build {build}\nScreen: {screen}\nLast job: {}\nWindows error code: {code}\n\nSteps to reproduce:\n1. \nExpected result:\nActual result:",
+            "Unlatch {} ({})\nWindows build {build}\nScreen: {screen}\nLast job: {}\nWindows error code: {code}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::ARCH,
             self.extras.last_operation

@@ -90,6 +90,11 @@ impl App {
     }
     fn scan_results(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
+        if self.scan.is_some() {
+            self.summary_actions(ui);
+            ui.add_space(6.);
+        }
+        let mut protect = None;
         let Some(report) = &self.scan else {
             card().show(ui, |ui| {
                 ui.set_width(width - 42.);
@@ -112,132 +117,160 @@ impl App {
             });
             return;
         };
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button(tr("Deep scan")).clicked() {
-                self.deep.select(&report.app);
-                self.page = Page::Deep;
-                self.notice = None;
-            }
-            note(ui, "Check ownership and preview cache-only cleanup.");
-        });
         if self.flow.pending.iter().any(|p| p.matches(&report.app)) {
             crate::workflow::timeline(ui, 2);
         }
         if let Some(reason) = &report.blocked {
-            card().fill(warning_fill()).show(ui, |ui| {
-                ui.set_width(width - 42.);
-                heading(ui, "Review only", 16.);
-                note(ui, reason);
-            });
+            card()
+                .inner_margin(Margin::symmetric(16, 10))
+                .fill(warning_fill())
+                .show(ui, |ui| {
+                    ui.set_width(width - 34.);
+                    heading(ui, "Review only", 16.);
+                    note(ui, reason);
+                });
         }
         if !report.warnings.is_empty() {
-            card().fill(warning_fill()).show(ui, |ui| {
-                ui.set_width(width - 42.);
-                heading(ui, "Skipped items and warnings", 16.);
-                for warning in &report.warnings {
-                    ui.add(Label::new(tr(warning)).wrap().selectable(true));
-                }
-            });
+            card()
+                .inner_margin(Margin::symmetric(16, 10))
+                .fill(warning_fill())
+                .show(ui, |ui| {
+                    ui.set_width(width - 34.);
+                    heading(ui, "Skipped items and warnings", 16.);
+                    for warning in &report.warnings {
+                        ui.add(Label::new(tr(warning)).wrap().selectable(true));
+                    }
+                });
         }
         if report.blocked.is_some() && report.found.is_empty() && report.registry.is_empty() {
             return;
         }
-        card().show(ui, |ui| {
-            ui.set_width(width - 42.);
-            heading(
-                ui,
-                format!("AppData folders  ·  {}", report.found.len()),
-                18.,
-            );
-            if report.found.is_empty() {
-                note(
+        card()
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.set_width(width - 34.);
+                heading(
                     ui,
-                    concat!(
-                        "No eligible matches. Unlatch skips links, unreadable folders and ",
-                        "folders that appear to be shared or in use."
-                    ),
+                    format!("AppData folders  ·  {}", report.found.len()),
+                    18.,
                 );
-            } else {
-                note(
-                    ui,
-                    concat!(
-                        "Other apps can use the same name. Check each path for settings, ",
-                        "saves or personal files before moving it."
-                    ),
-                );
-                for (i, entry) in report.found.iter().enumerate() {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.add_enabled(
-                            report.blocked.is_none(),
-                            Checkbox::without_text(&mut self.selected[i]),
-                        );
-                        ui.vertical(|ui| {
-                            ui.set_max_width((ui.available_width() - 20.).max(50.));
-                            ui.add(
-                                Label::new(
-                                    RichText::new(entry.path.display().to_string()).font(bold(14.)),
-                                )
-                                .wrap()
-                                .selectable(true),
+                if report.found.is_empty() {
+                    note(
+                        ui,
+                        concat!(
+                            "No eligible matches. Unlatch skips links, unreadable folders and ",
+                            "folders that appear to be shared or in use."
+                        ),
+                    );
+                } else {
+                    note(
+                        ui,
+                        concat!(
+                            "Other apps can use the same name. Check each path for settings, ",
+                            "saves or personal files before moving it."
+                        ),
+                    );
+                    for (i, entry) in report.found.iter().enumerate() {
+                        ui.separator();
+                        let protected = self.prefs.excludes_path(&entry.path)
+                            || self.prefs.protected(&report.app);
+                        if protected {
+                            self.selected[i] = false;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add_enabled(
+                                !protected && report.blocked.is_none(),
+                                Checkbox::without_text(&mut self.selected[i]),
                             );
-                            note(
-                                ui,
-                                format!(
-                                    "{}    ·    {}",
-                                    tr(&entry.reason),
-                                    human_bytes(entry.bytes)
-                                ),
-                            );
+                            ui.vertical(|ui| {
+                                ui.set_max_width((ui.available_width() - 20.).max(50.));
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(entry.path.display().to_string())
+                                            .font(bold(14.)),
+                                    )
+                                    .wrap()
+                                    .selectable(true),
+                                );
+                                note(
+                                    ui,
+                                    format!(
+                                        "{}    ·    {}",
+                                        tr(&entry.reason),
+                                        human_bytes(entry.bytes)
+                                    ),
+                                );
+                            });
                         });
-                    });
-                    self.recovery_tools.preview(ui, entry);
-                }
-                let n = self.selected.iter().filter(|v| **v).count();
-                ui.add_space(4.);
-                ui.add_enabled_ui(n > 0 && report.blocked.is_none(), |ui| {
-                    if button(ui, &format!("Move to recovery ({n})"), true).clicked() {
-                        self.dialog = Some(Dialog::Move);
+                        if protected {
+                            note(ui, "Protected by your settings");
+                        } else if ui.small_button(tr("Always protect folder")).clicked() {
+                            protect = entry.path.to_str().map(str::to_owned);
+                        }
+                        self.recovery_tools.preview(ui, entry);
                     }
-                });
-            }
-        });
-        card().show(ui, |ui| {
-            ui.set_width(width - 42.);
-            heading(
-                ui,
-                format!("Registry keys  ·  {}", report.registry.len()),
-                18.,
-            );
-            if report.registry.is_empty() && report.warnings.is_empty() {
-                note(ui, "No matching top-level Software keys found.");
-            }
-            if !report.registry.is_empty() {
-                note(
-                    ui,
-                    concat!(
-                        "A key can hold shared settings. Unlatch creates an encrypted ",
-                        "backup before removing it."
-                    ),
-                );
-                for key in &report.registry {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(width - 227.);
-                            field(ui, "Registry path", &key.path());
-                            note(ui, key.summary());
-                        });
-                        ui.add_enabled_ui(report.blocked.is_none(), |ui| {
-                            if button(ui, "Review key", false).clicked() {
-                                self.acknowledged = false;
-                                self.dialog = Some(Dialog::RemoveKey(key.clone()));
-                            }
-                        });
+                    let n = self.selected.iter().filter(|v| **v).count();
+                    ui.add_space(4.);
+                    ui.add_enabled_ui(n > 0 && report.blocked.is_none(), |ui| {
+                        if button(ui, &format!("Move to recovery ({n})"), true).clicked() {
+                            self.dialog = Some(Dialog::Move);
+                        }
                     });
                 }
+            });
+        card()
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.set_width(width - 34.);
+                heading(
+                    ui,
+                    format!("Registry keys  ·  {}", report.registry.len()),
+                    18.,
+                );
+                if report.registry.is_empty() && report.warnings.is_empty() {
+                    note(ui, "No matching top-level Software keys found.");
+                }
+                if !report.registry.is_empty() {
+                    note(
+                        ui,
+                        concat!(
+                            "A key can hold shared settings. Unlatch creates an encrypted ",
+                            "backup before removing it."
+                        ),
+                    );
+                    for key in &report.registry {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width((width - 270.).max(100.));
+                                field(ui, "Registry path", &key.path());
+                                note(ui, key.summary());
+                            });
+                            let protected = self.prefs.excludes(&key.exclusion_key())
+                                || self.prefs.protected(&report.app);
+                            if protected {
+                                note(ui, "Protected by your settings");
+                            } else if ui.small_button(tr("Protect key")).clicked() {
+                                protect = Some(key.exclusion_key());
+                            }
+                            ui.add_enabled_ui(!protected && report.blocked.is_none(), |ui| {
+                                if button(ui, "Review key", false).clicked() {
+                                    self.acknowledged = false;
+                                    self.dialog = Some(Dialog::RemoveKey(key.clone()));
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+        if let Some(key) = protect {
+            let before = self.prefs.clone();
+            match self.prefs.protect_path(&key) {
+                Ok(true) => self.save_prefs(before),
+                Ok(false) => {}
+                Err(e) => self.dialog = Some(Dialog::Error(e.into())),
             }
-        });
+        }
     }
 
     pub(super) fn activity(&mut self, ui: &mut Ui, focus: bool) {
@@ -271,6 +304,11 @@ impl App {
                 RichText::new(tr("Could not read history. Refresh to try again.")).color(danger()),
             );
             return;
+        }
+        if !self.history.is_empty() && ui.button(tr("Cleanup report")).clicked() {
+            self.dialog = Some(Dialog::Summary(crate::guide::Summary::history(
+                &self.history,
+            )));
         }
         let q = self.history_query.trim().to_lowercase();
         ScrollArea::vertical().id_salt("local history").show(ui,|ui|{
@@ -347,26 +385,17 @@ impl App {
     }
     fn recovery_list(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
+        self.backup_integrity(ui);
         let items = &self.recovery_items;
+        let visible =
+            crate::recovery_tools::Visible::new(items, &self.recovery_query, self.largest_first);
         self.recovery_tools
-            .groups(ui, items, self.prefs.reminder_days);
-        let q = self.recovery_query.trim().to_lowercase();
-        let mut folders: Vec<_> = items
-            .folders
-            .iter()
-            .filter(|b| {
-                b.app.to_lowercase().contains(&q)
-                    || b.original.to_string_lossy().to_lowercase().contains(&q)
-            })
-            .collect();
-        if self.largest_first {
-            folders.sort_by_key(|b| std::cmp::Reverse(b.bytes));
-        }
-        let registry: Vec<_> = items
-            .registry
-            .iter()
-            .filter(|b| b.item.path().to_lowercase().contains(&q))
-            .collect();
+            .groups(ui, items, &visible, self.prefs.reminder_days);
+        let crate::recovery_tools::Visible {
+            folders,
+            registry,
+            filtered,
+        } = visible;
         let bytes = folders.iter().fold(0u64, |n, f| n.saturating_add(f.bytes));
         ui.horizontal_wrapped(|ui| {
             heading(
@@ -386,24 +415,31 @@ impl App {
             }
         });
         if !items.warnings.is_empty() {
-            card().fill(warning_fill()).show(ui,|ui|{
-                ui.set_width(width-42.);
-                heading(ui,"Some backups need attention",16.);
-                note(ui,"Only verified entries are listed and counted. Unverified data may still take up space.");
+            card().fill(warning_fill()).show(ui, |ui| {
+                ui.set_width(width - 42.);
+                heading(ui, "Some backups need attention", 16.);
+                note(
+                    ui,
+                    "Backups that failed checks are excluded. They may still take up space.",
+                );
                 for warning in &items.warnings {
-                    ui.add(Label::new(RichText::new(tr(warning)).color(danger())).wrap().selectable(true));
+                    ui.add(
+                        Label::new(RichText::new(tr(warning)).color(danger()))
+                            .wrap()
+                            .selectable(true),
+                    );
                 }
             });
         }
         if folders.is_empty() {
             note(
                 ui,
-                if !q.is_empty() {
+                if filtered {
                     "No folders match this search."
                 } else if items.warnings.is_empty() {
                     "Folders you move after a scan will appear here."
                 } else {
-                    "No verified folders to display."
+                    "No folders passed the current checks."
                 },
             );
         }
@@ -419,8 +455,9 @@ impl App {
                 note(
                     ui,
                     format!(
-                        "{}    ·    Moved {}",
+                        "{}    ·    {}    ·    Moved {}",
                         human_bytes(backup.bytes),
+                        crate::recovery_tools::integrity_label(backup, items.content_checked),
                         age(backup.created)
                     ),
                 );
@@ -428,7 +465,9 @@ impl App {
                     if button(ui, "Restore folder", false).clicked() {
                         self.dialog = Some(Dialog::Restore(backup.clone()));
                     }
-                    if danger_button(ui, "Delete permanently", false).clicked() {
+                    if self.prefs.excludes_path(&backup.original) {
+                        note(ui, "Protected by your settings");
+                    } else if danger_button(ui, "Delete permanently", false).clicked() {
                         self.acknowledged = false;
                         self.dialog = Some(Dialog::Purge(backup.clone()));
                     }
@@ -450,7 +489,7 @@ impl App {
             ui,
             "Encrypted for this Windows account. Restoring a key keeps the backup and never replaces an existing key.",
         );
-        if registry.is_empty() && !q.is_empty() {
+        if registry.is_empty() && filtered {
             note(ui, "No registry backups match this search.");
         }
         for backup in registry {
@@ -519,27 +558,41 @@ impl App {
                     }
                 });
             }
+            Dialog::Summary(s) => return self.summary_dialog(ui, limit, s),
             Dialog::Diagnostic(body) => {
                 heading(ui, "Preview bug report", 21.);
                 note(
                     ui,
-                    "This report stays on your PC. Copy it and add steps to reproduce the issue before sharing.",
+                    "Edit the details below. Remove personal information before sharing. Nothing is sent automatically.",
                 );
-                ScrollArea::vertical().max_height(limit).show(ui, |ui| {
-                    ui.monospace(body);
-                });
+                ScrollArea::vertical()
+                    .max_height((limit - 46.).max(115.))
+                    .show(ui, |ui| {
+                        ui.monospace(body);
+                        for (title, field) in
+                            ["Steps to reproduce", "Expected result", "Actual result"]
+                                .into_iter()
+                                .zip(&mut self.extras.feedback)
+                        {
+                            ui.label(tr(title));
+                            ui.add(
+                                egui::TextEdit::multiline(field)
+                                    .desired_rows(2)
+                                    .char_limit(1500)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        }
+                    });
                 ui.horizontal_wrapped(|ui| {
-                    if button(ui, "Close", false).clicked() {
-                        dismiss = true;
+                    if button(ui,"Close",false).clicked(){dismiss=true;}
+                    let copy=button(ui,"Copy report",false).clicked();
+                    let github=button(ui,"Copy and open GitHub",true).clicked();
+                    if copy || github{
+                        let [steps,expected,actual]=&self.extras.feedback;
+                        ctx.copy_text(format!("{body}\n\nSteps to reproduce:\n{steps}\nExpected result:\n{expected}\nActual result:\n{actual}"));
                     }
-                    if button(ui, "Copy report", true).clicked() {
-                        ctx.copy_text(body.clone());
-                        dismiss = true
-                    }
-                    ui.hyperlink_to(
-                        tr("Report an issue"),
-                        "https://github.com/MoncefAfif/Unlatch/issues/new/choose",
-                    );
+                    if github{ctx.open_url(egui::OpenUrl::new_tab("https://github.com/MoncefAfif/Unlatch/issues/new?template=bug_report.yml"));}
+                    ui.hyperlink_to(tr("Open Discord"),"https://discord.gg/nwGXqeJ3NJ");
                 });
             }
             Dialog::Details(app) | Dialog::Uninstall(app) => {
@@ -585,6 +638,16 @@ impl App {
                         crate::workflow::timeline(ui, 0);
                     }
                     ui.horizontal_wrapped(|ui| {
+                        if !protected
+                            && !cfg!(feature = "preview")
+                            && ui.button(tr("Guided uninstall")).clicked()
+                        {
+                            dismiss = true;
+                            self.baseline = None;
+                            self.deep.start_for(ctx, app, false);
+                            self.notice = None;
+                            self.page = Page::Deep;
+                        }
                         if ui.button(tr("Simulate cleanup")).clicked() {
                             dismiss = true;
                             self.deep.select(app);

@@ -488,7 +488,22 @@ impl Plan {
     }
 }
 
-pub(super) fn scan(app: Program, progress: &Progress) -> Result<Plan, String> {
+// Only the post-uninstall flow may interpret a former registration as absent.
+// Retain its original ID for lock checks, and re-evaluate before every write.
+fn scan_state(app: &Program, apps: &[Program], former: bool) -> State {
+    if !former {
+        return state(app, apps);
+    }
+    if apps.iter().any(|p| {
+        (!app.id.is_empty() && app.id.eq_ignore_ascii_case(&p.id)) || same_name(&p.name, &app.name)
+    }) {
+        State::Installed
+    } else {
+        State::Unlisted
+    }
+}
+
+pub(super) fn scan(app: Program, former: bool, progress: &Progress) -> Result<Plan, String> {
     let name = app_folder(&app.name).to_string();
     if !rules::component(&name) {
         return Err(
@@ -498,7 +513,7 @@ pub(super) fn scan(app: Program, progress: &Progress) -> Result<Plan, String> {
     }
     let apps = inventory::checked_list()?;
     progress.check()?;
-    let status = state(&app, &apps);
+    let status = scan_state(&app, &apps, former);
     let command = (!app.id.is_empty())
         .then(|| inventory::preview(&app).ok())
         .flatten();
@@ -638,11 +653,15 @@ fn validate(
 ) -> Result<(), String> {
     let (prefs, apps) = current?;
     let Decision { app, row, keep } = request;
-    if prefs.protected(app) || !eligible(row, *keep) {
+    if prefs.protected(app) || prefs.excludes_path(&row.path) || !eligible(row, *keep) {
         return Err("This item is protected or is limited to preview.".into());
     }
     let (area, base) = approved_scope(app, &row.path, row.subcache)?;
-    let status = state(app, &apps);
+    let status = scan_state(
+        app,
+        &apps,
+        !app.id.is_empty() && matches!(row.access, Access::Cache | Access::Data),
+    );
     if access(app, status, area, &row.path, row.subcache, false) != row.access
         || !owners(app, &base, &apps).is_empty()
     {
@@ -697,7 +716,11 @@ fn commit_with(
     let log = history::record(
         &decision.app.name,
         "Deep scan quarantine",
-        &finding.path.display().to_string(),
+        &format!(
+            "{} · {}",
+            finding.path.display(),
+            crate::model::human_bytes(finding.bytes)
+        ),
         result.is_ok(),
     );
     result?;
@@ -723,6 +746,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn former_app_requires_verified_absence_and_preserves_identity() {
+        let mut old = app("Alpine Studio");
+        old.id = "HKCU-Alpine".into();
+        assert_eq!(scan_state(&old, &[], false), State::Installed);
+        assert_eq!(scan_state(&old, &[], true), State::Unlisted);
+        for mut reinstall in [app("Alpine Studio"), app("Different")] {
+            if reinstall.name == "Different" {
+                reinstall.id = "hkcu-alpine".into();
+            }
+            assert_eq!(scan_state(&old, &[reinstall], true), State::Installed);
+        }
+    }
     #[test]
     fn registered_location_must_be_rebuilt_under_an_approved_root() {
         let roots = [(Area::Shared, PathBuf::from(r"C:\Program Files"))];
@@ -810,6 +846,11 @@ mod tests {
             };
             let complete = || Ok((Prefs::default(), vec![]));
             let inspect = || review_with(decision(), &progress, complete()).unwrap();
+            let mut excluded = Prefs::default();
+            excluded.protect_path(cache.to_str().unwrap()).unwrap();
+            assert!(review_with(decision(), &progress, Ok((excluded.clone(), vec![]))).is_err());
+            assert!(commit_with(inspect(), Ok((excluded, vec![]))).is_err());
+            assert!(cache.exists());
             let incomplete = || Err("Hidden registrations unavailable".to_string());
             assert!(review_with(decision(), &progress, incomplete()).is_err());
             assert!(commit_with(inspect(), incomplete()).is_err());

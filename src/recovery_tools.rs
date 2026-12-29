@@ -16,9 +16,15 @@ use windows_sys::Win32::{
 };
 
 mod ui;
+pub(crate) use ui::integrity_label;
 
 const MAX_ITEMS: usize = 64;
-const HINTS: [&str; 3] = ["Possible saves", "Possible profile", "Possible settings"];
+const HINTS: [&str; 4] = [
+    "Possible saves",
+    "Possible profile",
+    "Possible settings",
+    "Possible personal data",
+];
 
 #[derive(Debug, Clone)]
 struct PreviewEntry {
@@ -30,12 +36,25 @@ struct PreviewEntry {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Preview {
     entries: Vec<PreviewEntry>,
-    samples: [usize; 4],
+    samples: [usize; HINTS.len() + 1],
     total: usize,
 }
 
-fn hint(path: &Path) -> Option<usize> {
-    let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+// Privacy totals, cache eligibility and the final preview must agree, even
+// when a save or profile appears after the preview sample has filled up.
+pub(crate) fn personal_file_name(name: &str) -> bool {
+    hint(name).is_some()
+}
+
+fn hint(name: &str) -> Option<usize> {
+    let lower;
+    let name = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower = name.to_ascii_lowercase();
+        lower.as_str()
+    } else {
+        name
+    };
+    let suffix = name.rsplit('.').next();
     if [
         "save",
         "saves",
@@ -46,10 +65,8 @@ fn hint(path: &Path) -> Option<usize> {
         "savedata",
         "game saves",
     ]
-    .contains(&name.as_str())
-        || [".sav", ".save", ".savegame", ".gamesave"]
-            .iter()
-            .any(|s| name.ends_with(s))
+    .contains(&name)
+        || matches!(suffix, Some("sav" | "save" | "savegame" | "gamesave"))
     {
         Some(0)
     } else if [
@@ -63,7 +80,7 @@ fn hint(path: &Path) -> Option<usize> {
         "login data",
         "user profiles",
     ]
-    .contains(&name.as_str())
+    .contains(&name)
         || name.starts_with("profile ")
     {
         Some(1)
@@ -76,15 +93,48 @@ fn hint(path: &Path) -> Option<usize> {
         "options",
         "local state",
     ]
-    .contains(&name.as_str())
+    .contains(&name)
         || ["config.", "settings.", "preferences.", "options."]
             .iter()
             .any(|s| name.starts_with(s))
-        || [".ini", ".cfg", ".toml", ".conf"]
-            .iter()
-            .any(|s| name.ends_with(s))
+        || matches!(suffix, Some("ini" | "cfg" | "toml" | "conf"))
     {
         Some(2)
+    } else if matches!(
+        name,
+        "cookies"
+            | "documents"
+            | "downloads"
+            | "passwords"
+            | "history"
+            | "backups"
+            | "wallet"
+            | "session storage"
+            | "local storage"
+            | "indexeddb"
+            | "persistent"
+            | "user"
+    ) || matches!(
+        suffix,
+        Some(
+            "sqlite"
+                | "db"
+                | "kdbx"
+                | "pem"
+                | "pfx"
+                | "docx"
+                | "xlsx"
+                | "pdf"
+                | "jpg"
+                | "jpeg"
+                | "png"
+                | "txt"
+                | "mp4"
+                | "zip"
+                | "bak"
+        )
+    ) {
+        Some(3)
     } else {
         None
     }
@@ -94,16 +144,19 @@ impl Preview {
     /// Samples have a reserved slot for every protected category, so late
     /// matches cannot be hidden by a large cache at the start of a scan.
     pub(crate) fn personal_data(&self) -> bool {
-        self.samples[..3].iter().any(|&n| n != 0)
+        self.samples[..HINTS.len()].iter().any(|&n| n != 0)
     }
 
     // Keep a fixed number of rows per category, even for very long names
     // and when many cache files sort before the user's saves or settings.
     pub(crate) fn observe(&mut self, path: &Path, directory: bool, bytes: u64) {
         self.total += 1;
-        let hint = hint(path);
-        let group = hint.unwrap_or(3);
-        if self.samples[group] >= [8, 8, 8, 24][group] {
+        let hint = path
+            .file_name()
+            .and_then(|name| hint(&name.to_string_lossy()));
+        let group = hint.unwrap_or(HINTS.len());
+        let limit = if hint.is_some() { 8 } else { 24 };
+        if self.samples[group] >= limit {
             return;
         }
         self.samples[group] += 1;
@@ -183,7 +236,7 @@ fn drive() -> Option<Drive> {
 
 static METER_FAILED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn purge(backup: &cleanup::Backup) -> Result<(), String> {
+pub(crate) fn purge(backup: &cleanup::Backup) -> Result<Option<i128>, String> {
     let before = drive().map(|v| v.available);
     cleanup::purge(backup)?;
     let after = drive().map(|v| v.available);
@@ -198,7 +251,9 @@ pub(crate) fn purge(backup: &cleanup::Backup) -> Result<(), String> {
     {
         METER_FAILED.store(true, Ordering::Relaxed);
     }
-    Ok(())
+    Ok(before
+        .zip(after)
+        .map(|(a, b)| i128::from(b) - i128::from(a)))
 }
 
 pub(crate) struct Disk {
@@ -269,6 +324,48 @@ fn older(items: &Recovery, days: u32, at: u64) -> (usize, u64) {
 pub(crate) enum Entry {
     Folder(cleanup::Backup),
     Key(registry::Backup),
+}
+
+/// Both recovery views and their selections operate on this same filtered list.
+pub(crate) struct Visible<'a> {
+    pub folders: Vec<&'a cleanup::Backup>,
+    pub registry: Vec<&'a registry::Backup>,
+    pub filtered: bool,
+}
+
+impl<'a> Visible<'a> {
+    pub(crate) fn new(items: &'a Recovery, query: &str, largest_first: bool) -> Self {
+        let q = query.trim().to_lowercase();
+        let mut folders: Vec<_> = items
+            .folders
+            .iter()
+            .filter(|b| {
+                q.is_empty()
+                    || b.app.to_lowercase().contains(&q)
+                    || b.original.to_string_lossy().to_lowercase().contains(&q)
+            })
+            .collect();
+        if largest_first {
+            folders.sort_by_key(|b| std::cmp::Reverse(b.bytes));
+        }
+        let registry = items
+            .registry
+            .iter()
+            .filter(|b| q.is_empty() || b.item.path().to_lowercase().contains(&q))
+            .collect();
+        Self {
+            folders,
+            registry,
+            filtered: !q.is_empty(),
+        }
+    }
+
+    fn contains(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Folder(b) => self.folders.contains(&b),
+            Entry::Key(b) => self.registry.contains(&b),
+        }
+    }
 }
 
 impl Entry {
@@ -357,11 +454,13 @@ fn restore_each(
 
 pub(crate) enum Action {
     Dashboard,
+    Verify,
     Restore(Vec<Entry>),
 }
 
 pub(crate) enum Outcome {
     Dashboard(Box<Disk>),
+    Verified(Box<Recovery>),
     Restored(Summary),
 }
 
@@ -372,12 +471,14 @@ impl Action {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Dashboard => "Reading storage usage…",
+            Self::Verify => "Verifying backups…",
             Self::Restore(_) => "Restoring selected backups…",
         }
     }
     pub(crate) fn run(self) -> Outcome {
         match self {
             Self::Dashboard => Outcome::Dashboard(Box::new(Disk::measure())),
+            Self::Verify => Outcome::Verified(Box::new(Recovery::read_backups(true))),
             Self::Restore(entries) => {
                 Outcome::Restored(restore_each(&entries, Entry::restore, Entry::record))
             }
@@ -414,7 +515,7 @@ mod tests {
             2,
         );
         assert_eq!(p.total, 304);
-        assert_eq!(p.samples, [1, 1, 1, 24]);
+        assert_eq!(p.samples, [1, 1, 1, 0, 24]);
         assert_eq!(p.entries.len(), 27);
         assert_eq!(p.entries[24].hint, Some(0));
         let mut another = Preview::default();
@@ -425,6 +526,65 @@ mod tests {
         );
         assert!(!another.entries[0].relative.contains('\u{202e}'));
         assert!(another.entries[0].relative.chars().count() <= 257);
+    }
+
+    #[test]
+    fn privacy_and_file_preview_share_the_same_personal_data_signals() {
+        for name in [
+            "slot.GAMESAVE",
+            "prefs.js",
+            "Profiles.ini",
+            "Game Saves",
+            "Downloads",
+            "Login Data",
+            "settings.yaml",
+            "wallet",
+            "scan.pdf",
+            "account.sqlite",
+        ] {
+            let mut preview = Preview::default();
+            preview.observe(&Path::new("Cache").join(name), false, 8);
+            assert!(personal_file_name(name), "{name}");
+            assert!(preview.personal_data(), "{name}");
+        }
+        assert!(!personal_file_name("cache-1.bin"));
+    }
+
+    #[test]
+    fn filtering_by_app_or_path_never_restores_hidden_items() {
+        let first = cleanup::sample_backup();
+        let mut other = first.clone();
+        other.app = "Different app".into();
+        other.original = r"C:\Other\GPUCache".into();
+        let key = registry::example();
+        let items = Recovery {
+            folders: vec![first.clone(), other],
+            registry: vec![key.clone()],
+            ..Default::default()
+        };
+        let mut tools = Tools {
+            selection: vec![Entry::Folder(first), Entry::Key(key)],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::style::setup(&ctx);
+        let render = |tools: &mut Tools, query: &str| {
+            let visible = Visible::new(&items, query, false);
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| tools.groups(ui, &items, &visible, 0));
+            });
+        };
+        let matches = Visible::new(&items, "  aLPinE  ", false);
+        assert_eq!((matches.folders.len(), matches.registry.len()), (1, 1));
+        render(&mut tools, "  aLPinE  ");
+        assert_eq!(tools.selection.len(), 2);
+        render(&mut tools, "HKCU");
+        assert!(matches!(tools.selection.as_slice(), [Entry::Key(_)]));
+        let by_folder = Visible::new(&items, "gpucache", true);
+        assert_eq!(by_folder.folders[0].app, "Different app");
+        render(&mut tools, "gpucache");
+        render(&mut tools, "");
+        assert!(tools.selection.is_empty());
     }
 
     #[test]

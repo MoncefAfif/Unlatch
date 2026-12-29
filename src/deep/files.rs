@@ -109,68 +109,7 @@ enum Kind {
 impl Kind {
     fn child(self, name: &str, directory: bool) -> Self {
         let lower = name.to_ascii_lowercase();
-        if self == Self::Personal
-            || matches!(
-                lower.as_str(),
-                "profiles"
-                    | "profile"
-                    | "user data"
-                    | "userdata"
-                    | "settings"
-                    | "settings.json"
-                    | "config"
-                    | "login data"
-                    | "cookies"
-                    | "bookmarks"
-                    | "preferences"
-                    | "save"
-                    | "saves"
-                    | "saved games"
-                    | "savegames"
-                    | "documents"
-                    | "downloads"
-                    | "passwords"
-                    | "history"
-                    | "backups"
-                    | "wallet"
-                    | "session storage"
-                    | "local storage"
-                    | "indexeddb"
-                    | "persistent"
-                    | "user"
-                    | "config.json"
-                    | "config.xml"
-                    | "local state"
-            )
-            || lower.starts_with("profile ")
-            || matches!(
-                lower.rsplit('.').next(),
-                Some(
-                    "sav"
-                        | "save"
-                        | "savegame"
-                        | "ini"
-                        | "toml"
-                        | "conf"
-                        | "cfg"
-                        | "sqlite"
-                        | "db"
-                        | "kdbx"
-                        | "pem"
-                        | "pfx"
-                        | "docx"
-                        | "xlsx"
-                        | "pdf"
-                        | "jpg"
-                        | "jpeg"
-                        | "png"
-                        | "txt"
-                        | "mp4"
-                        | "zip"
-                        | "bak"
-                )
-            )
-        {
+        if self == Self::Personal || crate::recovery_tools::personal_file_name(&lower) {
             Self::Personal
         } else if directory && CACHES.iter().any(|s| s.eq_ignore_ascii_case(name)) {
             Self::Cache
@@ -354,5 +293,26 @@ mod tests {
         assert_eq!(sub.hints, 1);
         assert!(!stats.incomplete);
         assert!(interrupted.incomplete);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cache_and_file_preview_use_the_same_personal_file_hints() {
+    for file in [
+        "slot.gamesave",
+        "prefs.js",
+        "world.sav",
+        "profiles.ini",
+        "chunk.bin",
+    ] {
+        let mut sample = crate::recovery_tools::Preview::default();
+        sample.observe(Path::new(file), false, 1);
+        assert_eq!(
+            Kind::Cache.child(file, false) == Kind::Personal,
+            sample.personal_data(),
+            "{file}"
+        );
+        assert_eq!(sample.personal_data(), file != "chunk.bin");
     }
 }

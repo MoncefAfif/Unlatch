@@ -153,6 +153,8 @@ pub(crate) fn review_folder(app: &Program, path: &Path) -> Result<Finding, Strin
 }
 
 pub fn quarantine(app: &Program, finding: &Finding) -> Result<Backup, String> {
+    let prefs = crate::exclusions::current()?;
+    crate::exclusions::check(prefs.excludes_path(&finding.path) || prefs.protected(app))?;
     Roots::current()
         .and_then(|roots| roots.quarantine(app, finding))
         .map_err(|e| e.to_string())
@@ -161,6 +163,14 @@ pub fn quarantine(app: &Program, finding: &Finding) -> Result<Backup, String> {
 pub fn backups_with_warnings() -> Result<(Vec<Backup>, Vec<String>), String> {
     Roots::current()
         .and_then(|roots| roots.backups())
+        .map_err(|e| e.to_string())
+}
+
+/// Re-read the vault rather than trusting the previous list. This never
+/// requests delete access, resumes interrupted actions or rewrites manifests.
+pub(crate) fn verify_backups() -> Result<(Vec<Backup>, Vec<String>), String> {
+    Roots::current()
+        .and_then(|roots| roots.list_backups(true))
         .map_err(|e| e.to_string())
 }
 
@@ -197,6 +207,7 @@ pub fn restore(backup: &Backup) -> Result<(), String> {
 }
 
 pub fn purge(backup: &Backup) -> Result<(), String> {
+    crate::exclusions::check(crate::exclusions::current()?.excludes_path(&backup.original))?;
     Roots::current()
         .and_then(|roots| roots.purge(backup))
         .map_err(|e| e.to_string())
@@ -548,7 +559,12 @@ impl Roots {
     }
 
     // Reading Recovery never requests deletion rights or resumes an action.
-    fn read_backup(&self, slot: &Path, warnings: &mut Vec<String>) -> io::Result<Option<Backup>> {
+    fn read_backup(
+        &self,
+        slot: &Path,
+        warnings: &mut Vec<String>,
+        verify_contents: bool,
+    ) -> io::Result<Option<Backup>> {
         let _slot = directory(slot, false)?;
         let interrupted = pending(slot)?;
         if let Some(operation) = interrupted {
@@ -573,15 +589,16 @@ impl Roots {
         let data = directory(&path, false)?;
         let file = read_only_handle(&slot.join("manifest.json"))?;
         let mut backup = self.read_manifest(slot, &data, &file)?;
-        let tree = if interrupted.is_some() {
+        let tree = if interrupted.is_some() || (verify_contents && backup.has_checksum()) {
             let tree = hash_tree(&path, false)?;
             if backup
                 .content_hash()?
                 .is_some_and(|hash| hash != tree.content)
             {
-                return Err(io::Error::other(
-                    "The interrupted folder failed content verification.",
-                ));
+                return Err(io::Error::other(format!(
+                    "SHA-256 mismatch for {}. The backup was left untouched.",
+                    backup.original.display()
+                )));
             }
             tree
         } else {
@@ -621,6 +638,10 @@ impl Roots {
     }
 
     fn backups(&self) -> io::Result<(Vec<Backup>, Vec<String>)> {
+        self.list_backups(false)
+    }
+
+    fn list_backups(&self, verify_contents: bool) -> io::Result<(Vec<Backup>, Vec<String>)> {
         let vault = self.vault();
         let _guard = match guard_path(&vault) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
@@ -649,7 +670,7 @@ impl Roots {
                 }
                 continue;
             }
-            match self.read_backup(&path, &mut warnings) {
+            match self.read_backup(&path, &mut warnings, verify_contents) {
                 Ok(Some(backup)) => result.push(backup),
                 Ok(None) => warnings.push(format!(
                     "Incomplete quarantine at {}. Missing data folder. Check the original folder and inspect the metadata with Open storage.",
@@ -1090,8 +1111,8 @@ impl Tree {
     }
 }
 
-// Discovery and listing only read metadata. Content hashing happens during
-// a confirmed operation, with a stable read handle per regular file.
+// Discovery and ordinary listings only read metadata. Verification and
+// confirmed operations use a stable read handle per regular file.
 fn inspect_tree(path: &Path, deleting: bool) -> io::Result<Tree> {
     walk_tree(path, deleting, false, None)
 }
@@ -1262,6 +1283,9 @@ pub(crate) fn rename_handle(source: &File, destination: &Path, replace: bool) ->
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod accuracy;
 
 #[cfg(test)]
 mod tests {
@@ -1929,6 +1953,50 @@ mod tests {
     }
 
     #[test]
+    fn verify_is_read_only_refreshes_registry_and_resets_on_normal_load() {
+        use crate::model::Recovery;
+        use crate::recovery_tools::{Action, Outcome, integrity_label};
+
+        std::thread::spawn(|| {
+            let (temp, roots, app) = Fixture::new();
+            set_test_profile(temp.0.clone());
+            let backup = roots
+                .quarantine(&app, &scan_clean(&roots, &app)[0])
+                .unwrap();
+            let slot = roots.vault().join(&backup.id);
+            let manifest = fs::read(slot.join("manifest.json")).unwrap();
+            let initial = Recovery::load();
+            assert!(!initial.content_checked);
+            assert_eq!(
+                integrity_label(&initial.folders[0], false),
+                "Metadata checked"
+            );
+            let vault = roots.local.join("Unlatch/RegistryBackups");
+            fs::create_dir_all(&vault).unwrap();
+            let broken = vault.join("00000000000000000000000000000001.ulreg");
+            fs::write(&broken, b"invalid ciphertext").unwrap();
+
+            assert!(!Action::Verify.writing());
+            let Outcome::Verified(items) = Action::Verify.run() else {
+                panic!()
+            };
+            assert!(items.content_checked);
+            assert_eq!(items.folders, std::slice::from_ref(&backup));
+            assert_eq!(integrity_label(&items.folders[0], true), "SHA-256 verified");
+            assert!(items.registry_warning && !items.folder_warning);
+            assert!(items.warnings.iter().any(|w| w.contains(".ulreg")));
+            assert_eq!(fs::read(&broken).unwrap(), b"invalid ciphertext");
+            assert_eq!(fs::read(slot.join("manifest.json")).unwrap(), manifest);
+            assert_eq!(fs::read(slot.join("data/settings/data")).unwrap(), b"abc");
+            assert!(pending(&slot).unwrap().is_none());
+            assert!(!backup.original.exists());
+            assert!(!Recovery::load().content_checked);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn checksum_stops_same_size_content_changes_even_when_metadata_is_preserved() {
         let (_temp, roots, app) = Fixture::new();
         let backup = roots
@@ -1950,6 +2018,12 @@ mod tests {
             backup.content_hash().unwrap(),
             Some(hash_tree(&data, false).unwrap().content)
         );
+        assert_eq!(verified_backups(&roots), std::slice::from_ref(&backup));
+        let (checked, warnings) = roots.list_backups(true).unwrap();
+        assert!(checked.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("SHA-256 mismatch"));
+        assert!(warnings[0].contains(&backup.id));
         assert!(roots.restore(&backup).is_err());
         assert!(roots.purge(&backup).is_err());
         assert_eq!(fs::read(item).unwrap(), b"xyz");
@@ -2051,6 +2125,13 @@ mod tests {
         .unwrap();
         let reviewed = verified_backups(&roots).remove(0);
         assert!(reviewed.fingerprint.is_some());
+        let (checked, warnings) = roots.list_backups(true).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(checked, std::slice::from_ref(&reviewed));
+        assert!(!checked[0].has_checksum());
+        assert!(
+            crate::recovery_tools::integrity_label(&checked[0], true).contains("No saved checksum")
+        );
         let item = slot.join("data/settings/data");
         fs::rename(&item, roots.local.join("previous")).unwrap();
         fs::write(&item, b"xyz").unwrap();
