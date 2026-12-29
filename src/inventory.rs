@@ -7,11 +7,12 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{ERROR_CANCELLED, ERROR_MORE_DATA, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetBinaryTypeW, GetDriveTypeW},
     System::{
         Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
         Environment::ExpandEnvironmentStringsW,
+        Registry::{REG_DWORD, REG_DWORD_BIG_ENDIAN, REG_EXPAND_SZ, REG_SZ, RegQueryValueExW},
         SystemInformation::GetSystemDirectoryW,
         Threading::{GetExitCodeProcess, WaitForSingleObject},
         WindowsProgramming::{DRIVE_FIXED, SCS_32BIT_BINARY, SCS_64BIT_BINARY},
@@ -26,10 +27,7 @@ use windows_sys::Win32::{
 };
 use winreg::{
     RegKey,
-    enums::{
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-        REG_EXPAND_SZ, REG_SZ,
-    },
+    enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY},
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,34 +81,80 @@ fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-// Read paths and commands strictly. Never substitute replacement characters into
-// an executable path or let an embedded NUL hide arguments in the confirmation.
-fn string_value(key: &RegKey, name: &str) -> io::Result<String> {
-    let Some(raw) = optional(key.get_raw_value(name))? else {
-        return Ok(String::new());
+// All field names here are short constants. Keep both the name and the common
+// case value on the stack, including when an optional field is absent.
+fn query_value(key: &RegKey, name: &str, words: &mut [u16]) -> io::Result<(u32, usize)> {
+    let mut field = [0u16; 32];
+    if name.len() >= field.len() || name.contains('\0') {
+        return Err(io::Error::other("Invalid inventory field name."));
+    }
+    for (dest, unit) in field.iter_mut().zip(name.encode_utf16()) {
+        *dest = unit;
+    }
+    let mut kind = 0;
+    let mut bytes = std::mem::size_of_val(words) as u32;
+    // SAFETY: the borrowed key stays open, field is NUL-terminated and the
+    // byte count is the capacity of this writable, aligned UTF-16 buffer.
+    let code = unsafe {
+        RegQueryValueExW(
+            key.raw_handle(),
+            field.as_ptr(),
+            ptr::null(),
+            &mut kind,
+            words.as_mut_ptr().cast(),
+            &mut bytes,
+        )
     };
-    if !matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ)
-        || raw.bytes.len() % 2 != 0
-        || raw.bytes.len() > 65536
-    {
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    Ok((kind, bytes as usize))
+}
+
+// Never substitute replacement characters into an executable path or let an
+// embedded NUL hide arguments in the confirmation. Enforce the 64 KiB limit
+// before allocating for an unusually long registry string.
+fn string_value(key: &RegKey, name: &str) -> io::Result<String> {
+    let mut small = [0u16; 256];
+    let mut large;
+    let mut words = &mut small[..];
+    let (kind, bytes) = match query_value(key, name, words) {
+        Ok(value) => value,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) if e.raw_os_error() == Some(ERROR_MORE_DATA as i32) => {
+            large = vec![0u16; 32768];
+            words = &mut large;
+            // A previously present value disappearing on retry is a read failure.
+            query_value(key, name, words)?
+        }
+        Err(e) => return Err(e),
+    };
+    if !matches!(kind, REG_SZ | REG_EXPAND_SZ) || !bytes.is_multiple_of(2) {
         return Err(io::Error::other("Invalid registry string type or length."));
     }
-    let words: Vec<_> = raw
-        .bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
-    let value = String::from_utf16(&words).map_err(io::Error::other)?;
-    let value = value.trim_end_matches('\0').trim();
+    let mut value = String::from_utf16(&words[..bytes / 2]).map_err(io::Error::other)?;
+    value.truncate(value.trim_end_matches('\0').len());
     if value.contains('\0') {
         return Err(io::Error::other("Embedded NUL in a registry string."));
     }
-    if raw.vtype == REG_EXPAND_SZ || matches!(name, "InstallLocation" | "DisplayIcon") {
-        expand(value.to_owned())
+    if value.len() != value.trim().len() {
+        value = value.trim().to_owned();
+    }
+    if kind == REG_EXPAND_SZ || matches!(name, "InstallLocation" | "DisplayIcon") {
+        expand(value)
     } else {
-        Ok(value.to_owned())
+        Ok(value)
+    }
+}
+
+fn number_value(key: &RegKey, name: &str) -> u32 {
+    let mut words = [0u16; 2];
+    match query_value(key, name, &mut words) {
+        Ok((kind @ (REG_DWORD | REG_DWORD_BIG_ENDIAN), 4)) => {
+            let n = u32::from(words[0]) | (u32::from(words[1]) << 16);
+            if kind == REG_DWORD { n } else { n.swap_bytes() }
+        }
+        _ => 0,
     }
 }
 
@@ -141,6 +185,8 @@ fn install_date(raw: &str) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+const OPEN_BATCH: usize = 256;
+
 enum Purpose<'a> {
     Browse(&'a mut Vec<String>),
     Verify,
@@ -166,24 +212,53 @@ impl Purpose<'_> {
         }
     }
 
-    fn enumerate(
+    fn enumerate<T>(
         &mut self,
-        keys: impl Iterator<Item = io::Result<String>>,
+        mut keys: impl Iterator<Item = io::Result<String>>,
         prefix: &str,
         physical: &str,
-        mut visit: impl FnMut(&mut Self, String) -> Result<(), String>,
+        mut open: impl FnMut(&str) -> io::Result<T>,
+        mut visit: impl FnMut(&mut Self, String, T) -> Result<(), String>,
     ) -> Result<(), String> {
-        for result in keys {
-            let Some(subkey) = self.read(result, |e| {
-                format!(r"Cannot enumerate {prefix}\{physical}. {e}")
-            })?
-            else {
-                // A persistent enumeration error may recur for every index.
-                break;
-            };
-            visit(self, subkey)?;
+        // Group nearby opens for browsing, but cap live handles even with
+        // thousands of registrations. Verification reads each key immediately.
+        let limit = if matches!(self, Self::Verify) {
+            1
+        } else {
+            OPEN_BATCH
+        };
+        let mut batch = Vec::new();
+        loop {
+            let mut failure = None;
+            for item in keys.by_ref().take(limit) {
+                match item {
+                    Ok(name) => {
+                        let handle = open(&name);
+                        batch.push((name, handle));
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            let last = batch.len() < limit;
+            for (name, handle) in batch.drain(..) {
+                let id = format!(r"{prefix}\{physical}\{name}");
+                if let Some(key) = self.read(handle, |e| format!("Cannot read {id}. {e}"))? {
+                    visit(self, id, key)?;
+                }
+            }
+            // Report any earlier key errors first. Never retry the bad index.
+            if let Some(error) = failure {
+                self.read::<()>(Err(error), |e| {
+                    format!(r"Cannot enumerate {prefix}\{physical}. {e}")
+                })?;
+            }
+            if last {
+                return Ok(());
+            }
         }
-        Ok(())
     }
 }
 
@@ -205,7 +280,7 @@ fn entry(
             .map(Option::unwrap_or_default)
     };
     let text = |name| string_value(key, name).unwrap_or_default();
-    let number = |name| key.get_value::<u32, _>(name).unwrap_or_default();
+    let number = |name| number_value(key, name);
     let mut name = protected("DisplayName")?;
     let hidden = name.is_empty()
         || number("SystemComponent") != 0
@@ -247,66 +322,142 @@ pub fn list() -> Result<Vec<Program>, String> {
 
 /// Return the visible programs and any registry reads that were skipped.
 pub fn list_with_warnings() -> Result<(Vec<Program>, Vec<String>), String> {
-    let mut warnings = Vec::new();
-    let programs = registrations(Purpose::Browse(&mut warnings))?;
-    Ok((programs, warnings))
-}
-
-/// A complete inventory for cleanup. Keep hidden components in safety checks,
-/// then retain only visible entries before presenting the Installed page.
-pub fn checked_list() -> Result<Vec<Program>, String> {
-    registrations(Purpose::Verify)
-}
-
-fn registrations(mut purpose: Purpose<'_>) -> Result<Vec<Program>, String> {
-    let mut programs = Vec::new();
-    let mut opened = false;
-    for per_user in [false, true] {
-        let (hive, prefix) = if per_user {
-            (HKEY_CURRENT_USER, "HKCU")
-        } else {
-            (HKEY_LOCAL_MACHINE, "HKLM")
+    // Both machine views are usually much larger than the per-user views.
+    // Read them independently while the caller handles HKCU. Joining in
+    // registry order preserves stable sorting of duplicate display names.
+    let [native, wow, user] = std::thread::scope(|scope| {
+        let spawn = |view| std::thread::Builder::new().spawn_scoped(scope, move || browse(&[view]));
+        let native = spawn(MACHINE);
+        let wow = spawn(MACHINE_32);
+        let user = browse(&USER_VIEWS);
+        let finish = |worker: io::Result<std::thread::ScopedJoinHandle<'_, _>>, view| {
+            match worker {
+                Ok(handle) => handle
+                    .join()
+                    .map_err(|_| "Inventory worker stopped unexpectedly.".to_owned())?,
+                // Low-resource computers can still use the serial reader.
+                Err(_) => browse(&[view]),
+            }
         };
-        for is_32bit in [false, true] {
-            // HKCU\Software is shared between views. Some applications explicitly
-            // write HKCU\Software\WOW6432Node, so check that path separately.
-            let physical = if is_32bit { WOW_UNINSTALL } else { UNINSTALL };
-            let (path, view) = if is_32bit && !per_user {
-                (UNINSTALL, KEY_WOW64_32KEY)
-            } else {
-                (physical, KEY_WOW64_64KEY)
-            };
-            let root = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view);
-            let Some(Some(root)) = purpose.read(optional(root), |e| {
-                format!(r"Cannot read {prefix}\{physical}. {e}")
-            })?
-            else {
-                continue;
-            };
-            opened = true;
-            purpose.enumerate(root.enum_keys(), prefix, physical, |purpose, subkey| {
-                let key = root.open_subkey_with_flags(&subkey, KEY_READ | view);
-                let id = format!(r"{prefix}\{physical}\{subkey}");
-                let Some(key) = purpose.read(key, |e| format!("Cannot read {id}. {e}"))? else {
-                    return Ok(());
-                };
-                if let Some(program) = entry(&key, id, per_user, is_32bit, purpose)? {
-                    programs.push(program);
-                }
-                Ok(())
-            })?;
-        }
+        [finish(native, MACHINE), finish(wow, MACHINE_32), user]
+    });
+    let mut programs = Vec::new();
+    let mut warnings = Vec::new();
+    let mut opened = false;
+    for result in [native, wow, user] {
+        let part = result?;
+        opened |= part.opened;
+        programs.extend(part.programs);
+        warnings.extend(part.warnings);
     }
+    if !opened && !warnings.is_empty() {
+        return Err(warnings.join("\n"));
+    }
+    Ok((sorted(programs, opened)?, warnings))
+}
+
+#[derive(Clone, Copy)]
+struct View {
+    per_user: bool,
+    is_32bit: bool,
+}
+
+const MACHINE: View = View {
+    per_user: false,
+    is_32bit: false,
+};
+const MACHINE_32: View = View {
+    per_user: false,
+    is_32bit: true,
+};
+const USER_VIEWS: [View; 2] = [
+    View {
+        per_user: true,
+        is_32bit: false,
+    },
+    View {
+        per_user: true,
+        is_32bit: true,
+    },
+];
+
+#[derive(Default)]
+struct Inventory {
+    programs: Vec<Program>,
+    warnings: Vec<String>,
+    opened: bool,
+}
+
+fn browse(views: &[View]) -> Result<Inventory, String> {
+    let mut result = Inventory::default();
+    for &view in views {
+        result.opened |= read_view(
+            view,
+            &mut Purpose::Browse(&mut result.warnings),
+            &mut result.programs,
+        )?;
+    }
+    Ok(result)
+}
+
+fn sorted(mut programs: Vec<Program>, opened: bool) -> Result<Vec<Program>, String> {
     if !opened {
-        if let Purpose::Browse(warnings) = purpose
-            && !warnings.is_empty()
-        {
-            return Err(warnings.join("\n"));
-        }
         return Err("Windows uninstall registrations could not be read.".into());
     }
     programs.sort_by_cached_key(|p| p.name.to_lowercase());
     Ok(programs)
+}
+
+/// Verification deliberately stays serial and reads each key immediately.
+/// A partial inventory must never be used to infer that an app is gone.
+pub fn checked_list() -> Result<Vec<Program>, String> {
+    let mut programs = Vec::new();
+    let mut opened = false;
+    for view in [MACHINE, MACHINE_32].into_iter().chain(USER_VIEWS) {
+        opened |= read_view(view, &mut Purpose::Verify, &mut programs)?;
+    }
+    sorted(programs, opened)
+}
+
+fn read_view(
+    View { per_user, is_32bit }: View,
+    purpose: &mut Purpose<'_>,
+    programs: &mut Vec<Program>,
+) -> Result<bool, String> {
+    let (hive, prefix) = if per_user {
+        (HKEY_CURRENT_USER, "HKCU")
+    } else {
+        (HKEY_LOCAL_MACHINE, "HKLM")
+    };
+    // HKCU\Software is shared between views. Some applications explicitly
+    // write HKCU\Software\WOW6432Node, so check that path separately.
+    let physical = if is_32bit { WOW_UNINSTALL } else { UNINSTALL };
+    let (path, view) = if is_32bit && !per_user {
+        (UNINSTALL, KEY_WOW64_32KEY)
+    } else {
+        (physical, KEY_WOW64_64KEY)
+    };
+    let root = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view);
+    let Some(Some(root)) = purpose.read(optional(root), |e| {
+        format!(r"Cannot read {prefix}\{physical}. {e}")
+    })?
+    else {
+        return Ok(false);
+    };
+
+    purpose.enumerate(
+        root.enum_keys(),
+        prefix,
+        physical,
+        |subkey| root.open_subkey_with_flags(subkey, KEY_READ | view),
+        |purpose, id, key| {
+            if let Some(program) = entry(&key, id, per_user, is_32bit, purpose)? {
+                programs.push(program);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(true)
 }
 
 pub(crate) fn system_directory() -> Result<String, String> {
@@ -819,16 +970,22 @@ mod tests {
         let mut visited = Vec::new();
         let mut warnings = Vec::new();
         Purpose::Browse(&mut warnings)
-            .enumerate(keys(), "HKLM", UNINSTALL, |_, key| {
-                visited.push(key);
-                Ok(())
-            })
+            .enumerate(
+                keys(),
+                "HKLM",
+                UNINSTALL,
+                |name| Ok(name.to_owned()),
+                |_, _, key| {
+                    visited.push(key);
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(visited, ["Visible"]);
         let message = format!(r"Cannot enumerate HKLM\{UNINSTALL}. fixture error");
         assert_eq!(warnings, [message.as_str()]);
         assert_eq!(
-            Purpose::Verify.enumerate(keys(), "HKLM", UNINSTALL, |_, _| Ok(())),
+            Purpose::Verify.enumerate(keys(), "HKLM", UNINSTALL, |_| Ok(()), |_, _, _| Ok(())),
             Err(message)
         );
     }
@@ -847,6 +1004,160 @@ mod tests {
         test(&key);
         drop(key);
         tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn browsing_bounds_handles_and_preserves_order_across_batches() {
+        use std::cell::Cell;
+        let count = OPEN_BATCH * 2 + 7;
+        let opened = Cell::new(0);
+        let visited = Cell::new(0);
+        let mut warnings = Vec::new();
+        Purpose::Browse(&mut warnings)
+            .enumerate(
+                (0..count).map(|i| Ok(i.to_string())),
+                "HKCU",
+                WOW_UNINSTALL,
+                |name| {
+                    let index = opened.get();
+                    assert!(index - visited.get() < OPEN_BATCH);
+                    assert_eq!(name, index.to_string());
+                    opened.set(index + 1);
+                    Ok(index)
+                },
+                |_, id, index| {
+                    assert_eq!(id, format!(r"HKCU\{WOW_UNINSTALL}\{index}"));
+                    assert_eq!(index, visited.get());
+                    visited.set(index + 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(visited.get(), count);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn denied_open_warns_in_order_and_verification_stops_immediately() {
+        let keys = || ["A", "B", "C"].into_iter().map(|s| Ok(s.to_owned()));
+        let open = |s: &str| match s {
+            "A" | "C" => Err(io::Error::other("denied")),
+            _ => Ok(()),
+        };
+        let mut visits = Vec::new();
+        let mut warnings = Vec::new();
+        Purpose::Browse(&mut warnings)
+            .enumerate(keys(), "HKCU", UNINSTALL, open, |_, id, ()| {
+                visits.push(id);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(visits, [format!(r"HKCU\{UNINSTALL}\B")]);
+        assert_eq!(
+            warnings,
+            ["A", "C"].map(|key| format!(r"Cannot read HKCU\{UNINSTALL}\{key}. denied"))
+        );
+        let error = Purpose::Verify
+            .enumerate(
+                keys(),
+                "HKCU",
+                UNINSTALL,
+                |s| {
+                    assert_eq!(s, "A");
+                    open(s)
+                },
+                |_, _, ()| panic!("incomplete inventory"),
+            )
+            .unwrap_err();
+        assert_eq!(error, warnings[0]);
+    }
+
+    #[test]
+    fn registry_text_supports_long_unicode_and_rejects_malformed_data() {
+        use winreg::{
+            RegValue,
+            enums::{REG_EXPAND_SZ, REG_SZ},
+        };
+        with_registration(|key| {
+            let read = || string_value(key, "DisplayName");
+            assert_eq!(read().unwrap(), "");
+            for len in [254, 255, 256, 257, 32767] {
+                let name = "α".repeat(len);
+                key.set_value("DisplayName", &name).unwrap();
+                assert_eq!(read().unwrap(), name);
+            }
+            key.set_value("DisplayName", &"x".repeat(32768)).unwrap();
+            assert!(read().is_err());
+            for bytes in [vec![65], vec![0, 216], vec![65, 0, 0, 0, 66, 0]] {
+                key.set_raw_value(
+                    "DisplayName",
+                    &RegValue {
+                        bytes,
+                        vtype: REG_SZ,
+                    },
+                )
+                .unwrap();
+                assert!(read().is_err());
+            }
+            let bytes = |s: &str| wide(s).into_iter().flat_map(u16::to_le_bytes).collect();
+            key.set_raw_value(
+                "DisplayName",
+                &RegValue {
+                    bytes: bytes("  Test 💡 \0\0"),
+                    vtype: REG_SZ,
+                },
+            )
+            .unwrap();
+            assert_eq!(read().unwrap(), "Test 💡");
+            key.set_raw_value(
+                "DisplayName",
+                &RegValue {
+                    bytes: bytes("%SystemRoot%"),
+                    vtype: REG_EXPAND_SZ,
+                },
+            )
+            .unwrap();
+            assert_eq!(read().unwrap(), std::env::var("SystemRoot").unwrap());
+        });
+    }
+
+    #[test]
+    fn inventory_numbers_accept_both_dword_byte_orders_and_check_width() {
+        use winreg::{
+            RegValue,
+            enums::{REG_DWORD, REG_DWORD_BIG_ENDIAN},
+        };
+        with_registration(|key| {
+            let field = "EstimatedSize";
+            let n = 0x12345678u32;
+            for (vtype, bytes) in [
+                (REG_DWORD, n.to_le_bytes()),
+                (REG_DWORD_BIG_ENDIAN, n.to_be_bytes()),
+            ] {
+                key.set_raw_value(
+                    field,
+                    &RegValue {
+                        bytes: bytes.to_vec(),
+                        vtype,
+                    },
+                )
+                .unwrap();
+                assert_eq!(number_value(key, field), n);
+            }
+            for bytes in [vec![1, 2], vec![1, 2, 3, 4, 5]] {
+                key.set_raw_value(
+                    field,
+                    &RegValue {
+                        bytes,
+                        vtype: REG_DWORD,
+                    },
+                )
+                .unwrap();
+                assert_eq!(number_value(key, field), 0);
+            }
+            key.set_value(field, &"999").unwrap();
+            assert_eq!(number_value(key, field), 0);
+        });
     }
 
     #[test]
