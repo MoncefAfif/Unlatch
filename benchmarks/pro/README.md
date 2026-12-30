@@ -6,43 +6,47 @@ Measured on 30 December 2026 on one Windows 11 Pro x64 PC, build 26300, Intel Co
 
 [All measurements](raw.txt) · [Paired data](pairs.csv) · [Collector](Compare.cpp) · [Report generator](report.py)
 
-Unlatch opened the 288 common registry entries in a median interval of **0.98 ms**, compared with **5.25 ms** for Revo Pro. The interval was **81.3% shorter** for Unlatch, which finished this part of the scan sooner in all six pairs.
+Unlatch opened the 288 common registry entries in a **69.1% shorter median interval** than Revo Pro. The time between the first and last opens was **1.75 ms for Unlatch** and **5.66 ms for Revo Pro**. Unlatch had the shorter interval in every pair.
 
-Median startup time was **81.25 ms** for Unlatch and **1,725.52 ms** for Revo Pro. The [full inventory experiment](inventory.md) compares Unlatch 0.11.0 and 0.11.1 through metadata parsing and sorting.
+Median startup time was **86.75 ms** for Unlatch and **1,265.37 ms** for Revo Pro. The [full inventory experiment](inventory.md) compares Unlatch 0.11.0 and 0.11.1 through metadata parsing and sorting.
 
 | Median | Unlatch 0.11.1 | Revo Pro 5.5.6 trial | Pairs |
 | --- | ---: | ---: | ---: |
-| Startup to a responsive window | **81.25 ms** | 1,725.52 ms | 6 |
-| Working set at five seconds | 42.15 MiB | **42.05 MiB** | 6 |
-| Private commit at five seconds | **8.98 MiB** | 11.55 MiB | 6 |
-| Share of system CPU over the first five seconds | **0.195%** | 1.631% | 6 |
-| Launch to last common registry entry | **51.32 ms** | 1,434.20 ms | 6 |
-| First to last common entry | **0.98 ms** | 5.25 ms | 6 |
+| Startup to a responsive window | **86.75 ms** | 1,265.37 ms | 6 |
+| Working set at five seconds | 42.11 MiB | **42.08 MiB** | 6 |
+| Private commit at five seconds | **8.95 MiB** | 11.62 MiB | 6 |
+| Share of system CPU over the first five seconds | **0.244%** | 1.074% | 6 |
+| Launch to last common registry entry | **31.20 ms** | 952.20 ms | 6 |
+| First to last common entry | **1.75 ms** | 5.66 ms | 6 |
 
-[Separate cleanup accuracy test](../accuracy/README.md) · [First v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1/benchmarks/pro) · [Archived v0.11.0 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro)
+[Separate cleanup accuracy test](../accuracy/README.md) · [First v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1/benchmarks/pro) · [Second v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/3a2a54bda5d8bd709601c7996541287346c26359/benchmarks/pro) · [Archived v0.11.0 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro)
 
-## How the two v0.11.1 runs compare
+## System activity
 
-We repeated the launch test with the same two executables. We checked for compiler activity before starting and sampled it about every five seconds during the repeat. The first five checks found no build tools. The remaining 19 found build processes. Neither run represents a fully idle PC.
+We waited for a minute of low activity before starting. Over 30 samples taken about two seconds apart, mean CPU and disk activity each had to stay at or below 10%, with CPU peaking at no more than 20%. We also checked for build tools, including Cargo, rustc, MSVC and linkers. No monitored build process appeared during the minute before launch or in the 64 checks during the desktop test.
 
-The desktop collector recorded a complete trace. The outer launcher reported a failure after the collector finished, before starting the separate inventory test. We verified the completion marker, all 12 measured launches, the trace validity flags and the executable hashes, then ran the inventory test separately.
-
-| Median | First run, Unlatch | First run, Revo Pro | Repeat, Unlatch | Repeat, Revo Pro |
+| Phase | Samples | Mean system CPU | Peak system CPU | Mean disk activity |
 | --- | ---: | ---: | ---: | ---: |
-| Registry opening interval | 2.33 ms | 8.97 ms | 0.98 ms | 5.25 ms |
-| Startup | 118.81 ms | 2,255.16 ms | 81.25 ms | 1,725.52 ms |
-| Working set | 42.03 MiB | 44.89 MiB | 42.15 MiB | 42.05 MiB |
-| Private commit | 8.87 MiB | 11.98 MiB | 8.98 MiB | 11.55 MiB |
-| CPU share | 0.234% | 1.963% | 0.195% | 1.631% |
-| Launch to last common registry entry | 44.24 ms | 1,534.61 ms | 51.32 ms | 1,434.20 ms |
+| Before launch | 30 | 7.29% | 19.33% | 0.74% |
+| During the comparison | 64 | 8.95% | 30.60% | 1.29% |
 
-Unlatch had the shorter opening interval in all 12 pairs. The working set comparison changed direction, with only 0.10 MiB separating the reported medians in the repeat. The [first run’s chart and raw data](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1/benchmarks/pro) remain available. We report the two sets separately because activity on the PC differed.
+The [system samples](system-load.csv) use Windows performance counters for total processor time and physical disk activity. The desktop readings include the benchmark, the apps and Windows services. They are separate from the per-app CPU measurements above. Brief activity can occur between checks. Results apply to this PC and workload.
+
+## Earlier runs with the same executables
+
+| Test conditions | Unlatch registry interval | Revo Pro registry interval |
+| --- | ---: | ---: |
+| [Build already running](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1/benchmarks/pro) | 2.33 ms | 8.97 ms |
+| [Build started during the run](https://github.com/MoncefAfif/Unlatch/tree/3a2a54bda5d8bd709601c7996541287346c26359/benchmarks/pro) | 0.98 ms | 5.25 ms |
+| [No build process observed](pairs.csv) | 1.75 ms | 5.66 ms |
+
+Each row reports medians for six paired launches. All three runs used the same binaries and sampling rules. Cache state and other Windows activity can vary between runs.
 
 ## What was timed
 
 Each app had one warm-up, recorded as pair 0. Six measured pairs alternated launch order. The runner created the process, sampled the main process, then asked its own child windows to close. Both applications had identical timing logic. It sent no automated clicks and did not change the installed-app inventory.
 
-- **Startup** starts immediately before CreateProcessW. The first visible, enabled, non-minimized window with a matching title, client area of at least 480 × 300 and a response to WM_NULL ends timing. This does not prove that the entire app is ready. Startup ranges were 69.53–89.90 ms for Unlatch and 1,552.20–2,281.77 ms for Revo Pro.
+- **Startup** starts immediately before CreateProcessW. The first visible, enabled, non-minimized window with a matching title, client area of at least 480 × 300 and a response to WM_NULL ends timing. This does not prove that the entire app is ready. Startup ranges were 56.91–98.54 ms for Unlatch and 1,201.36–1,414.33 ms for Revo Pro.
 - **Working set and private commit** use process memory counters at the five-second sample. Working set counts resident pages. Private commit counts committed private memory. They overlap.
 - **CPU** sums kernel and user CPU time since process creation, divides by actual elapsed time and 16 processors, then converts to percent. It covers the main process and excludes child processes. It is a startup average.
 - **Five-second samples** are taken once the window responds and at least five seconds have elapsed. All six pairs met the 4.9–5.3 second window for CPU and memory measurements.
