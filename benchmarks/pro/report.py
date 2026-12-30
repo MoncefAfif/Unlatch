@@ -12,7 +12,7 @@ LABELS = ("Startup to a responsive window", "Working set at five seconds",
           "Launch to last common registry entry", "First to last common entry")
 UNITS = ("ms", "MiB", "MiB", "%", "ms", "ms")
 NAMES = ("Unlatch", "Revo")
-PRODUCTS = ("Unlatch 0.11.0", "Revo Uninstaller Pro 5.5.6")
+PRODUCTS = ("Unlatch 0.11.1", "Revo Uninstaller Pro 5.5.6")
 PAIRS = range(1, 7)
 COLORS = ("#37d59b", "#ff7179")
 

@@ -188,6 +188,7 @@ fn install_date(raw: &str) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+// Each of two readers holds at most one batch of open registrations.
 const OPEN_BATCH: usize = 256;
 
 enum Purpose<'a> {
@@ -215,69 +216,27 @@ impl Purpose<'_> {
         }
     }
 
-    #[cfg(test)]
     fn enumerate<T>(
         &mut self,
         keys: impl Iterator<Item = io::Result<String>>,
         prefix: &str,
         physical: &str,
-        open: impl FnMut(&str) -> io::Result<T>,
+        mut open: impl FnMut(&str) -> io::Result<T>,
         mut visit: impl FnMut(&mut Self, String, T) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.batches(keys, prefix, physical, open, |purpose, batch| {
-            for (id, handle) in batch {
-                if let Some(key) = purpose.read(handle, |e| format!("Cannot read {id}. {e}"))? {
-                    visit(purpose, id, key)?;
-                }
-            }
-            Ok(())
-        })
-    }
-
-    fn batches<T>(
-        &mut self,
-        mut keys: impl Iterator<Item = io::Result<String>>,
-        prefix: &str,
-        physical: &str,
-        mut open: impl FnMut(&str) -> io::Result<T>,
-        mut visit: impl FnMut(&mut Self, Vec<(String, io::Result<T>)>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        // Group nearby opens for browsing, but cap live handles even with
-        // thousands of registrations. Verification reads each key immediately.
-        let limit = if matches!(self, Self::Verify) {
-            1
-        } else {
-            OPEN_BATCH
-        };
-        loop {
-            let mut batch = Vec::with_capacity(limit);
-            let mut failure = None;
-            for item in keys.by_ref().take(limit) {
-                match item {
-                    Ok(name) => {
-                        let handle = open(&name);
-                        batch.push((format!(r"{prefix}\{physical}\{name}"), handle));
-                    }
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
-                }
-            }
-            let last = batch.len() < limit;
-            if !batch.is_empty() {
-                visit(self, batch)?;
-            }
-            // Report any earlier key errors first. Never retry the bad index.
-            if let Some(error) = failure {
-                self.read::<()>(Err(error), |e| {
-                    format!(r"Cannot enumerate {prefix}\{physical}. {e}")
-                })?;
-            }
-            if last {
-                return Ok(());
+        for item in keys {
+            let Some(name) = self.read(item, |e| {
+                format!(r"Cannot enumerate {prefix}\{physical}. {e}")
+            })?
+            else {
+                break;
+            };
+            let id = format!(r"{prefix}\{physical}\{name}");
+            if let Some(key) = self.read(open(&name), |e| format!("Cannot read {id}. {e}"))? {
+                visit(self, id, key)?;
             }
         }
+        Ok(())
     }
 }
 
@@ -341,38 +300,66 @@ pub fn list() -> Result<Vec<Program>, String> {
 
 /// Return the visible programs and any registry reads that were skipped.
 pub fn list_with_warnings() -> Result<(Vec<Program>, Vec<String>), String> {
-    // Both machine views are usually much larger than the per-user views.
-    // Read them independently while the caller handles HKCU. Joining in
-    // registry order preserves stable sorting of duplicate display names.
-    let [native, wow, user] = std::thread::scope(|scope| {
-        let spawn = |view| std::thread::Builder::new().spawn_scoped(scope, move || browse(&[view]));
-        let native = spawn(MACHINE);
-        let wow = spawn(MACHINE_32);
-        let user = browse(&USER_VIEWS);
-        let finish = |worker: io::Result<std::thread::ScopedJoinHandle<'_, _>>, view| {
-            match worker {
-                Ok(handle) => handle
-                    .join()
-                    .map_err(|_| "Inventory worker stopped unexpectedly.".to_owned())?,
-                // Low-resource computers can still use the serial reader.
-                Err(_) => browse(&[view]),
+    // Read one machine view per lane. Group the smaller per-user roots
+    // with the second view so merging preserves the original registry order.
+    let (mut native, mut other) = std::thread::scope(|scope| {
+        let (ready, wait) = std::sync::mpsc::sync_channel(0);
+        let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
+            browse(&VIEWS[..1], || {
+                let _ = ready.send(());
+            })
+        });
+        let Ok(worker) = worker else {
+            return Ok::<_, String>((browse(&VIEWS[..1], || {})?, browse(&VIEWS[1..], || {})?));
+        };
+        let other = browse(&VIEWS[1..], move || {
+            let _ = wait.recv();
+        });
+        let native = worker
+            .join()
+            .map_err(|_| "Inventory worker stopped unexpectedly.".to_owned())??;
+        Ok((native, other?))
+    })?;
+    native.warnings.append(&mut other.warnings);
+    let opened = native.opened || other.opened;
+    if !opened && !native.warnings.is_empty() {
+        return Err(native.warnings.join("\n"));
+    }
+    native.programs.append(&mut other.programs);
+    Ok((sorted(native.programs, opened)?, native.warnings))
+}
+
+fn browse(views: &[View], ready: impl FnOnce()) -> Result<Inventory, String> {
+    let mut inventory = Inventory::default();
+    let roots: Vec<_> = views.iter().map(|v| v.open()).collect();
+    let mut pending = Pending::new(ready);
+    for (&view, root) in views.iter().zip(&roots) {
+        let parent = match root {
+            Ok(Some(parent)) => parent,
+            Ok(None) => continue,
+            Err(e) => {
+                pending.flush(&mut inventory)?;
+                inventory.warnings.push(e.clone());
+                continue;
             }
         };
-        [finish(native, MACHINE), finish(wow, MACHINE_32), user]
-    });
-    let mut programs = Vec::new();
-    let mut warnings = Vec::new();
-    let mut opened = false;
-    for result in [native, wow, user] {
-        let part = result?;
-        opened |= part.opened;
-        programs.extend(part.programs);
-        warnings.extend(part.warnings);
+        inventory.opened = true;
+        for result in parent.enum_keys() {
+            let name = match result {
+                Ok(name) => name,
+                Err(e) => {
+                    pending.flush(&mut inventory)?;
+                    inventory
+                        .warnings
+                        .push(format!("Cannot enumerate {}. {e}", view.id()));
+                    break;
+                }
+            };
+            pending.push(view, parent, name, &mut inventory)?;
+        }
     }
-    if !opened && !warnings.is_empty() {
-        return Err(warnings.join("\n"));
-    }
-    Ok((sorted(programs, opened)?, warnings))
+    pending.flush(&mut inventory)?;
+    Ok(inventory)
 }
 
 #[derive(Clone, Copy)]
@@ -389,7 +376,9 @@ const MACHINE_32: View = View {
     per_user: false,
     is_32bit: true,
 };
-const USER_VIEWS: [View; 2] = [
+const VIEWS: [View; 4] = [
+    MACHINE,
+    MACHINE_32,
     View {
         per_user: true,
         is_32bit: false,
@@ -400,23 +389,54 @@ const USER_VIEWS: [View; 2] = [
     },
 ];
 
-#[derive(Default)]
-struct Inventory {
-    programs: Vec<Program>,
-    warnings: Vec<String>,
-    opened: bool,
+impl View {
+    fn flags(self) -> u32 {
+        if self.is_32bit && !self.per_user {
+            KEY_WOW64_32KEY
+        } else {
+            KEY_WOW64_64KEY
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        if self.per_user { "HKCU" } else { "HKLM" }
+    }
+
+    fn physical(self) -> &'static str {
+        if self.is_32bit {
+            WOW_UNINSTALL
+        } else {
+            UNINSTALL
+        }
+    }
+
+    fn id(self) -> String {
+        format!(r"{}\{}", self.prefix(), self.physical())
+    }
+
+    fn open(self) -> Result<Option<RegKey>, String> {
+        let hive = if self.per_user {
+            HKEY_CURRENT_USER
+        } else {
+            HKEY_LOCAL_MACHINE
+        };
+        // HKCU\Software is shared between views. Its explicit WOW6432Node
+        // path must be visited separately from the normal uninstall root.
+        let path = if self.is_32bit && self.per_user {
+            WOW_UNINSTALL
+        } else {
+            UNINSTALL
+        };
+        let root = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | self.flags());
+        optional(root).map_err(|e| format!("Cannot read {}. {e}", self.id()))
+    }
 }
 
-fn browse(views: &[View]) -> Result<Inventory, String> {
-    let mut result = Inventory::default();
-    for &view in views {
-        result.opened |= read_view(
-            view,
-            &mut Purpose::Browse(&mut result.warnings),
-            &mut result.programs,
-        )?;
-    }
-    Ok(result)
+#[derive(Default)]
+struct Inventory {
+    opened: bool,
+    programs: Vec<Program>,
+    warnings: Vec<String>,
 }
 
 fn sorted(mut programs: Vec<Program>, opened: bool) -> Result<Vec<Program>, String> {
@@ -432,106 +452,113 @@ fn sorted(mut programs: Vec<Program>, opened: bool) -> Result<Vec<Program>, Stri
 pub fn checked_list() -> Result<Vec<Program>, String> {
     let mut programs = Vec::new();
     let mut opened = false;
-    for view in [MACHINE, MACHINE_32].into_iter().chain(USER_VIEWS) {
-        opened |= read_view(view, &mut Purpose::Verify, &mut programs)?;
+    for view in VIEWS {
+        let Some(root) = view.open()? else { continue };
+        opened = true;
+        Purpose::Verify.enumerate(
+            root.enum_keys(),
+            view.prefix(),
+            view.physical(),
+            |subkey| root.open_subkey_with_flags(subkey, KEY_QUERY_VALUE | view.flags()),
+            |purpose, id, key| {
+                if let Some(program) = entry(&key, id, view.per_user, view.is_32bit, purpose)? {
+                    programs.push(program)
+                }
+                Ok(())
+            },
+        )?;
     }
     sorted(programs, opened)
 }
 
-fn read_view(
-    View { per_user, is_32bit }: View,
-    purpose: &mut Purpose<'_>,
-    programs: &mut Vec<Program>,
-) -> Result<bool, String> {
-    let (hive, prefix) = if per_user {
-        (HKEY_CURRENT_USER, "HKCU")
-    } else {
-        (HKEY_LOCAL_MACHINE, "HKLM")
-    };
-    // HKCU\Software is shared between views. Some applications explicitly
-    // write HKCU\Software\WOW6432Node, so check that path separately.
-    let physical = if is_32bit { WOW_UNINSTALL } else { UNINSTALL };
-    let (path, view) = if is_32bit && !per_user {
-        (UNINSTALL, KEY_WOW64_32KEY)
-    } else {
-        (physical, KEY_WOW64_64KEY)
-    };
-    let root = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view);
-    let Some(Some(root)) = purpose.read(optional(root), |e| {
-        format!(r"Cannot read {prefix}\{physical}. {e}")
-    })?
-    else {
-        return Ok(false);
-    };
-
-    purpose.batches(
-        root.enum_keys(),
-        prefix,
-        physical,
-        |subkey| root.open_subkey_with_flags(subkey, KEY_QUERY_VALUE | view),
-        |purpose, batch| read_batch(batch, View { per_user, is_32bit }, purpose, programs),
-    )?;
-    Ok(true)
+type Registration = (View, String, io::Result<RegKey>);
+struct Pending<'a, F> {
+    keys: Vec<(View, &'a RegKey, String)>,
+    ready: Option<F>,
 }
 
-type Registration = (String, io::Result<RegKey>);
+impl<'a, F: FnOnce()> Pending<'a, F> {
+    fn new(ready: F) -> Self {
+        Self {
+            keys: Vec::with_capacity(OPEN_BATCH),
+            ready: Some(ready),
+        }
+    }
 
-fn read_entries(
-    batch: Vec<Registration>,
-    view: View,
-    purpose: &mut Purpose<'_>,
-    programs: &mut Vec<Program>,
-) -> Result<(), String> {
-    for (id, handle) in batch {
+    fn push(
+        &mut self,
+        view: View,
+        root: &'a RegKey,
+        name: String,
+        inventory: &mut Inventory,
+    ) -> Result<(), String> {
+        self.keys.push((view, root, name));
+        if self.keys.len() == OPEN_BATCH {
+            self.flush(inventory)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, inventory: &mut Inventory) -> Result<(), String> {
+        if self.keys.is_empty() {
+            return Ok(());
+        }
+        // Both readers collect names before opening their first group. This
+        // avoids a gap for thread startup in the middle of registry access.
+        // An empty view drops its channel endpoint, releasing the other reader.
+        if let Some(ready) = self.ready.take() {
+            ready();
+        }
+        let batch = self
+            .keys
+            .drain(..)
+            .map(|(view, root, name)| {
+                let key = root.open_subkey_with_flags(&name, KEY_QUERY_VALUE | view.flags());
+                (view, name, key)
+            })
+            .collect();
+        read_batch(batch, inventory)
+    }
+}
+
+fn read_entries(batch: Vec<Registration>, inventory: &mut Inventory) -> Result<(), String> {
+    let mut purpose = Purpose::Browse(&mut inventory.warnings);
+    for (view, name, handle) in batch {
+        let id = format!(r"{}\{}\{name}", view.prefix(), view.physical());
         if let Some(key) = purpose.read(handle, |e| format!("Cannot read {id}. {e}"))?
-            && let Some(program) = entry(&key, id, view.per_user, view.is_32bit, purpose)?
+            && let Some(program) = entry(&key, id, view.per_user, view.is_32bit, &mut purpose)?
         {
-            programs.push(program);
+            inventory.programs.push(program);
         }
     }
     Ok(())
 }
 
-fn read_batch(
-    mut batch: Vec<Registration>,
-    view: View,
-    purpose: &mut Purpose<'_>,
-    programs: &mut Vec<Program>,
-) -> Result<(), String> {
-    // Both machine views can contain hundreds of keys. Share the cost of
-    // reading their fields, keeping the original program and diagnostic order.
-    // Verify always uses one entry. No handles outlive this bounded batch.
-    if batch.len() < 80 || !matches!(purpose, Purpose::Browse(_)) {
-        return read_entries(batch, view, purpose, programs);
+fn read_batch(mut batch: Vec<Registration>, inventory: &mut Inventory) -> Result<(), String> {
+    if batch.len() < 80 {
+        return read_entries(batch, inventory);
     }
     let mut tail = Some(batch.split_off(batch.len() / 2));
-    let worker_result = std::thread::scope(|scope| {
+    let part = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new().spawn_scoped(scope, || {
             let mut part = Inventory::default();
-            read_entries(
-                tail.take().unwrap(),
-                view,
-                &mut Purpose::Browse(&mut part.warnings),
-                &mut part.programs,
-            )?;
+            read_entries(tail.take().unwrap(), &mut part)?;
             Ok::<_, String>(part)
         });
-        read_entries(batch, view, purpose, programs)?;
+        read_entries(batch, inventory)?;
         match worker {
             Ok(worker) => worker
                 .join()
-                .map_err(|_| "Inventory reader interrupted.".to_string())?
+                .map_err(|_| "Inventory worker stopped unexpectedly.".to_string())?
                 .map(Some),
             Err(_) => Ok(None),
         }
     })?;
-    if let Some(mut part) = worker_result {
-        if let Purpose::Browse(warnings) = purpose {
-            warnings.append(&mut part.warnings);
-        }
-        programs.append(&mut part.programs);
+    if let Some(mut part) = part {
+        inventory.warnings.append(&mut part.warnings);
+        inventory.programs.append(&mut part.programs);
     } else if let Some(rest) = tail {
-        read_entries(rest, view, purpose, programs)?;
+        read_entries(rest, inventory)?;
     }
     Ok(())
 }
@@ -1078,56 +1105,65 @@ mod tests {
 
     #[test]
     fn parallel_metadata_reports_read_failures_in_original_order() {
-        let items: Vec<Registration> = (0..153)
-            .map(|n| (format!("key{n}"), Err(io::Error::other("denied"))))
+        let items: Vec<Registration> = (0..353)
+            .map(|n| {
+                (
+                    VIEWS[n % 4],
+                    format!("key{n}"),
+                    Err(io::Error::other("denied")),
+                )
+            })
             .collect();
-        let mut warnings = vec![];
-        let mut programs = vec![];
-        read_batch(
-            items,
-            MACHINE,
-            &mut Purpose::Browse(&mut warnings),
-            &mut programs,
-        )
-        .unwrap();
-        assert!(programs.is_empty());
+        let mut inventory = Inventory::default();
+        read_batch(items, &mut inventory).unwrap();
+        assert!(inventory.programs.is_empty());
         assert_eq!(
-            warnings,
-            (0..153)
-                .map(|i| format!("Cannot read key{i}. denied"))
+            inventory.warnings,
+            (0..353)
+                .map(|i| format!(r"Cannot read {}\key{i}. denied", VIEWS[i % 4].id()))
                 .collect::<Vec<_>>()
         );
     }
 
     #[test]
     fn browsing_bounds_handles_and_preserves_order_across_batches() {
-        use std::cell::Cell;
+        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let started = std::cell::Cell::new(0);
+        let mut pending = Pending::new(|| started.set(started.get() + 1));
+        let mut inventory = Inventory::default();
         let count = OPEN_BATCH * 2 + 7;
-        let opened = Cell::new(0);
-        let visited = Cell::new(0);
-        let mut warnings = Vec::new();
-        Purpose::Browse(&mut warnings)
-            .enumerate(
-                (0..count).map(|i| Ok(i.to_string())),
-                "HKCU",
-                WOW_UNINSTALL,
-                |name| {
-                    let index = opened.get();
-                    assert!(index - visited.get() < OPEN_BATCH);
-                    assert_eq!(name, index.to_string());
-                    opened.set(index + 1);
-                    Ok(index)
-                },
-                |_, id, index| {
-                    assert_eq!(id, format!(r"HKCU\{WOW_UNINSTALL}\{index}"));
-                    assert_eq!(index, visited.get());
-                    visited.set(index + 1);
-                    Ok(())
-                },
-            )
-            .unwrap();
-        assert_eq!(visited.get(), count);
-        assert!(warnings.is_empty());
+        let fixture = |i| format!("UnlatchAbsentFixture-{}-{i}", std::process::id());
+        for i in 0..count {
+            let view = VIEWS[i % VIEWS.len()];
+            pending
+                .push(view, &root, fixture(i), &mut inventory)
+                .unwrap();
+            assert_eq!(pending.keys.len(), (i + 1) % OPEN_BATCH);
+            assert_eq!(inventory.warnings.len() + pending.keys.len(), i + 1);
+        }
+        pending.flush(&mut inventory).unwrap();
+        assert!(pending.keys.is_empty());
+        assert_eq!(started.get(), 1);
+        assert!(inventory.programs.is_empty());
+        assert_eq!(inventory.warnings.len(), count);
+        for (i, warning) in inventory.warnings.iter().enumerate() {
+            let view = VIEWS[i % VIEWS.len()];
+            assert!(warning.starts_with(&format!(r"Cannot read {}\{}. ", view.id(), fixture(i))));
+        }
+    }
+
+    #[test]
+    fn empty_reader_releases_its_peer_without_starting_a_batch() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(0);
+        let empty = browse(&[], move || {
+            sender.try_send(()).unwrap();
+        })
+        .unwrap();
+        assert!(!empty.opened);
+        assert_eq!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
     }
 
     #[test]
