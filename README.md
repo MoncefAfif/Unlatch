@@ -7,10 +7,12 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.10.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.10.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/3dca177e3db7289e8d446eceaea77c633dc66142e03954a74938c892cc20aeab/detection)
+[![VirusTotal for v0.10.0 (1/70 flagged)](https://img.shields.io/badge/VirusTotal-v0.10.0%201%2F70%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/3dca177e3db7289e8d446eceaea77c633dc66142e03954a74938c892cc20aeab/detection)
 
-> [!NOTE]
-> The VirusTotal scan is pending. No verdict is available yet.
+> [!WARNING]
+> On 2026-12-30 UTC, **1 of 70 reporting engines** flagged this file (1 malicious, 0 suspicious).
+>
+> Engines reporting a finding include `SecureAge`. Keep any antivirus block in place and review the linked report.
 
 <details>
 <summary>Verify the v0.10.0 download in PowerShell</summary>
