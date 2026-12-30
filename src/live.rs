@@ -1,6 +1,12 @@
 //! On-demand, bounded installation timeline. The directory handle is read-only.
 //! Events can come from any process. They never authorize removal.
-use crate::{cleanup, inventory, style::*, windows_tools::paths};
+use crate::{
+    cleanup, inventory,
+    monitor::{Format, Preview},
+    style::*,
+    windows_tools::paths,
+};
+mod export;
 use egui::{ScrollArea, Ui};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -53,17 +59,24 @@ struct Coverage {
     registry: Source,
     apps: Source,
     subscriptions: usize,
+    gaps: u64,
+    dropped: u64,
 }
 
 impl Coverage {
     fn healthy(self) -> bool {
-        self.folder == Source::Ready
+        self.gaps == 0
+            && self.dropped == 0
+            && self.folder == Source::Ready
             && self.registry == Source::Ready
             && self.apps == Source::Ready
             && self.subscriptions > 0
     }
 
     fn sample(&mut self, registry: bool, apps: bool, subscriptions: usize, partial: bool) {
+        if !registry || !apps {
+            self.gaps += 1;
+        }
         self.subscriptions = subscriptions;
         self.registry = if !registry {
             Source::Unavailable
@@ -81,7 +94,27 @@ impl Coverage {
         };
     }
 
-    fn show(self, ui: &mut Ui) {
+    fn show(self, ui: &mut Ui, running: bool) {
+        ui.horizontal_wrapped(|ui| {
+            if !running {
+                note(ui, "Recording stopped");
+            }
+            let color = if self.gaps > 0 || self.dropped > 0 {
+                danger()
+            } else {
+                muted()
+            };
+            ui.colored_label(
+                color,
+                format!(
+                    "{} · {}     {} · {}",
+                    tr("Missed or partial readings"),
+                    self.gaps,
+                    tr("Older events dropped"),
+                    self.dropped
+                ),
+            );
+        });
         ui.horizontal_wrapped(|ui| {
             for (label, status) in [
                 ("Folder", self.folder),
@@ -100,7 +133,7 @@ impl Coverage {
                 ui.colored_label(color, text);
             }
         });
-        if self.folder == Source::Unavailable {
+        if self.folder == Source::Unavailable && running {
             ui.colored_label(
                 danger(),
                 tr("Stop recording, check the folder and try again."),
@@ -139,15 +172,22 @@ struct Log {
 }
 impl Log {
     fn update(&self, change: impl FnOnce(&mut Coverage)) {
-        if let Ok(mut state) = self.coverage.lock() {
+        if let Ok(mut state) = self.coverage.lock()
+            && !self.stopped()
+        {
             change(&mut state);
         }
     }
 
     fn push(&self, text: String) {
-        if let Ok(mut rows) = self.rows.lock() {
+        if let Ok(mut rows) = self.rows.lock()
+            && !self.stopped()
+        {
             if rows.len() >= 2048 {
                 rows.pop_front();
+                if let Ok(mut state) = self.coverage.lock() {
+                    state.dropped += 1;
+                }
             }
             rows.push_back((
                 self.start.elapsed().as_secs(),
@@ -259,7 +299,10 @@ fn files(path: &Path, log: &Log) -> io::Result<()> {
             }
             let data = std::slice::from_raw_parts(buffer.as_ptr().cast(), n as usize);
             if changes(data, |s| log.push(s)).is_none() {
-                log.update(|s| s.folder = Source::Incomplete);
+                log.update(|s| {
+                    s.folder = Source::Incomplete;
+                    s.gaps += 1;
+                });
                 log.push("File events incomplete. Take a fresh snapshot.".into());
             }
         }
@@ -268,7 +311,10 @@ fn files(path: &Path, log: &Log) -> io::Result<()> {
 }
 fn watch_folder(path: &Path, log: &Log) {
     if let Err(e) = files(path, log) {
-        log.update(|s| s.folder = Source::Unavailable);
+        log.update(|s| {
+            s.folder = Source::Unavailable;
+            s.gaps += 1;
+        });
         log.push(format!("Folder watch stopped. {e}"));
     }
 }
@@ -424,6 +470,32 @@ fn registry(branch: &str) -> Option<State> {
     }
     Some(state)
 }
+// Treat a failed enumeration as a gap, never as an empty or replacement
+// baseline. A change first seen after recovery has an uncertain time.
+#[derive(Default)]
+struct Reading {
+    last: Option<State>,
+    missed: bool,
+}
+impl Reading {
+    fn observe(&mut self, current: Option<State>, mut send: impl FnMut(String)) {
+        let Some(next) = current else {
+            self.missed = true;
+            return;
+        };
+        if let Some(old) = &self.last {
+            diff(old, &next, |event| {
+                send(if self.missed {
+                    format!("After gap · {event}")
+                } else {
+                    event
+                });
+            });
+        }
+        self.last = Some(next);
+        self.missed = false;
+    }
+}
 fn watch_registry(branch: String, log: Log) {
     let mut watches = Vec::new();
     let mut partial = false;
@@ -442,48 +514,50 @@ fn watch_registry(branch: String, log: Log) {
         }
     }
     log.push(format!("Live registry subscriptions   {} / 3 existing branches. Other changes use periodic comparisons.",watches.len()));
-    let mut prev = None;
-    let mut apps = None;
+    let mut prev = Reading::default();
+    let mut apps = Reading::default();
     let mut warned = false;
     while !log.stopped() {
         let start = Instant::now();
         let mut current = registry(&branch);
         let gap = current
             .as_mut()
-            .is_some_and(|state| retain_stamps(state, prev.as_ref()));
-        // A gap remains relevant even when the next poll succeeds.
-        partial |= gap;
-        if gap && !warned {
+            .is_some_and(|state| retain_stamps(state, prev.last.as_ref()));
+        let next = programs();
+        let valid = (current.is_some(), next.is_some());
+        if (gap || !valid.0 || !valid.1) && !warned {
             log.push(
                 "Some registry or app data is unavailable. Incomplete comparisons skipped.".into(),
             );
             warned = true;
         }
-        let next = programs();
-        log.update(|s| s.sample(current.is_some(), next.is_some(), watches.len(), partial));
-        for (old, new) in [(&prev, &current), (&apps, &next)] {
-            if let (Some(a), Some(b)) = (old, new) {
-                diff(a, b, |line| log.push(line));
+        log.update(|s| {
+            s.sample(valid.0, valid.1, watches.len(), partial || gap);
+            if gap && valid.1 {
+                s.gaps += 1;
             }
-            if new.is_none() && !warned {
-                log.push(
-                    "Some registry or app data is unavailable. Incomplete comparisons skipped."
-                        .into(),
-                );
-                warned = true
-            }
-        }
-        if prev.is_none() && current.is_some() {
+        });
+        if prev.last.is_none() && current.is_some() {
             log.push("Registry timeline ready".into());
         }
-        prev = current;
-        apps = next;
+        prev.observe(current, |line| log.push(line));
+        apps.observe(next, |line| log.push(line));
         loop {
             let previous = watches.len();
             watches.retain(|s| s.poll(&log));
             if watches.len() != previous {
                 partial = true;
-                log.update(|s| s.sample(prev.is_some(), apps.is_some(), watches.len(), true));
+                log.update(|s| {
+                    s.subscriptions = watches.len();
+                    s.gaps += 1;
+                    if valid.0 {
+                        s.registry = if watches.is_empty() {
+                            Source::Polling
+                        } else {
+                            Source::Incomplete
+                        };
+                    }
+                });
                 log.push(format!(
                     "Registry notifications reduced to {} / 3 branches.",
                     watches.len()
@@ -504,6 +578,7 @@ impl Session {
     }
     fn start(&mut self) {
         self.end();
+        self.filter.clear();
         let stop = Arc::new(AtomicBool::new(false));
         self.rows = Rows::default();
         self.coverage = Default::default();
@@ -531,7 +606,8 @@ impl Session {
     pub(crate) fn healthy(&self) -> bool {
         self.running() && self.coverage().healthy()
     }
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Result<Preview, String>> {
+        let mut preview = None;
         if !self.initialized {
             self.initialized = true;
             self.branch = r"Software\Microsoft\Windows\CurrentVersion\Uninstall".into();
@@ -557,8 +633,18 @@ impl Session {
                     if self.started.is_some() && button(ui,"Clear timeline",false).clicked(){self.rows=Rows::default();self.started=None;self.filter.clear();}
                 }
             });
-            if self.running() {
-                self.coverage().show(ui);
+            if self.started.is_some() {
+                self.coverage().show(ui,self.running());
+                if !self.running() {
+                    ui.horizontal_wrapped(|ui|{
+                        for (label,format) in [("Timeline CSV",Format::Csv),("Timeline JSON",Format::Json)] {
+                            if button(ui,label,false).clicked() {
+                                preview=Some(self.preview(format,false));
+                            }
+                        }
+                        note(ui,"Exports all retained events.");
+                    });
+                }
             }
             note(ui,"Live file events in one folder. Every second, compare apps and immediate subkeys under HKCU and HKLM. Other programs can contribute changes.");
             ui.add_enabled_ui(!self.running(),|ui|{
@@ -581,6 +667,7 @@ impl Session {
                 });
             }
         });
+        preview
     }
 }
 #[cfg(test)]
@@ -792,5 +879,29 @@ mod tests {
         let rows = log.rows.lock().unwrap();
         assert_eq!(rows.len(), 2048);
         assert_eq!(rows.front().unwrap().1, "952");
+        assert_eq!(log.coverage.lock().unwrap().dropped, 952);
+    }
+    #[test]
+    fn readings_survive_gaps_and_coverage_keeps_its_warning() {
+        let mut readings = Reading::default();
+        let mut status = Coverage {
+            folder: Source::Ready,
+            ..Default::default()
+        };
+        let a = State::from([("a".into(), Some("Editor".into()))]);
+        let mut b = a.clone();
+        b.insert("b".into(), Some("Player".into()));
+        let mut lines = vec![];
+        for sample in [Some(a), None, None, Some(b.clone()), Some(b)] {
+            status.sample(true, sample.is_some(), 3, false);
+            readings.observe(sample, |event| lines.push(event));
+        }
+        assert_eq!(lines, ["After gap · Added   Player"]);
+        assert_eq!(status.gaps, 2);
+        assert_eq!(status.apps, Source::Ready);
+        assert!(!status.healthy());
+        let mut fresh = Reading::default();
+        fresh.observe(None, |_| panic!("failed reading"));
+        fresh.observe(readings.last, |_| panic!("first valid reading"));
     }
 }

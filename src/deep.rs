@@ -90,6 +90,22 @@ impl Deep {
         self.job.is_some()
     }
 
+    pub(crate) fn invalidate(&mut self) {
+        // Uninstallers and recovery jobs can affect multiple locations,
+        // including the orphan list, even when a job only partly succeeds.
+        let had_results = self.plan.is_some() || self.orphans.is_some() || self.review.is_some();
+        self.reset();
+        self.orphans = None;
+        self.selection = None;
+        self.former = false;
+        if had_results {
+            self.message = Some((
+                false,
+                "The app list or files changed. Scan again for current results.".into(),
+            ));
+        }
+    }
+
     pub fn select(&mut self, app: &Program) {
         if self.is_busy() {
             return;

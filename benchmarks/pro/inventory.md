@@ -1,18 +1,22 @@
 # Time to build the installed apps list
 
-Unlatch 0.9.1 reduced the median time to build the complete visible program list by **39.5%** on the [Windows 11 test PC](README.md). The two packaged releases returned byte-for-byte identical JSON from `Unlatch.exe --list`. Each showed 136 apps. The separate verification test checked 361 registrations including hidden entries.
+On 30 December 2026, the median time to read and sort the full visible inventory was **4.587 ms** for Unlatch 0.11.0 and **5.691 ms** for 0.10.0. That is **19.4% less time** on this Windows 11 PC. Both packaged versions produced byte-for-byte identical JSON from `Unlatch.exe --list` for 126 apps.
 
 | Release | Median | Fastest | Slowest | Timed inventories |
 | --- | ---: | ---: | ---: | ---: |
-| [0.9.0](https://github.com/MoncefAfif/Unlatch/tree/v0.9.0) | 8.97 ms | 7.99 ms | 22.13 ms | 186 |
-| [0.9.1](https://github.com/MoncefAfif/Unlatch/tree/v0.9.1) | **5.43 ms** | 4.84 ms | 8.92 ms | 186 |
+| [0.10.0](https://github.com/MoncefAfif/Unlatch/tree/v0.10.0) | 5.691 ms | 4.650 ms | 100.801 ms | 186 |
+| [0.11.0](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0) | 4.587 ms | 3.808 ms | 127.497 ms | 186 |
 
-The [raw samples](inventory.csv) are in microseconds. Medians before rounding were 8,968.5 and 5,427.5 microseconds. The median was lower for 0.9.1 in every pair.
+The [raw samples](inventory.csv) contain elapsed microseconds and aggregate counts only. The reader now requests value access for individual registrations and splits larger batches of metadata reads between workers. Warnings and entries retain registry order. The final cleanup check still verifies registrations one at a time, including hidden entries.
+
+[Earlier experiment with 0.9.0 and 0.9.1](https://github.com/MoncefAfif/Unlatch/blob/v0.10.0/benchmarks/pro/inventory.md)
+
+The primary measurements were taken after compiler processes exited. A separate [earlier run with background compilation](inventory-background.csv) used the same six pairs and returned the same inventory. Its medians were 29.943 ms for 0.10.0 and 25.623 ms for 0.11.0. The differences between runs show how strongly other workloads can affect timings.
 
 ## How to repeat it
 
 1. Use separate checkouts of each tag on the same Windows x64 PC. Build with the same Rust MSVC toolchain, release profile and static CRT. Keep the installed software unchanged during the comparison.
-2. Run the [catalog benchmark](../../src/metrics.rs) as a regular user, with Windows registry tracing off. Run both versions once per pair, beginning with 0.9.0 in odd pairs and 0.9.1 in even pairs. Repeat for six pairs.
+2. Run the [catalog benchmark](../../src/metrics.rs) as a regular user, with Windows registry tracing off. Run both versions once per pair, beginning with 0.10.0 in odd pairs and 0.11.0 in even pairs. Repeat for six pairs.
 3. Each invocation skips five warm-ups and records 31 timed reads. Gather only the `UNLATCH_BENCH,inventory` lines. Compare the median of all 186 values per version. Record the visible entry count and check both release exports locally. Installed software names and paths should stay private.
 
 ```powershell

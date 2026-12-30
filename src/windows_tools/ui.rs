@@ -114,6 +114,7 @@ pub(crate) struct WindowsTools {
     inspected: Option<Program>,
     signature: SignatureState,
     return_to: Option<Program>,
+    estimate: Option<crate::guide::Baseline>,
     point: Option<String>,
 }
 
@@ -135,6 +136,81 @@ impl WindowsTools {
             version: "1.0.0.0".into(),
         }]);
     }
+}
+
+impl WindowsTools {
+    pub(crate) fn reconcile(&mut self, apps: &[Program]) {
+        if let Some(old) = &self.inspected {
+            // Even an unchanged registration can now refer to replaced bytes.
+            self.inspected = apps.iter().find(|p| p.id == old.id).cloned();
+            self.signature = SignatureState::Unchecked;
+        }
+        if self.return_to.as_ref().is_some_and(|p| !apps.contains(p)) {
+            self.return_to = None;
+            self.estimate = None;
+        }
+    }
+}
+
+#[test]
+fn inspection_on_external_update() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.task = None;
+    let mut p = Program {
+        name: "Synthetic".into(),
+        id: "example".into(),
+        version: "1".into(),
+        command: r"C:\demo\old.exe".into(),
+        ..Default::default()
+    };
+    app.set_apps(&ctx, vec![p.clone()]);
+    app.win.inspected = Some(p.clone());
+    app.win.signature = SignatureState::Checking;
+    app.windows_result(
+        &ctx,
+        Outcome::Checked(Signature {
+            status: "Valid".into(),
+            publisher: "Example".into(),
+        }),
+    );
+    assert!(matches!(app.win.signature, SignatureState::Checked(_)));
+    p.version = "2".into();
+    p.command = r"C:\demo\new.exe".into();
+    app.set_apps(&ctx, vec![p.clone()]);
+    assert!(!app.nav.verified.contains_key(&p.id));
+    assert!(matches!(app.win.signature, SignatureState::Unchecked));
+    assert_eq!(app.win.inspected.as_ref(), Some(&p));
+    app.set_apps(&ctx, vec![]);
+    assert!(app.win.inspected.is_none());
+}
+#[test]
+fn diagnostics_for_failed_signature() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.task = None;
+    app.extras.last_operation = "Reading storage usage…";
+    let (tx, rx) = mpsc::channel();
+    app.win.task = Some(rx);
+    app.inspect_program(
+        &ctx,
+        Program {
+            name: "Fixture".into(),
+            id: "mock".into(),
+            ..Default::default()
+        },
+    );
+    tx.send(Err("Cannot verify".into())).unwrap();
+    app.windows_receive(&ctx);
+    assert!(matches!(app.dialog, Some(Dialog::Error(_))));
+    app.diagnostics(Some("Cannot verify"));
+    let Some(Dialog::Diagnostic(s)) = app.dialog else {
+        panic!()
+    };
+    assert!(
+        s.contains("Checking uninstaller signature") && !s.contains("Reading storage usage"),
+        "Report still blames a previous Disk usage operation"
+    );
 }
 
 #[test]
@@ -168,6 +244,7 @@ impl App {
     fn windows_start(
         &mut self,
         ctx: &Context,
+        label: &'static str,
         op: impl FnOnce() -> Result<Outcome, String> + Send + 'static,
     ) {
         if self.windows_busy() || self.task.is_some() || cfg!(feature = "preview") {
@@ -175,6 +252,7 @@ impl App {
         }
         self.notice = None;
         let (tx, rx) = mpsc::channel();
+        self.extras.last_operation = label;
         self.win.task = Some(rx);
         let repaint = ctx.clone();
         thread::spawn(move || {
@@ -196,6 +274,7 @@ impl App {
         match result {
             Err(e) => {
                 if matches!(self.win.signature, SignatureState::Checking) {
+                    self.extras.last_operation = "Checking uninstaller signature";
                     self.win.signature = SignatureState::Failed;
                 }
                 self.dialog = Some(Dialog::Error(e));
@@ -210,6 +289,11 @@ impl App {
             Outcome::Scanned(report) => self.win.report = Some(report),
             Outcome::Identified(app) => self.win.inspected = Some(app),
             Outcome::Checked(sig) => {
+                if !matches!(self.win.signature, SignatureState::Checking)
+                    || self.win.inspected.is_none()
+                {
+                    return;
+                }
                 if let Some(app) = &self.win.inspected
                     && inventory::executable(app)
                         .is_ok_and(|exe| !exe.to_lowercase().ends_with(r"\msiexec.exe"))
@@ -237,6 +321,7 @@ impl App {
                 ));
             }
             Outcome::Repaired(report) | Outcome::Restored(report) => {
+                self.deep.invalidate();
                 self.win.report = Some(report);
                 self.win.inspected = None;
                 self.win.signature = SignatureState::Unchecked;
@@ -253,6 +338,8 @@ impl App {
         self.notice = None;
         self.win.confirm = None;
         self.win.pane = pane;
+        self.win.return_to = None;
+        self.win.estimate = None;
     }
 
     pub(crate) fn windows_refresh(&mut self, ctx: &Context) {
@@ -261,8 +348,12 @@ impl App {
         }
         self.win.confirm = None;
         match self.win.pane {
-            Pane::Store => self.windows_start(ctx, || windows::packages().map(Outcome::Store)),
-            Pane::Broken => self.windows_start(ctx, || Ok(Outcome::Scanned(registration::scan()))),
+            Pane::Store => self.windows_start(ctx, "Listing Store apps", || {
+                windows::packages().map(Outcome::Store)
+            }),
+            Pane::Broken => self.windows_start(ctx, "Checking broken entries", || {
+                Ok(Outcome::Scanned(registration::scan()))
+            }),
             Pane::Inspect => {
                 if let Some(app) = self.win.inspected.clone() {
                     self.inspect_program(ctx, app)
@@ -274,6 +365,10 @@ impl App {
 
     pub(crate) fn restore_point(&mut self, _ctx: &Context, app: Program) {
         self.windows_open(Pane::Point);
+        self.win.estimate = self
+            .baseline
+            .take()
+            .filter(|estimate| estimate.pending_for(&app));
         self.win.return_to = Some(app);
         self.win.point = None;
         self.win.confirm = Some(Change::Point);
@@ -284,14 +379,18 @@ impl App {
         self.nav.verified.remove(&app.id);
         self.win.inspected = Some(app.clone());
         self.win.signature = SignatureState::Checking;
-        self.windows_start(ctx, move || windows::signature(&app).map(Outcome::Checked));
+        self.windows_start(ctx, "Checking uninstaller signature", move || {
+            windows::signature(&app).map(Outcome::Checked)
+        });
     }
 
     pub(crate) fn dropped_executable(&mut self, ctx: &Context, path: PathBuf) {
         self.windows_open(Pane::Inspect);
         self.win.inspected = None;
         self.win.signature = SignatureState::Unchecked;
-        self.windows_start(ctx, move || paths::identify(&path).map(Outcome::Identified));
+        self.windows_start(ctx, "Identifying executable", move || {
+            paths::identify(&path).map(Outcome::Identified)
+        });
     }
 
     pub(crate) fn windows_page(&mut self, ctx: &Context, ui: &mut Ui, focus: bool) {
@@ -304,7 +403,6 @@ impl App {
             ] {
                 if button(ui, label, self.win.pane == pane).clicked() {
                     self.windows_open(pane);
-                    self.win.return_to = None;
                 }
             }
         });
@@ -371,7 +469,7 @@ impl App {
                 if button(ui,"Cancel",false).clicked(){self.win.confirm=None}
                 if change.allowed(&self.prefs) && button(ui,change.action(),true).clicked(){
                     self.win.confirm=None;
-                    self.windows_start(ctx,move ||change.run());
+                    self.windows_start(ctx,change.action(),move ||change.run());
                 }
             });
         });
@@ -500,6 +598,7 @@ impl App {
             ui.horizontal_wrapped(|ui|{
                 if button(ui,"Create restore point",true).clicked(){self.win.confirm=Some(Change::Point)}
                 if self.win.return_to.is_some() && button(ui,"Back to uninstall",false).clicked(){
+                    self.baseline=self.win.estimate.take();
                     self.dialog=self.win.return_to.take().map(Dialog::Uninstall);
                     self.page=Page::Installed;
                 }
@@ -527,6 +626,9 @@ impl App {
                 if path.to_ascii_lowercase().ends_with(r"\msiexec.exe"){
                     note(ui,"This signature covers Windows Installer only. It does not verify the installed product.");
                 }
+            }
+            if matches!(self.win.signature,SignatureState::Unchecked){
+                note(ui,"Signature not checked. Choose Check signature to verify this file.");
             }
             if let SignatureState::Checked(sig)=&self.win.signature{
                 let color=if sig.status=="Valid"{green()}else{danger()};

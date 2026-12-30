@@ -80,16 +80,26 @@ enum Dialog {
     ClearHistory,
     RestoreGroup,
     Batch,
+    BatchResults,
     Diagnostic(String),
     Summary(guide::Summary),
-    ClearSnapshot,
+    ClearSnapshot(monitor::Selection),
     ExportComparison(monitor::Preview),
     InventoryWarnings,
     About,
     Error(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskKind {
+    Refresh,
+    History,
+    ClearHistory,
+    Other,
+}
+
 struct Task {
+    kind: TaskKind,
     result: Receiver<Result<Done, String>>,
     label: &'static str,
     wait: Option<(Arc<AtomicBool>, Instant)>,
@@ -119,6 +129,8 @@ struct App {
     largest_first: bool,
     history: Vec<history::Event>,
     history_query: String,
+    history_all: bool,
+    history_private: bool,
     history_failed: bool,
     prefs: preferences::Prefs,
     flow: workflow::Flow,
@@ -162,6 +174,8 @@ impl App {
             largest_first: false,
             history: vec![],
             history_query: String::new(),
+            history_all: false,
+            history_private: false,
             history_failed: false,
             prefs: Default::default(),
             flow: Default::default(),
@@ -215,8 +229,7 @@ impl App {
         if let Job::Uninstall(ref app) | Job::BatchLaunch(ref app, _) = job
             && let Err(reason) = self.before_launch(app)
         {
-            self.flow.halt();
-            self.dialog = Some(Dialog::Error(reason));
+            self.launch_blocked(reason);
             return;
         }
         self.notice = None;
@@ -226,8 +239,16 @@ impl App {
             .then(|| (stop.clone(), Instant::now()));
         if matches!(job, Job::History) {
             self.history.clear();
+            self.history_all = false;
+            self.history_private = false;
             self.history_failed = false;
         }
+        let kind = match &job {
+            Job::History => TaskKind::History,
+            Job::ClearHistory => TaskKind::ClearHistory,
+            Job::Refresh => TaskKind::Refresh,
+            _ => TaskKind::Other,
+        };
         let label = job.label();
         self.extras.last_operation = label;
         self.extras.auxiliary = matches!(job, Job::Extra(_));
@@ -244,6 +265,7 @@ impl App {
             repaint.request_repaint();
         });
         self.task = Some(Task {
+            kind,
             label,
             result,
             wait,
@@ -253,6 +275,10 @@ impl App {
     }
 
     fn set_apps(&mut self, _ctx: &Context, apps: Vec<Program>) {
+        if self.catalog.apps != apps {
+            self.deep.invalidate();
+        }
+        self.win.reconcile(&apps);
         self.catalog.apps = apps;
         self.catalog.filter();
         self.reset_scroll = true;
@@ -270,9 +296,16 @@ impl App {
         };
         let writing = task.writing;
         let uninstalling = task.wait.is_some();
-        let refreshing_apps = self.page == Page::Installed && !writing && !uninstalling;
+        let kind = task.kind;
+        if uninstalling || (writing && kind != TaskKind::ClearHistory && !self.extras.auxiliary) {
+            self.deep.invalidate();
+        }
         let failed_job = task.label;
         self.task = None;
+        if uninstalling && !matches!(result, Ok(Done::LaunchRejected(_))) {
+            self.scan_stale = self.scan.is_some();
+            self.selected.fill(false);
+        }
         self.flow.reconcile_scan(&mut result);
         if uninstalling && self.finish_launch(ctx, &mut result) {
             return;
@@ -283,11 +316,11 @@ impl App {
                     self.dialog = Some(Dialog::Error(e));
                     return;
                 }
-                if self.page == Page::History {
+                if matches!(kind, TaskKind::History | TaskKind::ClearHistory) {
                     // Clear never pre-emptively removes visible rows. A failed
                     // clear must preserve both a readable list and an existing
                     // read error until the next successful refresh.
-                    if writing {
+                    if kind == TaskKind::ClearHistory {
                         self.dialog = Some(Dialog::Error(format!(
                             "Could not clear history. {e} Refresh to check the saved log."
                         )));
@@ -296,7 +329,7 @@ impl App {
                     self.history_failed = true;
                 } else if writing && self.page == Page::Recovery {
                     self.start(ctx, Job::Recovery);
-                } else if refreshing_apps {
+                } else if kind == TaskKind::Refresh {
                     self.catalog.warnings = vec![format!("Refresh failed. {e}")];
                 }
                 self.extras.last_operation = failed_job;

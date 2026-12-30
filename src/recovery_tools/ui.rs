@@ -69,10 +69,14 @@ pub(crate) fn integrity_label(backup: &cleanup::Backup, content_checked: bool) -
 
 impl Tools {
     pub(crate) fn preview(&self, ui: &mut Ui, entry: &cleanup::Finding) {
-        let preview = &entry.preview;
+        self.file_list(ui, &entry.preview, &entry.path, false)
+    }
+
+    fn file_list(&self, ui: &mut Ui, preview: &Preview, path: &Path, restoring: bool) {
         let title = format!("{}  ·  {}", tr("File preview"), preview.total);
         CollapsingHeader::new(RichText::new(title).color(accent()).font(bold(14.)))
-            .id_salt(("preview", &entry.path))
+            .id_salt(("preview", path, restoring))
+            .default_open(restoring)
             .show(ui, |ui| {
                 if preview.entries.is_empty() {
                     note(ui, "Empty folder");
@@ -80,7 +84,11 @@ impl Tools {
                 }
                 note(
                     ui,
-                    "Names and sizes only. Check for personal data before moving this folder.",
+                    if restoring {
+                        "Names and sizes only. Restoring moves the entire folder out of quarantine."
+                    } else {
+                        "Names and sizes only. Check for personal data before moving this folder."
+                    },
                 );
                 if preview.total > preview.entries.len() {
                     note(ui, "Showing a limited sample.");
@@ -145,6 +153,18 @@ impl Tools {
                     .inner;
                 if report.log_failed {
                     note(ui, "Some actions could not be saved to History.")
+                }
+                if let Some(path) = &report.alternate {
+                    ui.add(
+                        Label::new(path.display().to_string())
+                            .wrap()
+                            .selectable(true),
+                    );
+                    if button(ui, "Open restored folder", false).clicked()
+                        && let Err(error) = cleanup::show_storage_folder(path)
+                    {
+                        note(ui, error);
+                    }
                 }
                 for failure in &report.failures {
                     ui.add(
@@ -224,6 +244,78 @@ impl Tools {
 }
 
 impl App {
+    pub(crate) fn confirm_restore(
+        &mut self,
+        ui: &mut Ui,
+        backup: &cleanup::Backup,
+        limit: f32,
+    ) -> bool {
+        heading(ui, "Restore this folder?", 22.);
+        let preview = self
+            .recovery_tools
+            .restore
+            .as_deref()
+            .filter(|p| p.backup == *backup);
+        let ready = preview.is_some();
+        let aside = preview.is_some_and(|p| p.conflict.is_some());
+        ScrollArea::vertical()
+            .max_height(limit)
+            .id_salt(("restore", &backup.id))
+            .show(ui, |ui| {
+                raw_heading(ui, &backup.app, 16.);
+                note(ui, format!("{}   ·   {}", human_bytes(backup.bytes), integrity_label(backup, preview.is_some())));
+                note(ui, "Original location");
+                ui.add(Label::new(backup.original.display().to_string()).wrap().selectable(true));
+                let Some(preview) = preview else {
+                    note(ui, "Preview unavailable. Review the folder again.");
+                    return;
+                };
+                if let Some(reason) = &preview.conflict {
+                    card().fill(warning_fill()).inner_margin(10).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        note(ui, "Original location unavailable.");
+                        note(ui, reason);
+                        note(ui, "Restore to a new folder without merging or overwriting files");
+                        ui.add(Label::new(preview.destination.display().to_string()).wrap().selectable(true));
+                    });
+                } else {
+                    note(ui, "Original location available. Restore will stop if another item appears there.");
+                }
+                self.recovery_tools.file_list(ui, &preview.files, &preview.destination, true);
+            });
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "Cancel", false).clicked() {
+                self.recovery_tools.restore = None;
+                return true;
+            }
+            let label = if aside {
+                "Restore to new folder"
+            } else {
+                "Restore folder"
+            };
+            if ui
+                .add_enabled_ui(ready, |ui| button(ui, label, true))
+                .inner
+                .clicked()
+                && let Some(review) = self.recovery_tools.restore.take()
+            {
+                let job = if aside {
+                    Job::RecoveryTool(Action::RestoreAside(
+                        Box::new(review.backup),
+                        review.destination,
+                    ))
+                } else {
+                    Job::Restore(review.backup)
+                };
+                self.start(ui.ctx(), job);
+                return true;
+            }
+            false
+        })
+        .inner
+    }
+
     pub(crate) fn backup_integrity(&mut self, ui: &mut Ui) {
         let items = &self.recovery_items;
         let verify = ui.horizontal_wrapped(|ui| {
@@ -325,6 +417,14 @@ impl App {
                 self.dialog = Some(Dialog::Error(error));
             }
             Outcome::Verified(items) => self.recovery_items = *items,
+            Outcome::Previewed(Ok(preview)) => {
+                self.dialog = Some(Dialog::Restore(preview.backup.clone()));
+                self.recovery_tools.restore = Some(preview);
+            }
+            Outcome::Previewed(Err(error)) => {
+                self.recovery_tools.restore = None;
+                self.dialog = Some(Dialog::Error(error));
+            }
             Outcome::Restored(summary) => {
                 self.recovery_tools.summary = Some(summary);
                 self.recovery_tools.selection.clear();

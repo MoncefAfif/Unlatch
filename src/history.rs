@@ -157,6 +157,7 @@ fn state_limit(name: &str) -> io::Result<usize> {
     match name {
         "settings.dat" | "resume.dat" | "queue.dat" | "space.dat" => Ok(1024 * 1024),
         "snapshot.dat" => Ok(10 * 1024 * 1024),
+        "sessions.dat" => Ok(32 * 1024 * 1024),
         _ => Err(io::Error::other("Unknown state file.")),
     }
 }
@@ -219,6 +220,8 @@ pub(crate) fn read_local(name: &str) -> io::Result<Option<Vec<u8>>> {
     read_state(&local()?.join("Unlatch"), name)
 }
 
+// Fixture writer for v0.10 single snapshots and sealed state compatibility.
+#[cfg(test)]
 fn write_state(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     let limit = state_limit(name)?;
     if !(1..=limit).contains(&data.len()) {
@@ -236,21 +239,32 @@ fn write_state(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     atomic_write(&dir.join(name), temp, &encrypted, name != "snapshot.dat")
 }
 
-pub(crate) fn write_local(name: &str, data: &[u8]) -> io::Result<()> {
-    write_state(&local()?, name, data)
+pub(crate) fn clear_snapshot(expected: [u8; 32]) -> io::Result<()> {
+    remove_snapshot(&local()?.join("Unlatch"), expected)
 }
 
-pub(crate) fn clear_snapshot() -> io::Result<()> {
-    remove_snapshot(&local()?.join("Unlatch"))
-}
-
-fn remove_snapshot(dir: &Path) -> io::Result<()> {
+fn remove_snapshot(dir: &Path, expected: [u8; 32]) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
     let _guard = match guard_path(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
     let temp = open_temp(&dir.join("snapshot.dat.tmp"), true)?;
-    remove_if_present(&dir.join("snapshot.dat")).and(delete_open(temp))
+    // The dialog can predate a replacement by another Unlatch window.
+    // Check the encrypted store's decoded identity under the same lock used
+    // by capture and keep that lock until deletion completes.
+    let remove = || {
+        let Some(bytes) = read_state(dir, "snapshot.dat")? else {
+            return Ok(());
+        };
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != expected {
+            return Err(io::Error::other(
+                "This snapshot changed. Reload it before clearing.",
+            ));
+        }
+        remove_if_present(&dir.join("snapshot.dat"))
+    };
+    remove().and(delete_open(temp))
 }
 
 // Serialize concurrent purge measurements with the same exclusive temporary
@@ -269,7 +283,7 @@ pub(crate) fn update_local(
 ) -> io::Result<()> {
     if !matches!(
         name,
-        "space.dat" | "resume.dat" | "queue.dat" | "settings.dat"
+        "space.dat" | "resume.dat" | "queue.dat" | "settings.dat" | "sessions.dat"
     ) {
         return Err(io::Error::other("Invalid state file."));
     }
@@ -401,16 +415,36 @@ mod tests {
 
     #[test]
     fn snapshot_requires_clear_before_replacement_and_keeps_other_state() {
+        use sha2::{Digest, Sha256};
         fixture(|root, dir| {
-            remove_snapshot(dir).unwrap();
+            let reviewed = Sha256::digest(b"first").into();
+            remove_snapshot(dir, reviewed).unwrap();
             write_state(root, "settings.dat", b"keep").unwrap();
             write_state(root, "snapshot.dat", b"first").unwrap();
             assert!(write_state(root, "snapshot.dat", b"second").is_err());
             assert_eq!(read_state(dir, "snapshot.dat").unwrap().unwrap(), b"first");
-            remove_snapshot(dir).unwrap();
+            remove_snapshot(dir, reviewed).unwrap();
             assert_eq!(read_state(dir, "snapshot.dat").unwrap(), None);
             assert_eq!(read_state(dir, "settings.dat").unwrap().unwrap(), b"keep");
             write_state(root, "snapshot.dat", b"second").unwrap();
+            assert!(remove_snapshot(dir, reviewed).is_err());
+            assert_eq!(read_state(dir, "snapshot.dat").unwrap().unwrap(), b"second");
+            assert!(!dir.join("snapshot.dat.tmp").exists());
+            let lock = open_temp(&dir.join("snapshot.dat.tmp"), false).unwrap();
+            assert!(remove_snapshot(dir, Sha256::digest(b"second").into()).is_err());
+            delete_open(lock).unwrap();
+            assert_eq!(read_state(dir, "snapshot.dat").unwrap().unwrap(), b"second");
+            write_state(root, "sessions.dat", b"private session").unwrap();
+            assert_eq!(
+                read_state(dir, "sessions.dat").unwrap().unwrap(),
+                b"private session"
+            );
+            assert!(
+                !fs::read(dir.join("sessions.dat"))
+                    .unwrap()
+                    .windows(15)
+                    .any(|w| w == b"private session")
+            );
         });
     }
 

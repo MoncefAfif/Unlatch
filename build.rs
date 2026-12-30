@@ -37,12 +37,22 @@ fn main() {
     let icon = out.join("unlatch.ico");
     icons.write(fs::File::create(&icon).unwrap()).unwrap();
     let rc = out.join("unlatch.rc");
+    // Keep Explorer, the CLI and the About dialog on the same release.
+    let numeric = format!(
+        "{},{},{},0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH")
+    );
+    let version_info = include_str!("assets/version.rc")
+        .replace("@VERSION_NUMERIC@", &numeric)
+        .replace("@VERSION@", env!("CARGO_PKG_VERSION"));
     fs::write(
         &rc,
         format!(
             "1 ICON \"{}\"\n{}",
             icon.display().to_string().replace('\\', "/"),
-            include_str!("assets/version.rc")
+            version_info
         ),
     )
     .unwrap();

@@ -5,6 +5,8 @@ use egui::{Context, RichText, ScrollArea, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+mod batch;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Pending {
@@ -49,6 +51,7 @@ pub(crate) struct Flow {
     pub cancelled: bool,
     pub active: String,
     pub summary: Option<String>,
+    results: Vec<batch::Row>,
 }
 impl Flow {
     pub fn load(&mut self) -> Result<(), String> {
@@ -151,7 +154,7 @@ impl Flow {
             self.saved.len()
         ));
     }
-    pub fn halt(&mut self) {
+    fn halt(&mut self) {
         if self.running {
             self.summary = Some(format!(
                 "Queue paused at {} of {}. Review the remaining apps before continuing.",
@@ -168,7 +171,8 @@ impl Flow {
                 !prefs.protected(p) && current.contains(p) && inventory::preview(p).is_ok()
             })
     }
-    fn begin(&mut self) -> Option<Program> {
+    pub(crate) fn begin(&mut self) -> Option<Program> {
+        self.results = self.selected.iter().map(batch::Row::new).collect();
         self.queue = self.selected.iter().cloned().collect();
         self.total = self.queue.len();
         self.cancelled = false;
@@ -192,10 +196,6 @@ impl Flow {
             self.index += 1;
             return Some(app);
         }
-        self.summary = Some(format!(
-            "{} of {} uninstallers finished. Review the remaining scans individually.",
-            self.index, self.total
-        ));
         self.selecting = false;
         self.running = false;
         self.quiet = false;
@@ -204,6 +204,15 @@ impl Flow {
     /// A resumed scan and the rescan after a cleanup can finish a checkpoint
     /// just as the initial scan can. Keep uncertain results available to retry.
     pub(crate) fn reconcile_scan(&mut self, result: &mut Result<Done, String>) {
+        self.reconcile_checkpoint(result);
+        if let Ok(Done::Scanned(report, listing, _)) = result {
+            self.record_scan(
+                report,
+                listing.as_ref().map(|(_, warnings)| warnings.as_slice()),
+            );
+        }
+    }
+    fn reconcile_checkpoint(&mut self, result: &mut Result<Done, String>) {
         let Ok(Done::Scanned(report, Some((_, warnings)), _)) = result else {
             return;
         };
@@ -266,6 +275,13 @@ impl App {
             return Err(format!("Cannot save the restart checkpoint. {e}"));
         }
         self.flow.before_current_launch = Some(old);
+        if self.flow.running {
+            // If the vendor process stops reporting its status there may
+            // never be a final scan to replace a previous selection.
+            self.scan_stale = self.scan.is_some();
+            self.selected.clear();
+            self.folder_mode = Default::default();
+        }
         self.confirm_baseline(p);
         Ok(())
     }
@@ -278,21 +294,28 @@ impl App {
         if matches!(result, Err(_) | Ok(Done::LaunchRejected(_))) {
             self.baseline = None;
         }
-        let mut removed = false;
-        if let Ok(Done::Scanned(r, Some((apps, warnings)), _)) = result {
-            removed = r.blocked.is_none() && warnings.is_empty() && r.app.id == self.flow.active;
-            if self.flow.running {
-                self.set_apps(ctx, apps.clone());
-                self.catalog.warnings.clone_from(warnings);
-            }
+        if !self.flow.running {
+            return false;
         }
+        let removed = matches!(result, Ok(Done::Scanned(r, Some((_, warnings)), _))
+            if r.blocked.is_none() && warnings.is_empty() && r.app.id == self.flow.active
+            && self.flow.selected.first() == Some(&r.app));
+        self.flow.record_launch(result, removed);
         if let Some(app) = self.flow.next(removed) {
+            if let Ok(Done::Scanned(_, Some((apps, warnings)), _)) = result {
+                self.set_apps(ctx, std::mem::take(apps));
+                self.catalog.warnings = std::mem::take(warnings);
+            }
             self.start(ctx, Job::BatchLaunch(app, self.flow.quiet));
             return true;
         }
-        false
+        // Preserve the last scan in Leftovers. Launch failures are already
+        // displayed alongside the interrupted queue and skipped programs.
+        self.dialog = Some(Dialog::BatchResults);
+        !matches!(result, Ok(Done::Scanned(..)))
     }
     pub(crate) fn pending_bar(&mut self, ui: &mut Ui) {
+        self.batch_results_button(ui);
         if let Some(msg) = &self.flow.summary {
             let mut dismiss = false;
             ui.horizontal_wrapped(|ui| {

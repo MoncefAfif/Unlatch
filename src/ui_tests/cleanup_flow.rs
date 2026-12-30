@@ -3,6 +3,7 @@ use super::*;
 fn deliver_launch(h: &mut Harness, outcome: Result<Done, String>) {
     let (tx, result) = mpsc::channel();
     h.app.task = Some(Task {
+        kind: TaskKind::Other,
         result,
         label: "Uninstall",
         wait: Some((Arc::new(AtomicBool::new(false)), Instant::now())),
@@ -114,4 +115,96 @@ fn changing_folder_mode_clears_selections_and_protects_hinted_caches() {
     h.click_label("Keep my data");
     assert_eq!(h.app.selected, [false, false, false]);
     assert!(h.app.task.is_none() && h.app.dialog.is_none());
+}
+
+#[test]
+fn batch_completion_opens_grouped_review_with_no_selection() {
+    let mut h = Harness::new();
+    let app = h.app.catalog.apps[0].clone();
+    h.app.flow.selected = vec![app.clone()];
+    h.app.flow.begin().unwrap();
+    h.app.before_launch(&app).unwrap();
+    h.app.selected = vec![true];
+    h.app.folder_mode = cleanup::FolderMode::Whole;
+    let report = Report {
+        app,
+        found: vec![cleanup::sample_finding()],
+        registry: vec![registry::example().item],
+        warnings: vec!["Skipped one shared folder.".into()],
+        blocked: None,
+    };
+    deliver_launch(
+        &mut h,
+        Ok(Done::Scanned(
+            Box::new(report),
+            Some((vec![], vec![])),
+            None,
+        )),
+    );
+    assert!(matches!(h.app.dialog, Some(Dialog::BatchResults)));
+    assert!(h.label("Completed").is_some());
+    assert!(h.label("Scan and review").is_some());
+    assert!(h.label("Warnings (1)").is_some());
+    assert!(!h.app.flow.running && h.app.task.is_none());
+    assert_eq!(h.app.selected, [false]);
+    assert_eq!(h.app.folder_mode, cleanup::FolderMode::KeepData);
+    h.click_label("Close");
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
+    assert!(h.app.page == Page::Leftovers);
+    h.click_label("View batch results");
+    assert!(matches!(h.app.dialog, Some(Dialog::BatchResults)));
+    h.key(egui::Key::Escape);
+    h.app.page = Page::Installed;
+    h.click_label("View batch results");
+    assert!(h.label("Batch cleanup review").is_some());
+    assert_eq!(h.app.flow.pending.len(), 1);
+    assert!(h.app.task.is_none());
+}
+
+#[test]
+fn batch_wait_failure_keeps_the_pending_scan_and_never_retries_the_launch() {
+    let mut h = Harness::new();
+    let p = h.app.catalog.apps[0].clone();
+    h.app.scan = Some(Report::paused(p.clone(), "Old result".into()));
+    h.app.selected = vec![true];
+    h.app.folder_mode = cleanup::FolderMode::Whole;
+    h.app.flow.selected = vec![p.clone()];
+    h.app.flow.begin().unwrap();
+    h.app.before_launch(&p).unwrap();
+    deliver_launch(&mut h, Err("Lost the process handle.".into()));
+    assert_eq!(h.app.flow.pending.len(), 1);
+    assert!(h.app.selected.is_empty() && h.app.scan_stale);
+    assert_eq!(h.app.folder_mode, cleanup::FolderMode::KeepData);
+    assert!(h.label("Review required").is_some());
+    assert!(h.label("Lost the process handle.").is_some());
+    assert!(h.label("Scan and review").is_some());
+    assert!(h.app.task.is_none() && !h.app.flow.running);
+}
+
+#[test]
+fn batch_failure_shows_failed_and_skipped_without_another_launch() {
+    for preflight in [true, false] {
+        let mut h = Harness::new();
+        let a = h.app.catalog.apps[0].clone();
+        let b = Program {
+            id: "second".into(),
+            name: "Second".into(),
+            ..a.clone()
+        };
+        h.app.flow.selected = vec![a.clone(), b];
+        h.app.flow.begin().unwrap();
+        if preflight {
+            h.app.launch_blocked("Blocked launch".into());
+        } else {
+            h.app.before_launch(&a).unwrap();
+            deliver_launch(&mut h, Ok(Done::LaunchRejected("Blocked launch".into())));
+        }
+        assert!(matches!(h.app.dialog, Some(Dialog::BatchResults)));
+        assert!(h.label("Failed").is_some());
+        assert!(h.label("Blocked launch").is_some());
+        assert!(h.label("Skipped").is_some());
+        assert!(h.label("Scan and review").is_none());
+        assert!(h.app.flow.pending.is_empty() && h.app.task.is_none());
+        assert!(!h.app.flow.running && h.app.flow.selected.len() == 2);
+    }
 }

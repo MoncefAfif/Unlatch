@@ -71,6 +71,11 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
             };
             serde_json::to_vec_pretty(&serde_json::json!({
                 "folders":r.found.iter().map(|f|f.path.to_string_lossy()).collect::<Vec<_>>(),
+                "caches":r.found.iter().flat_map(|parent|parent.caches.iter()).map(|cache|serde_json::json!({
+                    "path":cache.path.to_string_lossy(), "bytes":cache.bytes,
+                    "personal_data":cache.preview.personal_data(),
+                    "eligible_for_review":r.blocked.is_none() && !cache.preview.personal_data()
+                })).collect::<Vec<_>>(),
                 "registry":r.registry.iter().map(|f|f.path()).collect::<Vec<_>>(),
                 "review_only":r.blocked, "warnings":r.warnings
             }))

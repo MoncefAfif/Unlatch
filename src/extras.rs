@@ -22,22 +22,32 @@ pub(crate) struct Tools {
     auto: bool,
     result: Option<Check>,
     snapshot: Option<Arc<monitor::Comparison>>,
+    session_name: String,
     loaded: bool,
 }
 impl Tools {
     pub(crate) fn monitor_refresh(&self) -> Action {
-        if self.snapshot.as_ref().is_some_and(|s| s.compared()) {
-            Action::SnapshotDiff
+        if let Some(s) = &self.snapshot
+            && s.selected.name.is_empty()
+            && s.compared()
+        {
+            Action::SnapshotDiff(s.selected.clone())
         } else {
-            Action::SnapshotLoad
+            self.reload()
         }
+    }
+    fn reload(&self) -> Action {
+        Action::SnapshotLoad(self.snapshot.as_ref().map(|s| s.selected.name.clone()))
     }
 
     fn accept_snapshot(&mut self, loaded: Option<monitor::Comparison>) {
         self.loaded = true;
-        if let (Some(previous), Some(baseline)) = (&self.snapshot, &loaded)
+        if let (Some(previous), Some(baseline)) = (&mut self.snapshot, &loaded)
             && previous.includes(baseline)
         {
+            if let Some(view) = Arc::get_mut(previous) {
+                view.choices.clone_from(&baseline.choices);
+            }
             return;
         }
         self.snapshot = loaded.map(Arc::new);
@@ -46,10 +56,10 @@ impl Tools {
 pub(crate) enum Action {
     Report(crate::guide::Summary),
     SaveReport(PathBuf, String),
-    SnapshotLoad,
-    SnapshotSave,
-    SnapshotDiff,
-    SnapshotClear,
+    SnapshotLoad(Option<String>),
+    SnapshotSave(String),
+    SnapshotDiff(monitor::Selection),
+    SnapshotClear(monitor::Selection),
     PreviewComparison(Arc<monitor::Comparison>, monitor::Format, bool),
     SaveComparison(PathBuf, monitor::Preview),
     Export(PathBuf, Vec<crate::Program>),
@@ -58,6 +68,7 @@ pub(crate) enum Outcome {
     Snapshot(Option<monitor::Comparison>),
     Preview(monitor::Preview),
     SavedComparison,
+    SavedTimeline,
     Report(crate::guide::Summary),
     SavedReport,
     Exported,
@@ -67,11 +78,12 @@ impl Action {
         match self {
             Self::Report(_) => "Preparing cleanup report…",
             Self::SaveReport(..) => "Saving cleanup report…",
-            Self::SnapshotLoad => "Opening saved snapshot…",
-            Self::SnapshotSave => "Capturing installation snapshot…",
-            Self::SnapshotDiff => "Comparing local snapshots…",
-            Self::SnapshotClear => "Clearing saved snapshot…",
+            Self::SnapshotLoad(_) => "Opening saved snapshot…",
+            Self::SnapshotSave(_) => "Capturing installation snapshot…",
+            Self::SnapshotDiff(_) => "Comparing local snapshots…",
+            Self::SnapshotClear(_) => "Clearing saved snapshot…",
             Self::PreviewComparison(..) => "Preparing comparison preview…",
+            Self::SaveComparison(_, p) if p.timeline => "Saving timeline…",
             Self::SaveComparison(..) => "Saving comparison…",
             Self::Export(..) => "Exporting inventory…",
         }
@@ -79,8 +91,9 @@ impl Action {
     pub fn writing(&self) -> bool {
         matches!(
             self,
-            Self::SnapshotSave
-                | Self::SnapshotClear
+            Self::SnapshotSave(_)
+                | Self::SnapshotClear(_)
+                | Self::SnapshotDiff(_)
                 | Self::Export(..)
                 | Self::SaveReport(..)
                 | Self::SaveComparison(..)
@@ -96,20 +109,21 @@ impl Action {
                 cli::save_report(&path, &body)?;
                 return Ok(Outcome::SavedReport);
             }
-            Self::SnapshotLoad => monitor::load()?,
-            Self::SnapshotSave => Some(monitor::capture()?),
-            Self::SnapshotDiff => Some(monitor::compare()?),
+            Self::SnapshotLoad(name) => monitor::load(name.as_deref())?,
+            Self::SnapshotSave(name) => monitor::capture(name)?,
+            Self::SnapshotDiff(selected) => monitor::compare(selected)?,
             Self::PreviewComparison(snapshot, format, names) => {
                 return snapshot.preview(format, names).map(Outcome::Preview);
             }
             Self::SaveComparison(path, preview) => {
                 preview.save(&path)?;
-                return Ok(Outcome::SavedComparison);
+                return Ok(if preview.timeline {
+                    Outcome::SavedTimeline
+                } else {
+                    Outcome::SavedComparison
+                });
             }
-            Self::SnapshotClear => {
-                monitor::clear()?;
-                None
-            }
+            Self::SnapshotClear(selected) => monitor::clear(selected)?,
             Self::Export(path, apps) => {
                 cli::export(&apps, &path)?;
                 return Ok(Outcome::Exported);
@@ -125,13 +139,14 @@ impl App {
             Outcome::Snapshot(s) => self.extras.accept_snapshot(s),
             Outcome::Preview(preview) => self.dialog = Some(Dialog::ExportComparison(preview)),
             Outcome::SavedComparison => self.notice = Some("Comparison saved.".into()),
+            Outcome::SavedTimeline => self.notice = Some("Timeline saved.".into()),
             Outcome::Exported => self.notice = Some("Inventory saved.".into()),
         }
     }
     pub(crate) fn refresh_on_navigation(&mut self, ctx: &Context) {
         if self.page == crate::Page::Monitor {
             if !cfg!(feature = "preview") {
-                self.start(ctx, Job::Extra(Action::SnapshotLoad));
+                self.start(ctx, Job::Extra(self.extras.reload()));
             }
         } else {
             self.refresh(ctx);
@@ -160,13 +175,35 @@ impl App {
         limit: f32,
         preview: &monitor::Preview,
     ) -> bool {
-        heading(ui, "Preview comparison", 21.);
+        heading(
+            ui,
+            if preview.timeline {
+                "Preview timeline"
+            } else {
+                "Preview comparison"
+            },
+            21.,
+        );
         let mut include_names = preview.names;
         if ui
-            .checkbox(&mut include_names, tr("Include names and versions"))
+            .checkbox(
+                &mut include_names,
+                tr(if preview.timeline {
+                    "Include event details and paths"
+                } else {
+                    "Include names and versions"
+                }),
+            )
             .changed()
         {
-            self.preview_comparison(ui.ctx(), preview.format, include_names);
+            if preview.timeline {
+                self.dialog = Some(match self.live.preview(preview.format, include_names) {
+                    Ok(value) => Dialog::ExportComparison(value),
+                    Err(e) => Dialog::Error(e),
+                });
+            } else {
+                self.preview_comparison(ui.ctx(), preview.format, include_names);
+            }
             return true;
         }
         if include_names {
@@ -187,7 +224,14 @@ impl App {
                 return true;
             }
             if !cfg!(feature = "preview") && button(ui, preview.format.label(), true).clicked() {
-                match cli::choose_file(preview.format.ext(), "Unlatch-comparison") {
+                match cli::choose_file(
+                    preview.format.ext(),
+                    if preview.timeline {
+                        "Unlatch-timeline"
+                    } else {
+                        "Unlatch-comparison"
+                    },
+                ) {
                     Ok(Some(path)) => self.start(
                         ui.ctx(),
                         Job::Extra(Action::SaveComparison(path, preview.clone())),
@@ -208,37 +252,56 @@ impl App {
             self.extras.accept_snapshot(Some(monitor::sample()));
         }
         ScrollArea::vertical().id_salt("snapshot").show(ui,|ui|{
-            self.live.show(ui);
+            if let Some(result)=self.live.show(ui) {
+                self.dialog=Some(match result {Ok(p)=>Dialog::ExportComparison(p),Err(e)=>Dialog::Error(e)});
+            }
             ui.add_space(8.);
             card().show(ui,|ui|{
                 ui.set_width((ui.available_width()-2.).max(1.));
                 if self.extras.snapshot.as_ref().is_some_and(|s| s.compared()) {
                     heading(ui, "Installation comparison",18.);
-                    note(ui,"Compare again with F5. Preview the export before saving a new file.");
+                    if self.extras.snapshot.as_ref().is_some_and(|s|s.selected.name.is_empty()) {
+                        note(ui,"Compare again with F5. Preview the export before saving a new file.");
+                    } else {
+                        note(ui,"Compare now replaces this session’s After reading. F5 reloads saved sessions.");
+                    }
                 } else {
                     heading(ui,"Before installing",18.);
                     note(ui,"Capture a baseline, run the installer yourself, then return here to compare. The baseline is encrypted for this Windows account and survives a restart.");
                 }
                 ui.add_space(6.);
                 let loaded=self.extras.loaded||cfg!(feature="preview");
-                if self.extras.snapshot.is_none(){
-                    if !loaded && self.task.is_none() && button(ui,"Clear snapshot",false).clicked(){self.dialog=Some(Dialog::ClearSnapshot)}
-                    ui.add_enabled_ui(loaded,|ui|{
-                        if button(ui,"Capture snapshot",true).clicked(){self.start(ui.ctx(),Job::Extra(Action::SnapshotSave))}
-                    });
-                }else{
+                if let Some(snapshot)=self.extras.snapshot.clone(){
                     ui.horizontal_wrapped(|ui|{
-                        if button(ui,"Compare now",true).clicked(){self.start(ui.ctx(),Job::Extra(Action::SnapshotDiff))}
-                        if self.extras.snapshot.as_ref().is_some_and(|s| s.compared()) {
+                        egui::ComboBox::from_id_salt("session-selector")
+                            .selected_text(snapshot.selected.label()).width(160.).show_ui(ui,|ui|{
+                                for name in &snapshot.choices {
+                                    if ui.selectable_label(*name==snapshot.selected.name,monitor::Selection::title(name)).clicked(){
+                                        self.start(ui.ctx(),Job::Extra(Action::SnapshotLoad(Some(name.clone()))));
+                                    }
+                                }
+                            });
+                        if button(ui,"Compare now",true).clicked(){self.start(ui.ctx(),Job::Extra(Action::SnapshotDiff(snapshot.selected.clone())))}
+                        if snapshot.compared() {
                             for format in [monitor::Format::Csv, monitor::Format::Json] {
                                 if button(ui,format.label(),false).clicked(){
                                     self.preview_comparison(ui.ctx(), format, false)
                                 }
                             }
                         }
-                        if button(ui,"Clear snapshot",false).clicked(){self.dialog=Some(Dialog::ClearSnapshot)}
+                        if button(ui,"Clear snapshot",false).clicked(){self.dialog=Some(Dialog::ClearSnapshot(snapshot.selected.clone()))}
                     });
                 }
+                ui.horizontal_wrapped(|ui|{
+                    ui.add_enabled_ui(loaded,|ui|{
+                        ui.add(egui::TextEdit::singleline(&mut self.extras.session_name).char_limit(48).desired_width(185.).hint_text(tr("New session name")));
+                        if button(ui,"Capture snapshot",self.extras.snapshot.is_none()).clicked(){
+                            let name=std::mem::take(&mut self.extras.session_name);
+                            self.start(ui.ctx(),Job::Extra(Action::SnapshotSave(name)));
+                        }
+                    });
+                    if button(ui,"Reload sessions",false).clicked(){ self.start(ui.ctx(),Job::Extra(self.extras.reload())); }
+                });
             });
             ui.add_space(12.);
             if let Some(snapshot)=&self.extras.snapshot{snapshot.render(ui)}
@@ -443,18 +506,27 @@ mod tests {
     #[test]
     fn monitor_refresh_preserves_comparison_only_for_matching_baseline() {
         let mut tools = Tools::default();
-        assert!(matches!(tools.monitor_refresh(), Action::SnapshotLoad));
+        assert!(matches!(
+            tools.monitor_refresh(),
+            Action::SnapshotLoad(None)
+        ));
         tools.accept_snapshot(Some(monitor::fixture(1, false)));
-        assert!(matches!(tools.monitor_refresh(), Action::SnapshotLoad));
+        assert!(matches!(
+            tools.monitor_refresh(),
+            Action::SnapshotLoad(Some(_))
+        ));
         tools.accept_snapshot(Some(monitor::fixture(1, true)));
-        assert!(matches!(tools.monitor_refresh(), Action::SnapshotDiff));
+        assert!(matches!(tools.monitor_refresh(), Action::SnapshotDiff(_)));
         let current = tools.snapshot.clone().unwrap();
         tools.accept_snapshot(Some(monitor::fixture(1, false)));
         assert!(Arc::ptr_eq(&current, tools.snapshot.as_ref().unwrap()));
         tools.accept_snapshot(Some(monitor::fixture(1, true)));
         assert!(!Arc::ptr_eq(&current, tools.snapshot.as_ref().unwrap()));
         tools.accept_snapshot(Some(monitor::fixture(2, false)));
-        assert!(matches!(tools.monitor_refresh(), Action::SnapshotLoad));
+        assert!(matches!(
+            tools.monitor_refresh(),
+            Action::SnapshotLoad(Some(_))
+        ));
         tools.accept_snapshot(None);
         assert!(tools.loaded && tools.snapshot.is_none());
     }

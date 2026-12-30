@@ -6,6 +6,84 @@ use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 mod cleanup_flow;
 mod interface;
 mod monitor_checks;
+mod recovery_preview;
+
+#[cfg(not(feature = "preview"))]
+#[test]
+fn keep_estimate_through_restore_point_review() {
+    let mut h = Harness::new();
+    let p = h.app.catalog.apps[0].clone();
+    h.app.deep.test_preview(&p);
+    h.app.page = Page::Deep;
+    h.click_label("Review uninstaller");
+    assert!(h.app.baseline.is_some());
+    h.click_label("Create restore point");
+    assert!(h.app.page == Page::Windows && h.app.task.is_none() && !h.app.windows_busy());
+    h.click_label("Cancel");
+    h.click_label("Back to uninstall");
+    assert!(matches!(&h.app.dialog,Some(Dialog::Uninstall(q)) if q==&p));
+    assert!(
+        h.app.baseline.is_some(),
+        "Same review reopened but its estimate was lost"
+    );
+}
+#[test]
+fn old_deep_result() {
+    let mut h = Harness::new();
+    let p = h.app.catalog.apps[0].clone();
+    h.app.deep.test_preview(&p);
+    let report = Report {
+        app: p,
+        found: vec![],
+        registry: vec![],
+        warnings: vec![],
+        blocked: None,
+    };
+    h.deliver(
+        true,
+        Ok(Done::Scanned(
+            Box::new(report),
+            Some((vec![], vec![])),
+            None,
+        )),
+    );
+    assert!(h.app.catalog.apps.is_empty());
+    h.app.page = Page::Deep;
+    h.frame(vec![]);
+    assert!(
+        h.app.deep.installed_preview().is_none(),
+        "Removed app still has an installed preview"
+    );
+}
+#[test]
+fn rejected_from_history() {
+    let mut h = Harness::new();
+    h.app.page = Page::History;
+    h.app.history_failed = false;
+    h.app.extras.auxiliary = false;
+    let p = h.app.catalog.apps[0].clone();
+    h.app.before_launch(&p).unwrap();
+    let launch = Job::Uninstall(p);
+    let (tx, result) = mpsc::channel();
+    h.app.task = Some(Task {
+        kind: TaskKind::Other,
+        label: launch.label(),
+        result,
+        writing: launch.writing(),
+        wait: Some((Arc::new(AtomicBool::new(false)), Instant::now())),
+        close_requested: false,
+    });
+    tx.send(Ok(Done::LaunchRejected("Registration changed".into())))
+        .unwrap();
+    h.app.receive(&h.ctx);
+    assert!(h.app.flow.pending.is_empty());
+    h.app.dialog = None;
+    assert!(
+        h.label("Could not read history. Refresh to try again.")
+            .is_none(),
+        "Launch rejection made History show a read failure"
+    );
+}
 
 #[cfg(not(feature = "preview"))]
 #[test]
@@ -123,6 +201,12 @@ impl Harness {
     fn deliver(&mut self, writing: bool, outcome: Result<Done, String>) {
         let (tx, result) = mpsc::channel();
         self.app.task = Some(Task {
+            kind: match (self.app.page, writing) {
+                (Page::History, true) => TaskKind::ClearHistory,
+                (Page::History, false) => TaskKind::History,
+                (Page::Installed, false) => TaskKind::Refresh,
+                _ => TaskKind::Other,
+            },
             label: "Test operation",
             result,
             wait: None,
@@ -301,6 +385,7 @@ fn partial_cleanup_keeps_the_target_and_remaining_review() {
     let (tx, result) = mpsc::channel();
     h.app.task = Some(Task {
         result,
+        kind: TaskKind::Other,
         label: "Cleanup",
         wait: None,
         writing: true,
@@ -369,6 +454,43 @@ fn recovery_filters_and_orders_folders_by_size() {
 }
 
 #[test]
+fn history_report_filters_and_resets_permission_after_preview() {
+    let mut h = Harness::new();
+    h.app.page = Page::History;
+    h.app.history = ["Unshared Editor", "Other Tool"]
+        .map(|name| history::Event {
+            app: name.into(),
+            time: 1,
+            action: "Restore folder".into(),
+            success: true,
+            detail: "Private location".into(),
+        })
+        .to_vec();
+    h.app.history_query = "editor".into();
+    h.click_label("Cleanup report");
+    let Some(Dialog::Summary(report)) = h.app.dialog.take() else {
+        panic!("no preview")
+    };
+    assert!(
+        report.text.contains("1 of 2")
+            && !report.text.contains("Unshared")
+            && !report.text.contains("Private location")
+    );
+    h.click_label("Include all history");
+    h.click_label("Include names, paths and details");
+    h.click_label("Cleanup report");
+    let Some(Dialog::Summary(report)) = h.app.dialog.take() else {
+        panic!("no full preview")
+    };
+    assert!(
+        report.text.contains("2 of 2")
+            && report.text.contains("Other Tool")
+            && report.text.contains("Private location")
+    );
+    assert!(!h.app.history_private && !h.app.history_all);
+}
+
+#[test]
 fn clear_history_cancel_preserves_logs_and_backups() {
     let mut h = Harness::new();
     h.app.page = Page::History;
@@ -399,6 +521,7 @@ fn uninstaller_timeout_can_be_extended_or_stopped() {
     let flag = Arc::new(AtomicBool::new(false));
     let start = Instant::now() - std::time::Duration::from_secs(125);
     h.app.task = Some(Task {
+        kind: TaskKind::Other,
         label: "Waiting",
         result,
         wait: Some((flag.clone(), start)),
@@ -714,6 +837,7 @@ fn failed_restore_keeps_the_job_and_code_during_refresh() {
     h.app.page = Page::Recovery;
     let (tx, result) = mpsc::channel();
     h.app.task = Some(Task {
+        kind: TaskKind::Other,
         label: Job::Restore(cleanup::sample_backup()).label(),
         result,
         wait: None,

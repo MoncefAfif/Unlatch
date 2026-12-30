@@ -3,8 +3,11 @@
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
+mod batch;
 mod guided;
 mod messages;
+mod recovery;
+mod session;
 mod upgrade;
 mod western;
 
@@ -66,6 +69,9 @@ fn localized(text: &str, language: Language) -> Option<String> {
         };
         base.or_else(|| upgrade::message(s, language))
             .or_else(|| guided::message(s, language))
+            .or_else(|| recovery::message(s, language))
+            .or_else(|| batch::message(s, language))
+            .or_else(|| session::message(s, language))
     };
     if let Some(s) = lookup(text) {
         return Some(s.to_owned());

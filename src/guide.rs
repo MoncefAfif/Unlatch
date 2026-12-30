@@ -16,9 +16,16 @@ pub(crate) struct Baseline {
     bytes: u64,
 }
 
+impl Baseline {
+    pub(crate) fn pending_for(&self, app: &Program) -> bool {
+        !self.confirmed && &self.app == app
+    }
+}
+
 pub(crate) struct Summary {
     pub app: Option<String>,
     pub text: String,
+    redacted: bool,
 }
 
 fn utc(time: u64) -> String {
@@ -45,6 +52,30 @@ fn utc(time: u64) -> String {
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
     )
+}
+
+pub(crate) fn matches_history(event: &Event, query: &str) -> bool {
+    query.is_empty()
+        || [&event.app, &event.action, &event.detail]
+            .iter()
+            .any(|s| s.to_lowercase().contains(query))
+}
+
+fn redacted_action(action: &str) -> &str {
+    match action {
+        "Move to recovery"
+        | "Restore folder"
+        | "Delete permanently"
+        | "Back up and remove key"
+        | "Restore key"
+        | "Remove Store app"
+        | "Back up and remove entry"
+        | "Restore entry"
+        | "Create restore point"
+        | "Restore to new folder"
+        | "Deep scan quarantine" => action,
+        _ => "Other action",
+    }
 }
 
 impl Summary {
@@ -97,6 +128,7 @@ impl Summary {
     fn new(app: Option<String>) -> Self {
         Self {
             app,
+            redacted: false,
             text: format!(
                 "Unlatch {} · Cleanup report\nGenerated {}\n",
                 env!("CARGO_PKG_VERSION"),
@@ -107,9 +139,37 @@ impl Summary {
             ),
         }
     }
-    pub fn history(events: &[Event]) -> Self {
+    pub fn history(events: &[Event], query: &str, include_private: bool) -> Self {
         let mut s = Self::new(None);
-        s.build(events);
+        s.redacted = !include_private;
+        let visible: Vec<_> = events
+            .iter()
+            .filter(|event| matches_history(event, query))
+            .map(|e| {
+                if include_private {
+                    e.clone()
+                } else {
+                    Event {
+                        time: e.time,
+                        success: e.success,
+                        app: "[hidden]".into(),
+                        action: redacted_action(&e.action).into(),
+                        detail: "[details hidden]".into(),
+                    }
+                }
+            })
+            .collect();
+        let scope = if query.is_empty() {
+            "All retained actions"
+        } else {
+            "Filtered actions"
+        };
+        let _ = writeln!(s.text, "{scope} · {} of {}", visible.len(), events.len());
+        if !include_private {
+            s.text
+                .push_str("Redacted export · app names, paths and details hidden\n");
+        }
+        s.build(&visible);
         s
     }
     fn scan(report: &Report, app: &App) -> Self {
@@ -142,13 +202,25 @@ impl Summary {
             report.warnings.len()
         );
         let locked = app.prefs.protected(&report.app);
-        for f in &report.found {
+        let mut movable = 0_u64;
+        for (f, eligible) in report.folder_rows(app.folder_mode) {
             let label = if locked || app.prefs.excludes_path(&f.path) {
-                "Protected"
-            } else if f.preview.personal_data() {
-                "Possible personal data"
+                "Protected by settings"
+            } else if report.blocked.is_some() {
+                "Review only"
+            } else if !eligible && f.preview.personal_data() {
+                "Kept · possible personal data"
+            } else if !eligible {
+                "Parent kept · includes cache sizes"
             } else {
-                "Folder"
+                movable = movable.saturating_add(f.bytes);
+                if app.folder_mode == crate::cleanup::FolderMode::KeepData {
+                    "Eligible cache"
+                } else if f.preview.personal_data() {
+                    "Eligible whole folder · possible personal data"
+                } else {
+                    "Eligible whole folder"
+                }
             };
             let _ = writeln!(
                 out,
@@ -157,6 +229,11 @@ impl Summary {
                 f.path.display()
             );
         }
+        let _ = writeln!(
+            out,
+            "Eligible for recovery · {} · moving files frees no space",
+            human_bytes(movable)
+        );
         for k in &report.registry {
             let label = if locked || app.prefs.excludes(&k.exclusion_key()) {
                 "Protected"
@@ -285,10 +362,17 @@ impl App {
     }
     pub(crate) fn summary_dialog(&mut self, ui: &mut Ui, limit: f32, s: &Summary) -> bool {
         heading(ui, "Cleanup report", 21.);
-        note(
-            ui,
-            "Contains local paths and app names. Review before sharing.",
-        );
+        if s.redacted {
+            note(
+                ui,
+                "App names, paths and details hidden. Review before sharing.",
+            );
+        } else {
+            note(
+                ui,
+                "Contains local paths and app names. Review before sharing.",
+            );
+        }
         ScrollArea::vertical()
             .max_height((limit - 70.).max(90.))
             .show(ui, |ui| {
@@ -358,10 +442,80 @@ mod tests {
                 && s.text.contains("1 failed")
                 && !s.text.contains("Pen Plus")
         );
-        assert!(Summary::history(&data).text.contains("2 failed"));
+        assert!(Summary::history(&data, "", false).text.contains("2 failed"));
     }
 }
 
+#[cfg(test)]
+#[test]
+fn history_export_matches_search_and_excludes_private_payloads() {
+    let first = Event {
+        time: 24,
+        app: "Hidden app".into(),
+        action: "Restore folder".into(),
+        detail: r"C:\Users\Alice\Files".into(),
+        success: true,
+    };
+    let other = Event {
+        time: 30,
+        app: "Other app".into(),
+        action: "Secret custom action".into(),
+        detail: "Failure".into(),
+        success: false,
+    };
+    let rows = [first, other];
+    let filtered = Summary::history(&rows, "alice", false).text;
+    assert!(
+        filtered.contains("1 of 2")
+            && filtered.contains("Restore folder")
+            && filtered.contains("0 failed")
+    );
+    assert!(
+        !filtered.contains("Hidden app")
+            && !filtered.to_lowercase().contains("alice")
+            && !filtered.contains("Failure")
+    );
+    let full = Summary::history(&rows, "", false).text;
+    assert!(full.contains("2 of 2") && full.contains("1 failed") && !full.contains("Secret"));
+    let private = Summary::history(&rows, "alice", true).text;
+    assert!(
+        private.contains("Hidden app")
+            && private.contains("Alice")
+            && !private.contains("Other app")
+    );
+}
+#[cfg(test)]
+#[test]
+fn eligible_cache_in_report() {
+    let mut f = crate::cleanup::sample_finding();
+    let mut c = f.clone();
+    c.path.push("Cache");
+    let want = c.path.display().to_string();
+    c.bytes = 36 * 1024 * 1024;
+    c.preview = Default::default();
+    f.caches.push(c);
+    let r = Report {
+        app: Program {
+            name: "Alpine Studio".into(),
+            ..Default::default()
+        },
+        found: vec![f],
+        registry: vec![],
+        warnings: vec![],
+        blocked: None,
+    };
+    let mut app = App::new(&egui::Context::default());
+    app.task = None;
+    assert!(
+        r.folder_rows(app.folder_mode)
+            .any(|(row, eligible)| eligible && row.path.display().to_string() == want)
+    );
+    let summary = Summary::scan(&r, &app);
+    assert!(
+        summary.text.contains("Eligible cache") && summary.text.contains(&want),
+        "Eligible child cache missing from report"
+    );
+}
 #[cfg(test)]
 #[test]
 fn export_creates_only_new_text_reports() {

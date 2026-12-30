@@ -6,7 +6,7 @@ use std::{
     collections::HashSet,
     io,
     os::windows::ffi::OsStrExt,
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -26,14 +26,14 @@ const HINTS: [&str; 4] = [
     "Possible personal data",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PreviewEntry {
     relative: String,
     size: Option<u64>,
     hint: Option<usize>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Preview {
     entries: Vec<PreviewEntry>,
     samples: [usize; HINTS.len() + 1],
@@ -425,6 +425,7 @@ pub(crate) struct Summary {
     successes: usize,
     failures: Vec<String>,
     log_failed: bool,
+    alternate: Option<PathBuf>,
 }
 
 fn restore_each(
@@ -455,6 +456,8 @@ fn restore_each(
 pub(crate) enum Action {
     Dashboard,
     Verify,
+    Preview(Box<cleanup::Backup>),
+    RestoreAside(Box<cleanup::Backup>, PathBuf),
     Restore(Vec<Entry>),
 }
 
@@ -462,17 +465,20 @@ pub(crate) enum Outcome {
     Dashboard(Box<Disk>, Vec<crate::inventory::Program>, Vec<String>),
     DashboardFailed(String),
     Verified(Box<Recovery>),
+    Previewed(Result<Box<cleanup::RestorePreview>, String>),
     Restored(Summary),
 }
 
 impl Action {
     pub(crate) fn writing(&self) -> bool {
-        matches!(self, Self::Restore(_))
+        matches!(self, Self::Restore(_) | Self::RestoreAside(..))
     }
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Dashboard => "Reading storage usage…",
             Self::Verify => "Verifying backups…",
+            Self::Preview(_) => "Checking backup contents and destination…",
+            Self::RestoreAside(..) => "Restoring to a new folder…",
             Self::Restore(_) => "Restoring selected backups…",
         }
     }
@@ -487,6 +493,34 @@ impl Action {
                 Err(error) => Outcome::DashboardFailed(error),
             },
             Self::Verify => Outcome::Verified(Box::new(Recovery::read_backups(true))),
+            Self::Preview(backup) => {
+                Outcome::Previewed(cleanup::restore_preview(*backup).map(Box::new))
+            }
+            Self::RestoreAside(backup, path) => {
+                let result = cleanup::restore_aside(&backup, &path);
+                let detail = match &result {
+                    Ok(()) => path.display().to_string(),
+                    Err(e) => format!("{} — {e}", path.display()),
+                };
+                let mut report = Summary {
+                    log_failed: history::record(
+                        &backup.app,
+                        "Restore to new folder",
+                        &detail,
+                        result.is_ok(),
+                    )
+                    .is_err(),
+                    ..Default::default()
+                };
+                match result {
+                    Ok(()) => {
+                        report.successes = 1;
+                        report.alternate = Some(path);
+                    }
+                    Err(_) => report.failures.push(detail),
+                }
+                Outcome::Restored(report)
+            }
             Self::Restore(entries) => {
                 Outcome::Restored(restore_each(&entries, Entry::restore, Entry::record))
             }
@@ -497,6 +531,7 @@ impl Action {
 #[derive(Default)]
 pub(crate) struct Tools {
     disk: Option<Box<Disk>>,
+    restore: Option<Box<cleanup::RestorePreview>>,
     selection: Vec<Entry>,
     review: Option<Vec<Entry>>,
     requested: bool,

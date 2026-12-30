@@ -20,6 +20,8 @@ use winreg::{RegKey, enums::*};
 
 mod export;
 pub(crate) use export::{Format, Preview};
+mod sessions;
+pub(crate) use sessions::{Selection, capture, clear, compare, load};
 
 const FILE: &str = "snapshot.dat";
 const LIMIT: usize = 4096;
@@ -203,13 +205,13 @@ impl Snapshot {
     fn decode(data: &[u8]) -> Result<Self, String> {
         const ERROR: &str = "Invalid snapshot data.";
         let snapshot: Self = serde_json::from_slice(data).map_err(|_| ERROR.to_owned())?;
-        if snapshot.format != 1
-            || snapshot.taken == 0
-            || !snapshot.sources.iter().all(Source::valid)
-        {
+        if !snapshot.valid() {
             return Err(ERROR.into());
         }
         Ok(snapshot)
+    }
+    fn valid(&self) -> bool {
+        self.format == 1 && self.taken != 0 && self.sources.iter().all(Source::valid)
     }
     fn load() -> Result<Option<(Self, [u8; 32])>, String> {
         let data = history::read_local(FILE).map_err(|e| e.to_string())?;
@@ -266,7 +268,8 @@ impl Delta {
 
 #[derive(Debug)]
 pub(crate) struct Comparison {
-    baseline: [u8; 32],
+    pub(crate) selected: Selection,
+    pub(crate) choices: Vec<String>,
     before: u64,
     after: Option<u64>,
     groups: Vec<Delta>,
@@ -279,7 +282,7 @@ impl Comparison {
     // A baseline can be replaced in another window, even within the same second.
     // Only keep an existing comparison if the saved snapshot is byte-identical.
     pub(crate) fn includes(&self, loaded: &Self) -> bool {
-        self.compared() && !loaded.compared() && self.baseline == loaded.baseline
+        self.compared() && !loaded.compared() && self.selected == loaded.selected
     }
 
     fn from_snapshots(before: &Snapshot, after: Option<&Snapshot>, baseline: [u8; 32]) -> Self {
@@ -290,7 +293,8 @@ impl Comparison {
             .map(|(i, b)| Delta::between(b, after.map(|s| &s.sources[i])))
             .collect();
         Self {
-            baseline,
+            selected: Selection::legacy(baseline),
+            choices: vec![String::new()],
             before: before.taken,
             after: after.map(|s| s.taken),
             groups,
@@ -391,41 +395,6 @@ impl Comparison {
                 });
         }
     }
-}
-
-pub(crate) fn capture() -> Result<Comparison, String> {
-    if history::read_local(FILE)
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
-        return Err("Clear the saved snapshot before taking another.".into());
-    }
-    let before = Snapshot::read()?;
-    let data = serde_json::to_vec(&before).map_err(|e| e.to_string())?;
-    if data.len() > 10 * 1024 * 1024 {
-        return Err("Save failed. The snapshot was too large.".into());
-    }
-    history::write_local(FILE, &data).map_err(|e| e.to_string())?;
-    Ok(Comparison::from_snapshots(
-        &before,
-        None,
-        Sha256::digest(&data).into(),
-    ))
-}
-
-pub(crate) fn compare() -> Result<Comparison, String> {
-    let (before, baseline) = Snapshot::load()?.ok_or("Take a snapshot before comparing.")?;
-    let after = Snapshot::read()?;
-    Ok(Comparison::from_snapshots(&before, Some(&after), baseline))
-}
-
-pub(crate) fn load() -> Result<Option<Comparison>, String> {
-    Ok(Snapshot::load()?
-        .map(|(before, baseline)| Comparison::from_snapshots(&before, None, baseline)))
-}
-
-pub(crate) fn clear() -> Result<(), String> {
-    history::clear_snapshot().map_err(|e| e.to_string())
 }
 
 #[cfg(all(feature = "preview", not(test)))]

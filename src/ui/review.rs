@@ -46,6 +46,7 @@ impl App {
     }
 
     pub(super) fn leftovers(&mut self, ui: &mut Ui, focus: bool) {
+        self.batch_results_button(ui);
         let bar = row_rect(ui, 42.);
         let edit = search_input(
             ui,
@@ -336,17 +337,44 @@ impl App {
             );
             return;
         }
-        if !self.history.is_empty() && ui.button(tr("Cleanup report")).clicked() {
-            self.dialog = Some(Dialog::Summary(crate::guide::Summary::history(
-                &self.history,
-            )));
-        }
         let q = self.history_query.trim().to_lowercase();
+        if !self.history.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                if !q.is_empty() {
+                    ui.checkbox(&mut self.history_all, tr("Include all history"));
+                } else {
+                    self.history_all = false;
+                }
+                ui.checkbox(
+                    &mut self.history_private,
+                    tr("Include names, paths and details"),
+                );
+                let query = if self.history_all { "" } else { &q };
+                let count = self
+                    .history
+                    .iter()
+                    .filter(|e| crate::guide::matches_history(e, query))
+                    .count();
+                if ui
+                    .add_enabled(count > 0, egui::Button::new(tr("Cleanup report")))
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::Summary(crate::guide::Summary::history(
+                        &self.history,
+                        query,
+                        self.history_private,
+                    )));
+                    self.history_private = false;
+                    self.history_all = false;
+                }
+                note(ui, format!("{count} / {}", self.history.len()));
+            });
+        }
         ScrollArea::vertical().id_salt("local history").show(ui,|ui|{
             let width=ui.available_width();
             let mut count=0;
             for event in &self.history {
-                if ![&event.app, &event.action, &event.detail].iter().any(|text| text.to_lowercase().contains(&q)){
+                if !crate::guide::matches_history(event,&q){
                     continue;
                 }
                 count+=1;
@@ -474,6 +502,7 @@ impl App {
                 },
             );
         }
+        let mut preview = None;
         for backup in folders {
             card().show(ui, |ui| {
                 ui.set_width(width - 42.);
@@ -493,8 +522,13 @@ impl App {
                     ),
                 );
                 ui.horizontal(|ui| {
-                    if button(ui, "Restore folder", false).clicked() {
-                        self.dialog = Some(Dialog::Restore(backup.clone()));
+                    if button(ui, "Restore folder", false)
+                        .on_hover_text(tr(
+                            "Preview files and check the destination before restoring.",
+                        ))
+                        .clicked()
+                    {
+                        preview = Some(Box::new(backup.clone()));
                     }
                     if self.prefs.excludes_path(&backup.original) {
                         note(ui, "Protected by your settings");
@@ -549,6 +583,12 @@ impl App {
                 });
             });
         }
+        if let Some(backup) = preview {
+            self.start(
+                ui.ctx(),
+                Job::RecoveryTool(crate::recovery_tools::Action::Preview(backup)),
+            );
+        }
     }
     pub(super) fn dialogs(&mut self, ctx: &Context) {
         let Some(dialog) = self.dialog.take() else {
@@ -578,12 +618,18 @@ impl App {
         let limit = (ctx.screen_rect().height() - 250.).clamp(150., 420.);
         match dialog {
             Dialog::Batch => dismiss = self.batch_dialog(ui, limit),
+            Dialog::BatchResults => dismiss = self.batch_results(ui, limit),
             Dialog::ExportComparison(preview) => return self.comparison_dialog(ui, limit, preview),
-            Dialog::ClearSnapshot => {
+            Dialog::ClearSnapshot(selection) => {
                 heading(ui, "Clear saved snapshot?", 21.);
+                ui.label(selection.label());
                 note(
                     ui,
-                    "This clears the saved comparison baseline. Your installed apps and files stay in place.",
+                    if selection.name.is_empty() {
+                        "This clears the saved comparison baseline. Your installed apps and files stay in place."
+                    } else {
+                        "This removes the selected session and both readings. Your installed apps and files stay in place."
+                    },
                 );
                 ui.horizontal_wrapped(|ui| {
                     if button(ui, "Cancel", false).clicked() {
@@ -591,7 +637,10 @@ impl App {
                     }
                     if button(ui, "Clear snapshot", true).clicked() {
                         dismiss = true;
-                        self.start(ctx, Job::Extra(crate::extras::Action::SnapshotClear));
+                        self.start(
+                            ctx,
+                            Job::Extra(crate::extras::Action::SnapshotClear(selection.clone())),
+                        );
                     }
                 });
             }
@@ -854,32 +903,7 @@ impl App {
                 }
             }
             Dialog::RestoreGroup => dismiss = self.confirm_group(ui),
-            Dialog::Restore(backup) => {
-                heading(ui, "Restore this folder?", 22.);
-                note(
-                    ui,
-                    "Unlatch will stop if another folder already exists at the original location.",
-                );
-                ScrollArea::vertical()
-                    .max_height(limit)
-                    .id_salt(("restore", &backup.id))
-                    .show(ui, |ui| {
-                        field(
-                            ui,
-                            "Original location",
-                            &backup.original.display().to_string(),
-                        );
-                    });
-                ui.horizontal(|ui| {
-                    if button(ui, "Cancel", false).clicked() {
-                        dismiss = true;
-                    }
-                    if button(ui, "Restore folder", true).clicked() {
-                        dismiss = true;
-                        self.start(ctx, Job::Restore(backup.clone()));
-                    }
-                });
-            }
+            Dialog::Restore(backup) => dismiss = self.confirm_restore(ui, backup, limit),
             Dialog::Purge(backup) => {
                 heading(ui, "Delete this quarantine copy?", 22.);
                 // Keep the warning, acknowledgement and buttons visible even when

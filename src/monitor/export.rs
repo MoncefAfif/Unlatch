@@ -108,16 +108,7 @@ impl Comparison {
             Format::Csv => report.csv(),
             Format::Json => serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?,
         };
-        let mut offsets = vec![0];
-        offsets.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-        if offsets.last() != Some(&text.len()) {
-            offsets.push(text.len());
-        }
-        Ok(Preview {
-            format,
-            names,
-            data: Arc::new((text, offsets)),
-        })
+        Ok(Preview::new(format, names, false, text))
     }
 }
 
@@ -165,11 +156,25 @@ impl Report<'_> {
 // very same bytes, even if the current inventory has since changed.
 #[derive(Clone)]
 pub(crate) struct Preview {
+    pub(crate) timeline: bool,
     pub(crate) format: Format,
     pub(crate) names: bool,
     data: Arc<(String, Vec<usize>)>,
 }
 impl Preview {
+    pub(crate) fn new(format: Format, names: bool, timeline: bool, text: String) -> Self {
+        let mut offsets = vec![0];
+        offsets.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        if offsets.last() != Some(&text.len()) {
+            offsets.push(text.len());
+        }
+        Self {
+            format,
+            names,
+            timeline,
+            data: Arc::new((text, offsets)),
+        }
+    }
     pub(crate) fn render(&self, ui: &mut Ui, height: f32) {
         let (text, offsets) = self.data.as_ref();
         let row_height = ui.text_style_height(&TextStyle::Monospace);

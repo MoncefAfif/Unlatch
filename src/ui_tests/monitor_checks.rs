@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn named_session_reload_and_clear_use_the_reviewed_selection() {
+    let mut h = Harness::new();
+    h.app.page = Page::Monitor;
+    let mut snapshot = monitor::fixture(7, true);
+    snapshot.selected.name = "Editor before update".into();
+    snapshot.choices = vec![snapshot.selected.name.clone(), "Another app".into()];
+    let selected = snapshot.selected.clone();
+    h.app
+        .extra_result(extras::Outcome::Snapshot(Some(snapshot)));
+    assert!(
+        matches!(h.app.extras.monitor_refresh(),extras::Action::SnapshotLoad(Some(name)) if name == selected.name)
+    );
+    h.click_label("Clear snapshot");
+    assert!(matches!(&h.app.dialog, Some(Dialog::ClearSnapshot(saved)) if saved == &selected));
+    h.key(egui::Key::Escape);
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
+    assert!(h.label("Export JSON").is_some());
+}
+
+#[test]
 fn comparison_survives_navigation_and_failed_refresh() {
     let mut h = Harness::new();
     h.app.page = Page::Monitor;

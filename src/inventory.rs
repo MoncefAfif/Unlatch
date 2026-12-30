@@ -27,7 +27,10 @@ use windows_sys::Win32::{
 };
 use winreg::{
     RegKey,
-    enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY},
+    enums::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_WOW64_32KEY,
+        KEY_WOW64_64KEY,
+    },
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -212,13 +215,32 @@ impl Purpose<'_> {
         }
     }
 
+    #[cfg(test)]
     fn enumerate<T>(
+        &mut self,
+        keys: impl Iterator<Item = io::Result<String>>,
+        prefix: &str,
+        physical: &str,
+        open: impl FnMut(&str) -> io::Result<T>,
+        mut visit: impl FnMut(&mut Self, String, T) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.batches(keys, prefix, physical, open, |purpose, batch| {
+            for (id, handle) in batch {
+                if let Some(key) = purpose.read(handle, |e| format!("Cannot read {id}. {e}"))? {
+                    visit(purpose, id, key)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn batches<T>(
         &mut self,
         mut keys: impl Iterator<Item = io::Result<String>>,
         prefix: &str,
         physical: &str,
         mut open: impl FnMut(&str) -> io::Result<T>,
-        mut visit: impl FnMut(&mut Self, String, T) -> Result<(), String>,
+        mut visit: impl FnMut(&mut Self, Vec<(String, io::Result<T>)>) -> Result<(), String>,
     ) -> Result<(), String> {
         // Group nearby opens for browsing, but cap live handles even with
         // thousands of registrations. Verification reads each key immediately.
@@ -227,14 +249,14 @@ impl Purpose<'_> {
         } else {
             OPEN_BATCH
         };
-        let mut batch = Vec::new();
         loop {
+            let mut batch = Vec::with_capacity(limit);
             let mut failure = None;
             for item in keys.by_ref().take(limit) {
                 match item {
                     Ok(name) => {
                         let handle = open(&name);
-                        batch.push((name, handle));
+                        batch.push((format!(r"{prefix}\{physical}\{name}"), handle));
                     }
                     Err(error) => {
                         failure = Some(error);
@@ -243,11 +265,8 @@ impl Purpose<'_> {
                 }
             }
             let last = batch.len() < limit;
-            for (name, handle) in batch.drain(..) {
-                let id = format!(r"{prefix}\{physical}\{name}");
-                if let Some(key) = self.read(handle, |e| format!("Cannot read {id}. {e}"))? {
-                    visit(self, id, key)?;
-                }
+            if !batch.is_empty() {
+                visit(self, batch)?;
             }
             // Report any earlier key errors first. Never retry the bad index.
             if let Some(error) = failure {
@@ -445,19 +464,76 @@ fn read_view(
         return Ok(false);
     };
 
-    purpose.enumerate(
+    purpose.batches(
         root.enum_keys(),
         prefix,
         physical,
-        |subkey| root.open_subkey_with_flags(subkey, KEY_READ | view),
-        |purpose, id, key| {
-            if let Some(program) = entry(&key, id, per_user, is_32bit, purpose)? {
-                programs.push(program);
-            }
-            Ok(())
-        },
+        |subkey| root.open_subkey_with_flags(subkey, KEY_QUERY_VALUE | view),
+        |purpose, batch| read_batch(batch, View { per_user, is_32bit }, purpose, programs),
     )?;
     Ok(true)
+}
+
+type Registration = (String, io::Result<RegKey>);
+
+fn read_entries(
+    batch: Vec<Registration>,
+    view: View,
+    purpose: &mut Purpose<'_>,
+    programs: &mut Vec<Program>,
+) -> Result<(), String> {
+    for (id, handle) in batch {
+        if let Some(key) = purpose.read(handle, |e| format!("Cannot read {id}. {e}"))?
+            && let Some(program) = entry(&key, id, view.per_user, view.is_32bit, purpose)?
+        {
+            programs.push(program);
+        }
+    }
+    Ok(())
+}
+
+fn read_batch(
+    mut batch: Vec<Registration>,
+    view: View,
+    purpose: &mut Purpose<'_>,
+    programs: &mut Vec<Program>,
+) -> Result<(), String> {
+    // Both machine views can contain hundreds of keys. Share the cost of
+    // reading their fields, keeping the original program and diagnostic order.
+    // Verify always uses one entry. No handles outlive this bounded batch.
+    if batch.len() < 80 || !matches!(purpose, Purpose::Browse(_)) {
+        return read_entries(batch, view, purpose, programs);
+    }
+    let mut tail = Some(batch.split_off(batch.len() / 2));
+    let worker_result = std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().spawn_scoped(scope, || {
+            let mut part = Inventory::default();
+            read_entries(
+                tail.take().unwrap(),
+                view,
+                &mut Purpose::Browse(&mut part.warnings),
+                &mut part.programs,
+            )?;
+            Ok::<_, String>(part)
+        });
+        read_entries(batch, view, purpose, programs)?;
+        match worker {
+            Ok(worker) => worker
+                .join()
+                .map_err(|_| "Inventory reader interrupted.".to_string())?
+                .map(Some),
+            Err(_) => Ok(None),
+        }
+    })?;
+    if let Some(mut part) = worker_result {
+        if let Purpose::Browse(warnings) = purpose {
+            warnings.append(&mut part.warnings);
+        }
+        programs.append(&mut part.programs);
+    } else if let Some(rest) = tail {
+        read_entries(rest, view, purpose, programs)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn system_directory() -> Result<String, String> {
@@ -998,6 +1074,29 @@ mod tests {
         test(&key);
         drop(key);
         tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn parallel_metadata_reports_read_failures_in_original_order() {
+        let items: Vec<Registration> = (0..153)
+            .map(|n| (format!("key{n}"), Err(io::Error::other("denied"))))
+            .collect();
+        let mut warnings = vec![];
+        let mut programs = vec![];
+        read_batch(
+            items,
+            MACHINE,
+            &mut Purpose::Browse(&mut warnings),
+            &mut programs,
+        )
+        .unwrap();
+        assert!(programs.is_empty());
+        assert_eq!(
+            warnings,
+            (0..153)
+                .map(|i| format!("Cannot read key{i}. denied"))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
