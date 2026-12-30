@@ -205,26 +205,26 @@ Separately, the Unlatch recovery test found **24 of 24** target folders across 1
 
 ## Unlatch 0.11.1 vs Revo Uninstaller Pro 5.5.6
 
-Unlatch opened all 288 common registry entries in a **74% shorter median interval** than Revo Pro. The time between the first and last opens was **2.33 ms for Unlatch** and **8.97 ms for Revo Pro**. Unlatch had the shorter interval in all six pairs.
+Unlatch opened the 288 common registry entries in a median interval of **0.98 ms**, compared with **5.25 ms** for Revo Pro. The interval was **81.3% shorter** for Unlatch, which finished this part of the scan sooner in all six pairs.
 
-On 30 December 2026 we timed six paired launches on one Windows 11 PC, alternating which app ran first. Both apps opened every indexed entry on each launch. An unrelated build was running in the background.
+On 30 December 2026 we timed six paired launches on one Windows 11 PC, alternating which app ran first. No compiler was active at launch. An unrelated build started about 26 seconds later, so the results include background activity. All six pairs are included.
 
 ![Six paired launches on one Windows 11 PC, Unlatch in green and Revo Pro in red](assets/pro.svg)
 
 | Median | Unlatch 0.11.1 | Revo Pro 5.5.6 trial | Pairs |
 | --- | ---: | ---: | ---: |
-| Startup to a responsive window | **118.81 ms** | 2,255.16 ms | 6 |
-| Working set at five seconds | **42.03 MiB** | 44.89 MiB | 6 |
-| Private commit at five seconds | **8.87 MiB** | 11.98 MiB | 6 |
-| Share of system CPU over the first five seconds | **0.234%** | 1.963% | 6 |
-| Launch to last common registry entry | **44.24 ms** | 1,534.61 ms | 6 |
-| First to last common entry | **2.33 ms** | 8.97 ms | 6 |
+| Startup to a responsive window | **81.25 ms** | 1,725.52 ms | 6 |
+| Working set at five seconds | 42.15 MiB | **42.05 MiB** | 6 |
+| Private commit at five seconds | **8.98 MiB** | 11.55 MiB | 6 |
+| Share of system CPU over the first five seconds | **0.195%** | 1.631% | 6 |
+| Launch to last common registry entry | **51.32 ms** | 1,434.20 ms | 6 |
+| First to last common entry | **0.98 ms** | 5.25 ms | 6 |
 
 All six pairs met the 4.9–5.3 second window for CPU and memory measurements.
 
-The registry interval ends when the last common key first opens. Reading app details and sorting the list can continue after that. In a [separate full inventory test](benchmarks/pro/inventory.md), Unlatch 0.11.1 took **6.60 ms** to read and sort 127 visible apps, up from **5.96 ms** in 0.11.0. Both versions returned identical results. Neither test measures leftover detection.
+The registry interval ends when the last common key first opens. App details can still be loading. In a [separate full inventory test](benchmarks/pro/inventory.md), Unlatch 0.11.1 took **13.28 ms** to read and sort 127 visible apps, up from **11.86 ms** in 0.11.0. Both versions returned identical results. Neither test measures leftover detection.
 
-[Method, collector and raw results](benchmarks/pro/README.md) · [Previous v0.11.0 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro)
+[Method, collector and raw results](benchmarks/pro/README.md) · [First v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1/benchmarks/pro) · [Previous v0.11.0 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro)
 
 ## Previous comparison with Revo Free
 

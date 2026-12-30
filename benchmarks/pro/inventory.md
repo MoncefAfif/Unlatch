@@ -1,17 +1,17 @@
 # Time to build the installed apps list
 
-On 30 December 2026, the median time to read and sort all 127 visible apps was **6.601 ms** for Unlatch 0.11.1 and **5.960 ms** for 0.11.0. The median was **10.8% longer** in this run on one Windows 11 PC. Both packaged versions produced byte-for-byte identical JSON from `Unlatch.exe --list`.
+On 30 December 2026, the median time to read and sort all 127 visible apps was **13.2775 ms** for Unlatch 0.11.1 and **11.864 ms** for 0.11.0. The median was **11.9% longer** in this run on one Windows 11 PC. Both packaged versions produced byte-for-byte identical JSON from `Unlatch.exe --list`.
 
 | Release | Median | Fastest | Slowest | Timed inventories |
 | --- | ---: | ---: | ---: | ---: |
-| [0.11.0](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0) | 5.960 ms | 4.634 ms | 8.953 ms | 186 |
-| [0.11.1](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1) | 6.601 ms | 5.053 ms | 11.174 ms | 186 |
+| [0.11.0](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0) | 11.864 ms | 9.679 ms | 36.942 ms | 186 |
+| [0.11.1](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1) | 13.2775 ms | 10.904 ms | 42.178 ms | 186 |
 
 The [raw samples](inventory.csv) contain elapsed microseconds and aggregate counts only. In 0.11.1 two readers prepare names across four registry views. Each opens up to 256 keys in a group and then reads metadata through those same handles. Preparing both groups before the first opens reduces gaps between them. Coordination and metadata reads also take time, so a shorter opening interval need not mean that the sorted list is ready sooner. Cleanup verification still reads registrations one at a time, including hidden entries.
 
-The [previous comparison](https://github.com/MoncefAfif/Unlatch/blob/v0.11.0/benchmarks/pro/inventory.md) covers 0.10.0 and 0.11.0, including the [older run under background compilation](inventory-background.csv). Background activity, caching and the set of installed apps can change between experiments. Compare the versions within each run.
+The full inventory test ran separately after the desktop trace. The compiler had stopped, and two Cargo processes showed no CPU time increase during the test. This timing does not reproduce the background conditions of either desktop run. The [first v0.11.1 inventory test](https://github.com/MoncefAfif/Unlatch/blob/v0.11.1/benchmarks/pro/inventory.md) measured 5.96 ms for 0.11.0 and 6.60 ms for 0.11.1. Compare the versions within each run.
 
-Unrelated compilation was active during this run. Each median uses the same number of samples with alternating run order. No quiet run was included.
+The [previous comparison](https://github.com/MoncefAfif/Unlatch/blob/v0.11.0/benchmarks/pro/inventory.md) covers 0.10.0 and 0.11.0, including the [older run under background compilation](inventory-background.csv). Background activity, caching and the set of installed apps can change between experiments.
 
 ## How to repeat it
 

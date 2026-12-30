@@ -14,67 +14,67 @@
 <text x="944" y="134" font-size="15" fill="#b6c2da" font-weight="400" text-anchor="end">6 pairs</text>
 <text x="34" y="163" font-size="16" fill="#37d59b" font-weight="600" text-anchor="start">Unlatch</text>
 <rect x="136" y="149" width="663" height="16" fill="#242e49" rx="5"/>
-<rect x="136" y="149" width="34.929" height="16" rx="4" fill="#37d59b"/>
-<text x="945" y="163" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">118.81 ms</text>
+<rect x="136" y="149" width="31.220" height="16" rx="4" fill="#37d59b"/>
+<text x="945" y="163" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">81.25 ms</text>
 <text x="34" y="192" font-size="16" fill="#ff7179" font-weight="600" text-anchor="start">Revo Pro</text>
 <rect x="136" y="178" width="663" height="16" fill="#242e49" rx="5"/>
 <rect x="136" y="178" width="663.000" height="16" rx="4" fill="#ff7179"/>
-<text x="945" y="192" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">2,255.16 ms</text>
+<text x="945" y="192" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">1,725.52 ms</text>
 <path d="M34 211h911" stroke="#30394e"/>
 <text x="34" y="246" font-size="19" fill="#f4f6ff" font-weight="600" text-anchor="start">Working set at five seconds</text>
 <text x="944" y="246" font-size="15" fill="#b6c2da" font-weight="400" text-anchor="end">6 pairs</text>
 <text x="34" y="275" font-size="16" fill="#37d59b" font-weight="600" text-anchor="start">Unlatch</text>
 <rect x="136" y="261" width="663" height="16" fill="#242e49" rx="5"/>
-<rect x="136" y="261" width="620.744" height="16" rx="4" fill="#37d59b"/>
-<text x="945" y="275" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">42.03 MiB</text>
+<rect x="136" y="261" width="663.000" height="16" rx="4" fill="#37d59b"/>
+<text x="945" y="275" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">42.15 MiB</text>
 <text x="34" y="304" font-size="16" fill="#ff7179" font-weight="600" text-anchor="start">Revo Pro</text>
 <rect x="136" y="290" width="663" height="16" fill="#242e49" rx="5"/>
-<rect x="136" y="290" width="663.000" height="16" rx="4" fill="#ff7179"/>
-<text x="945" y="304" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">44.89 MiB</text>
+<rect x="136" y="290" width="661.372" height="16" rx="4" fill="#ff7179"/>
+<text x="945" y="304" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">42.05 MiB</text>
 <path d="M34 323h911" stroke="#30394e"/>
 <text x="34" y="358" font-size="19" fill="#f4f6ff" font-weight="600" text-anchor="start">Private commit at five seconds</text>
 <text x="944" y="358" font-size="15" fill="#b6c2da" font-weight="400" text-anchor="end">6 pairs</text>
 <text x="34" y="387" font-size="16" fill="#37d59b" font-weight="600" text-anchor="start">Unlatch</text>
 <rect x="136" y="373" width="663" height="16" fill="#242e49" rx="5"/>
-<rect x="136" y="373" width="490.443" height="16" rx="4" fill="#37d59b"/>
-<text x="945" y="387" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">8.87 MiB</text>
+<rect x="136" y="373" width="515.156" height="16" rx="4" fill="#37d59b"/>
+<text x="945" y="387" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">8.98 MiB</text>
 <text x="34" y="416" font-size="16" fill="#ff7179" font-weight="600" text-anchor="start">Revo Pro</text>
 <rect x="136" y="402" width="663" height="16" fill="#242e49" rx="5"/>
 <rect x="136" y="402" width="663.000" height="16" rx="4" fill="#ff7179"/>
-<text x="945" y="416" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">11.98 MiB</text>
+<text x="945" y="416" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">11.55 MiB</text>
 <path d="M34 435h911" stroke="#30394e"/>
 <text x="34" y="470" font-size="19" fill="#f4f6ff" font-weight="600" text-anchor="start">CPU over the first five seconds</text>
 <text x="944" y="470" font-size="15" fill="#b6c2da" font-weight="400" text-anchor="end">6 pairs</text>
 <text x="34" y="499" font-size="16" fill="#37d59b" font-weight="600" text-anchor="start">Unlatch</text>
 <rect x="136" y="485" width="663" height="16" fill="#242e49" rx="5"/>
-<rect x="136" y="485" width="79.158" height="16" rx="4" fill="#37d59b"/>
-<text x="945" y="499" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">0.234%</text>
+<rect x="136" y="485" width="79.405" height="16" rx="4" fill="#37d59b"/>
+<text x="945" y="499" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">0.195%</text>
 <text x="34" y="528" font-size="16" fill="#ff7179" font-weight="600" text-anchor="start">Revo Pro</text>
 <rect x="136" y="514" width="663" height="16" fill="#242e49" rx="5"/>
 <rect x="136" y="514" width="663.000" height="16" rx="4" fill="#ff7179"/>
-<text x="945" y="528" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">1.963%</text>
+<text x="945" y="528" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">1.631%</text>
 <path d="M34 547h911" stroke="#30394e"/>
 <text x="34" y="582" font-size="19" fill="#f4f6ff" font-weight="600" text-anchor="start">Launch to last common registry entry</text>
 <text x="944" y="582" font-size="15" fill="#b6c2da" font-weight="400" text-anchor="end">6 pairs</text>
 <text x="34" y="611" font-size="16" fill="#37d59b" font-weight="600" text-anchor="start">Unlatch</text>
 <rect x="136" y="597" width="663" height="16" fill="#242e49" rx="5"/>
-<rect x="136" y="597" width="19.113" height="16" rx="4" fill="#37d59b"/>
-<text x="945" y="611" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">44.24 ms</text>
+<rect x="136" y="597" width="23.726" height="16" rx="4" fill="#37d59b"/>
+<text x="945" y="611" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">51.32 ms</text>
 <text x="34" y="640" font-size="16" fill="#ff7179" font-weight="600" text-anchor="start">Revo Pro</text>
 <rect x="136" y="626" width="663" height="16" fill="#242e49" rx="5"/>
 <rect x="136" y="626" width="663.000" height="16" rx="4" fill="#ff7179"/>
-<text x="945" y="640" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">1,534.61 ms</text>
+<text x="945" y="640" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">1,434.20 ms</text>
 <path d="M34 659h911" stroke="#30394e"/>
 <text x="34" y="694" font-size="19" fill="#f4f6ff" font-weight="600" text-anchor="start">First to last common entry</text>
 <text x="944" y="694" font-size="15" fill="#b6c2da" font-weight="400" text-anchor="end">6 pairs</text>
 <text x="34" y="723" font-size="16" fill="#37d59b" font-weight="600" text-anchor="start">Unlatch</text>
 <rect x="136" y="709" width="663" height="16" fill="#242e49" rx="5"/>
-<rect x="136" y="709" width="172.291" height="16" rx="4" fill="#37d59b"/>
-<text x="945" y="723" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">2.33 ms</text>
+<rect x="136" y="709" width="123.681" height="16" rx="4" fill="#37d59b"/>
+<text x="945" y="723" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">0.98 ms</text>
 <text x="34" y="752" font-size="16" fill="#ff7179" font-weight="600" text-anchor="start">Revo Pro</text>
 <rect x="136" y="738" width="663" height="16" fill="#242e49" rx="5"/>
 <rect x="136" y="738" width="663.000" height="16" rx="4" fill="#ff7179"/>
-<text x="945" y="752" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">8.97 ms</text>
+<text x="945" y="752" font-size="17" fill="#f4f6ff" font-weight="600" text-anchor="end">5.25 ms</text>
 <path d="M34 771h911" stroke="#30394e"/>
 <text x="34" y="812" font-size="16" fill="#b6c2da" font-weight="400" text-anchor="start">288 common registry entries   /   Access timing excludes leftover detection</text>
 </g></svg>
