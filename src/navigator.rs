@@ -92,13 +92,10 @@ impl App {
                     .max_height((ctx.screen_rect().height() - 245.).max(90.))
                     .show(ui, |ui| {
                         for (page, name) in PAGES {
-                            let label = tr(name);
-                            if !label.to_lowercase().contains(&query)
-                                && !name.to_lowercase().contains(&query)
-                            {
+                            if !crate::i18n::matches_label(name, &query) {
                                 continue;
                             }
-                            if ui.selectable_label(self.page == page, label).clicked()
+                            if ui.selectable_label(self.page == page, tr(name)).clicked()
                                 || std::mem::take(&mut enter)
                             {
                                 target = Some(page)
@@ -146,7 +143,7 @@ impl App {
                     Page::Recovery | Page::History | Page::Dashboard | Page::Monitor
                 ) || page == Page::Leftovers && self.scan_stale)
             {
-                self.refresh(ctx);
+                self.refresh_on_navigation(ctx);
             }
         } else if let Some(p) = details {
             self.nav.open = false;

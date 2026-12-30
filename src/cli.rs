@@ -83,7 +83,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
         .and_then(|_| out.write_all(b"\n"))
         .map_err(|e| e.to_string())
 }
-fn cell(s: &str) -> String {
+pub(crate) fn cell(s: &str) -> String {
     let sanitized = s.replace(['\n', '\r', '\t', '\0'], " ");
     let first = sanitized
         .trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}');
@@ -144,7 +144,7 @@ pub(crate) fn save_report(path: &Path, text: &str) -> Result<(), String> {
     }
     save_new(&path, text.as_bytes())
 }
-fn save_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn save_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if path
         .file_name()
         .is_none_or(|n| n.to_string_lossy().contains(':'))

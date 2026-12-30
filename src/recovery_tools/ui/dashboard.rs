@@ -128,6 +128,14 @@ impl App {
         let mut review = false;
         let mut selected = None;
         ScrollArea::vertical().id_salt("dashboard").show(ui,|ui|{
+            if !self.catalog.warnings.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tr("Some app details could not be read.")).color(danger()));
+                    if ui.small_button(tr("Show details")).clicked() {
+                        self.dialog = Some(Dialog::InventoryWarnings);
+                    }
+                });
+            }
             ui.columns(3,|cols|{
                 metric(&mut cols[0],"Installed apps",reported(total),
                     format!("{}  ·  {rated} / {}",tr("Reported size"),apps.len()),ink());

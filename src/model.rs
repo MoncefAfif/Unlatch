@@ -130,6 +130,24 @@ pub struct Report {
 }
 
 impl Report {
+    /// Keep the parent visible for its paths and personal file hints. Never
+    /// offer a parent and one of its children in the same move.
+    pub(crate) fn folder_rows(
+        &self,
+        mode: cleanup::FolderMode,
+    ) -> impl Iterator<Item = (&Finding, bool)> {
+        let whole = mode == cleanup::FolderMode::Whole;
+        self.found.iter().flat_map(move |folder| {
+            std::iter::once((folder, whole)).chain(
+                folder
+                    .caches
+                    .iter()
+                    .filter(move |_| !whole)
+                    .map(|cache| (cache, !cache.preview.personal_data())),
+            )
+        })
+    }
+
     pub fn paused(app: Program, reason: String) -> Self {
         Self {
             app,
@@ -284,7 +302,7 @@ pub enum Job {
     Scan(Program),
     Uninstall(Program),
     BatchLaunch(Program, bool),
-    Move(Program, Vec<Finding>),
+    Move(Program, Vec<Finding>, cleanup::FolderMode),
     Restore(Backup),
     Purge(Backup),
     RemoveKey(Program, registry::Item),
@@ -297,6 +315,8 @@ pub enum Job {
 type Listing = (Vec<Program>, Vec<String>);
 
 pub enum Done {
+    /// No vendor process started. Only this outcome undoes a restart checkpoint.
+    LaunchRejected(String),
     RecoveryTool(crate::recovery_tools::Outcome),
     Extra(Box<crate::extras::Outcome>),
     List(Listing),
@@ -393,22 +413,36 @@ impl Job {
             }
             Self::Scan(app) => Ok(rescan(app, None, vec![])),
             Self::Uninstall(app) | Self::BatchLaunch(app, _) => {
-                let status = inventory::launch_wait(&app, stop, quiet)?;
+                let process = match inventory::launch(&app, quiet) {
+                    Err(reason) => return Ok(Done::LaunchRejected(reason)),
+                    Ok(None) => return Err(
+                        "Uninstaller opened. Windows cannot track it. Refresh when it finishes."
+                            .into(),
+                    ),
+                    Ok(Some(handle)) => handle,
+                };
+                let status = inventory::wait_for_exit(&process, stop)?;
                 Ok(after_uninstall(app, status))
             }
-            Self::Move(app, findings) => {
+            Self::Move(app, findings, mode) => {
                 let mut errors = vec![];
                 let mut moved = 0;
                 for finding in findings {
                     // Each move has its own check. The inventory can change
                     // while the preceding folder is being verified.
                     let result = inventory::checked_list().and_then(|current| {
-                        if still_installed(&app, &current) || in_use(&finding.path, &current) {
+                        let owner_path = match mode {
+                            cleanup::FolderMode::KeepData => {
+                                finding.path.parent().ok_or("Missing app folder.")?
+                            }
+                            cleanup::FolderMode::Whole => &finding.path,
+                        };
+                        if still_installed(&app, &current) || in_use(owner_path, &current) {
                             return Err(
                                 "This folder may belong to an installed app. It was kept.".into()
                             );
                         }
-                        cleanup::quarantine(&app, &finding).map(|_| ())
+                        cleanup::move_leftover(&app, &finding, mode).map(|_| ())
                     });
                     let detail = format!(
                         "{} · {}",

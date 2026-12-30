@@ -314,7 +314,16 @@ impl App {
 
     pub(crate) fn recovery_result(&mut self, ctx: &Context, outcome: Outcome) {
         match outcome {
-            Outcome::Dashboard(disk) => self.recovery_tools.disk = Some(disk),
+            Outcome::Dashboard(disk, apps, warnings) => {
+                self.set_apps(ctx, apps);
+                self.catalog.warnings = warnings;
+                self.recovery_tools.disk = Some(disk);
+            }
+            Outcome::DashboardFailed(error) => {
+                self.recovery_tools.disk = None;
+                self.catalog.warnings = vec![error.clone()];
+                self.dialog = Some(Dialog::Error(error));
+            }
             Outcome::Verified(items) => self.recovery_items = *items,
             Outcome::Restored(summary) => {
                 self.recovery_tools.summary = Some(summary);

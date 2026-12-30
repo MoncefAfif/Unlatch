@@ -459,7 +459,8 @@ pub(crate) enum Action {
 }
 
 pub(crate) enum Outcome {
-    Dashboard(Box<Disk>),
+    Dashboard(Box<Disk>, Vec<crate::inventory::Program>, Vec<String>),
+    DashboardFailed(String),
     Verified(Box<Recovery>),
     Restored(Summary),
 }
@@ -477,7 +478,14 @@ impl Action {
     }
     pub(crate) fn run(self) -> Outcome {
         match self {
-            Self::Dashboard => Outcome::Dashboard(Box::new(Disk::measure())),
+            // Deliver inventory, size rankings and storage in one UI update.
+            // If the inventory fails, don't pair old sizes with a new disk reading.
+            Self::Dashboard => match crate::inventory::list_with_warnings() {
+                Ok((apps, warnings)) => {
+                    Outcome::Dashboard(Box::new(Disk::measure()), apps, warnings)
+                }
+                Err(error) => Outcome::DashboardFailed(error),
+            },
             Self::Verify => Outcome::Verified(Box::new(Recovery::read_backups(true))),
             Self::Restore(entries) => {
                 Outcome::Restored(restore_each(&entries, Entry::restore, Entry::record))

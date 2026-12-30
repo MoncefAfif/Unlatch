@@ -7,7 +7,9 @@ mod windows;
 use crate::{
     cleanup,
     inventory::Program,
-    style::{button, card, danger, heading, muted, note, raw_heading, search_input, tr},
+    style::{
+        accent, button, card, danger, green, heading, muted, note, raw_heading, search_input, tr,
+    },
     windows_tools::paths,
 };
 use egui::{Label, RichText, ScrollArea, Sense, Ui, vec2};
@@ -43,7 +45,7 @@ impl Tool {
         match self {
             Self::Startup => (
                 "Startup manager",
-                "Review Run keys and startup folders. Windows Settings shows which apps are enabled and lets you change them.",
+                "Review Run keys and startup folders. Unknown means there is no readable Windows status. Use Startup settings to make changes, then press F5.",
                 "Read startup entries",
             ),
             Self::Extensions => (
@@ -70,13 +72,43 @@ impl Tool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StartupStatus {
+    Enabled,
+    Disabled,
+    Unknown,
+}
+
+impl StartupStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Enabled => "Enabled",
+            Self::Disabled => "Disabled",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Row {
     title: String,
+    startup: Option<StartupStatus>,
     source: String,
     detail: String,
     app_id: Option<String>,
     copy: Option<(&'static str, String)>,
+}
+
+impl Row {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self
+                .startup
+                .is_some_and(|s| crate::i18n::matches_label(s.label(), query))
+            || [&self.title, &self.source, &self.detail]
+                .iter()
+                .any(|s| s.to_lowercase().contains(query))
+    }
 }
 
 #[derive(Default)]
@@ -221,7 +253,52 @@ pub(crate) struct Discovery {
 }
 
 impl Discovery {
-    fn start(&mut self, ui: &Ui, apps: &[Program]) {
+    #[cfg(feature = "preview")]
+    fn sample_startup() -> Report {
+        let rows = [
+            (
+                "BlueCove Sync",
+                StartupStatus::Enabled,
+                "HKCU  ·  Run",
+                r"C:\Apps\BlueCove\Sync.exe",
+            ),
+            (
+                "Northwind Notes",
+                StartupStatus::Disabled,
+                "HKLM  ·  Run  ·  64-bit",
+                r"C:\Apps\Northwind\Notes.exe",
+            ),
+            (
+                "PineHarbor Music.lnk",
+                StartupStatus::Unknown,
+                "Startup  ·  User",
+                r"C:\Users\Sample\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+            ),
+        ]
+        .into_iter()
+        .map(|(title, state, source, detail)| Row {
+            title: title.into(),
+            startup: Some(state),
+            source: source.into(),
+            detail: detail.into(),
+            ..Default::default()
+        })
+        .collect();
+        Report {
+            rows,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn refresh(&mut self, ctx: &egui::Context, apps: &[Program]) {
+        // Only repeat an inspection the user already requested. Hunter always
+        // needs an explicit countdown and a new folder needs a new confirmation.
+        if self.tool != Tool::Hunter && self.report.is_some() {
+            self.start(ctx, apps);
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context, apps: &[Program]) {
         if cfg!(feature = "preview") || self.task.is_some() {
             return;
         }
@@ -244,7 +321,7 @@ impl Discovery {
         self.report = None;
         self.error = None;
         self.copied = false;
-        let ctx = ui.ctx().clone();
+        let ctx = ctx.clone();
         let worker = std::thread::Builder::new()
             .name("discovery".into())
             .spawn(move || {
@@ -316,6 +393,10 @@ impl Discovery {
                 }
             }
         });
+        #[cfg(feature = "preview")]
+        if self.tool == Tool::Startup {
+            self.report.get_or_insert_with(Self::sample_startup);
+        }
         ui.add_space(10.);
         ScrollArea::vertical()
             .id_salt(("discovery", self.tool, self.page))
@@ -391,8 +472,12 @@ impl Discovery {
                     ui.add_space(6.);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if button(ui, action, true).clicked() {
-                        self.start(ui, apps);
+                    let mut run = button(ui, action, true);
+                    if self.tool != Tool::Hunter && self.report.is_some() {
+                        run = run.on_hover_text(tr("Refresh list  ·  F5"));
+                    }
+                    if run.clicked() {
+                        self.start(ui.ctx(), apps);
                     }
                     if self.tool == Tool::Startup && button(ui, "Startup settings", false).clicked()
                     {
@@ -431,16 +516,7 @@ impl Discovery {
             self.page = 0;
         }
         let q = self.query.trim().to_lowercase();
-        let rows: Vec<_> = report
-            .rows
-            .iter()
-            .filter(|r| {
-                q.is_empty()
-                    || [&r.title, &r.source, &r.detail]
-                        .iter()
-                        .any(|s| s.to_lowercase().contains(&q))
-            })
-            .collect();
+        let rows: Vec<_> = report.rows.iter().filter(|r| r.matches(&q)).collect();
         let pages = rows.len().div_ceil(PAGE_SIZE).max(1);
         self.page = self.page.min(pages - 1);
         ui.horizontal_wrapped(|ui| {
@@ -464,6 +540,14 @@ impl Discovery {
             card().inner_margin(12).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 raw_heading(ui, &row.title, 16.);
+                if let Some(status) = row.startup {
+                    let color = match status {
+                        StartupStatus::Enabled => green(),
+                        StartupStatus::Disabled => muted(),
+                        StartupStatus::Unknown => accent(),
+                    };
+                    ui.label(RichText::new(tr(status.label())).strong().color(color));
+                }
                 for text in [&row.source, &row.detail] {
                     if !text.is_empty() {
                         ui.add(
@@ -556,6 +640,65 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "preview"))]
+    fn interface_f5_reloads_an_open_startup_list() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(&ctx);
+        app.task = None;
+        app.page = crate::Page::Discover;
+        app.discovery.report = Some(Report {
+            rows: vec![Row {
+                title: "Previously loaded test item".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::F5,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw(ctx));
+        assert!(
+            !app.discovery.report.as_ref().is_some_and(|report| report
+                .rows
+                .iter()
+                .any(|r| r.title == "Previously loaded test item")),
+            "F5 left a stale startup list on screen"
+        );
+    }
+
+    #[test]
+    fn interface_startup_status_is_searchable_in_both_languages() {
+        let row = Row {
+            startup: Some(StartupStatus::Disabled),
+            ..Default::default()
+        };
+        crate::i18n::select(crate::i18n::Language::French);
+        assert!(row.matches("désactivé"));
+        assert!(row.matches("disabled"));
+        assert!(!row.matches("enabled"));
+        crate::i18n::select(crate::i18n::Language::English);
+    }
+
+    #[test]
+    fn interface_refresh_requires_an_existing_list_and_never_runs_hunter() {
+        let ctx = egui::Context::default();
+        let mut page = Discovery::default();
+        page.refresh(&ctx, &[]);
+        assert!(page.task.is_none());
+        page.tool = Tool::Hunter;
+        page.report = Some(Report::default());
+        page.refresh(&ctx, &[]);
+        assert!(page.task.is_none() && page.report.is_some());
+    }
+
+    #[test]
     fn navigating_away_cancels_pending_window_identification() {
         let (_tx, rx) = mpsc::channel();
         let progress = Arc::<Progress>::default();
@@ -593,6 +736,7 @@ mod tests {
                         detail: "Package".into(),
                         app_id: Some("fixture".into()),
                         copy: Some(("Copy path", "example".into())),
+                        startup: (tool == Tool::Startup).then_some(StartupStatus::Enabled),
                     }],
                     ..Default::default()
                 }),

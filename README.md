@@ -7,15 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.9.1 (0/63 flagged)](https://img.shields.io/badge/VirusTotal-v0.9.1%200%2F63%20flagged-047857?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/4e9f8753eb7c3e3166fac4dec32f3fd969bc6c0e3c77b7bbcca8a8244a05b348/detection)
+[![VirusTotal for v0.10.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.10.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/3dca177e3db7289e8d446eceaea77c633dc66142e03954a74938c892cc20aeab/detection)
+
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.9.1 download in PowerShell</summary>
+<summary>Verify the v0.10.0 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-4e9f8753eb7c3e3166fac4dec32f3fd969bc6c0e3c77b7bbcca8a8244a05b348
+3dca177e3db7289e8d446eceaea77c633dc66142e03954a74938c892cc20aeab
 ```
 
 </details>
@@ -28,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.9.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.9.1) | 2026-12-29 | [0/63 flagged](https://www.virustotal.com/gui/file/4e9f8753eb7c3e3166fac4dec32f3fd969bc6c0e3c77b7bbcca8a8244a05b348/detection) |
 | [v0.9.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.9.0) | 2026-12-29 | [0/69 flagged](https://www.virustotal.com/gui/file/dcbec88bf3fb9a91506c66c8314ea29303e97e4adbd55457a5b848be2cb44849/detection) |
 | [v0.8.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.8.0) | 2026-12-28 | [0/69 flagged](https://www.virustotal.com/gui/file/6909500c0c2f6f00b4a92c8c46b18f389258802314ab6bc1729048de4c141a45/detection) |
 | [v0.5.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.5.0) | 2026-12-28 | [2/70 flagged](https://www.virustotal.com/gui/file/d9667b6e063b7cf5f5e63eed68b2126b0cc361698610dc5633ff3c42af93a558/detection) |
@@ -43,17 +47,25 @@ These are dated snapshots. Open a report for its current results.
 
 *Screenshots use fictional apps and sample paths.*
 
-## What's new in 0.9.1
+## What's new in 0.10.0
 
-**The installed apps list loads faster.** On the test PC, building the full list took **5.43 ms** at the median, down from **8.97 ms** in v0.9.0. Both releases exported the same 136 apps. [Full inventory timings and method](benchmarks/pro/inventory.md)
+**Keep my data** is now on by default in Leftover scan. You can review individual cache folders while leaving the app's main folder, settings and saves in place. Nothing is selected for you.
 
-Unlatch reads independent registry views in parallel, opens keys in bounded batches and reads common values into small stack buffers. Each refresh reads Windows again. Cleanup still checks hidden registrations and stops if it cannot verify the inventory.
+| Where | What changed |
+| --- | --- |
+| **Install monitor** | After **Compare now**, preview a CSV or JSON export. Names and versions are hidden by default. The report includes capture times, changes and gaps in coverage. |
+| **Explore → Startup** | See **Enabled**, **Disabled** or **Unknown** next to each entry. Open Windows Startup settings to make changes, then press **F5** to refresh. |
+| **Release history** | A [new scan check](tools/release-scans/README.md#sync-a-completed-manual-reanalysis) picks up a newer VirusTotal report for the same file as each version moves into history. |
+
+**Ten fixes** cover failed and canceled uninstalls, stale cleanup and signature results, incomplete registry readings, lost monitor comparisons, Arabic command search, Store search focus and refreshing Disk usage and Explore.
+
+[Earlier inventory benchmarks](benchmarks/pro/inventory.md) compare the full installed-app list in v0.9.0 and v0.9.1.
 
 ## Features introduced in 0.9.0
 
 **Preview an uninstall before running it.** Open an app's details and choose **Guided uninstall**. Unlatch estimates the locations and size it can see. Use **Review uninstaller** to inspect the command. Only **Run uninstaller** launches the vendor wizard. When the wizard finishes, review the remaining matches and open **Cleanup report** to see what changed.
 
-![A completed leftover scan with actions for reporting, protection and recovery](assets/leftovers.png)
+![Leftover scan keeps the app folder in place and offers a separate cache for review](assets/leftovers.png)
 
 | I want to… | In Unlatch |
 | --- | --- |
@@ -70,7 +82,7 @@ Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other too
 
 ## Scanning and app management
 
-**Want to keep your settings and saves?** Right-click an installed app and choose **Simulate cleanup**. Run **Simulate** to see what Unlatch can find before you start an uninstaller. After removal, enter the former name in **Deep scan**. Leave **Keep my data** on to limit eligible moves to recognized cache folders. Review each path before confirming. The ordinary **Leftover scan** still offers whole folders.
+**Want to keep your settings and saves?** Right-click an installed app and choose **Simulate cleanup** to review likely matches before running the uninstaller. After removal, leave **Keep my data** on in **Leftover scan** or **Deep scan**. In the regular scan, only direct `Cache`, `Code Cache`, `GPUCache` or `cache2` folders without signs of personal files can be selected. Review each path before confirming. Turn the option off only to consider moving whole app folders. Switching modes clears your selections. Registry keys have a separate review.
 
 ![Unlatch grid with application sizes, versions and publishers](assets/grid.png)
 
@@ -80,7 +92,7 @@ Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other too
 | Find old leftovers | **Orphan scan** finds candidates for manual inspection. Review possible shared data before choosing a folder. |
 | Recover a broken install | If reinstalling is impractical, select the registered app in **Deep scan**. Forced removal can quarantine an eligible dedicated per-user install folder when its uninstaller is missing. Review stale entries separately in **Windows tools**. |
 | Trace an installation | In **Install monitor**, choose a local folder and registry branch, start recording, then run the installer yourself. Stop recording and filter the timeline. |
-| Manage startup and extensions | **Explore** lists startup entries and Chrome, Edge, Brave and Firefox extensions. Use Windows Settings or the matching browser's manager to change them. |
+| Manage startup and extensions | **Explore** lists startup entries and Chrome, Edge, Brave and Firefox extensions. Unknown means Unlatch could not establish the Windows startup status. Use Windows Settings or the browser's manager to change entries. |
 | Find a program | Use **Explore → Hunter** and point at a window during the countdown. Browse a local directory for portable executable candidates, or check local WinGet, Chocolatey and Scoop records. |
 | Return to a queue | In **Batch uninstall**, save the ordered selection. Use **Load saved queue** after reopening Unlatch. Review the current commands. Optional quiet mode applies only to matching MSI product codes. |
 | Navigate faster | **Ctrl+K** searches pages and apps. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between list, compact and grid views. Select a bar in **Disk usage** for app details. |
@@ -90,9 +102,9 @@ Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other too
 
 ![Deep scan preview and review-only locations](assets/deep.png)
 
-![Explore tools for startup, extensions, packages and window identification](assets/explore.png)
+![Explore shows enabled and disabled startup entries and a shortcut to Windows Startup settings](assets/explore.png)
 
-![Install monitor with live recording and snapshots](assets/monitor.png)
+![Install monitor comparison with CSV and JSON export controls](assets/monitor.png)
 
 </details>
 
@@ -144,6 +156,8 @@ Update checks are off by default. **Check now** or an optional check on startup 
 
 ### Inventory exports and command line
 
+**Install monitor** exports a before-and-after snapshot comparison. Choose **Export CSV** or **Export JSON**, review the preview, then save to a new local file. Each source shows whether both readings were complete. A gap can hide changes. Enabling names may expose private information, so review the file before sharing. The live event timeline is separate.
+
 Export desktop registrations from **Settings** to a new CSV or JSON file. Exports include the app name, publisher, version, installation date, reported size, scope and registry view. Review the app names before sharing. The command line also supports read-only leftover scans, whose output can contain personal paths.
 
 ```powershell
@@ -179,24 +193,24 @@ In one name-only test, **both products found the two target AppData folders and 
 
 Separately, the Unlatch recovery test found **24 of 24** target folders across 12 synthetic apps. It left all 48 neighboring folders alone and restored 48 files byte-for-byte. This small, controlled test does not establish how either product will handle every real installation. [See the fixture, results and instructions](benchmarks/accuracy/README.md).
 
-## Unlatch 0.9.1 vs Revo Uninstaller Pro 5.5.6
+## Unlatch 0.10.0 vs Revo Uninstaller Pro 5.5.6
 
-On 29 December 2026 we timed six paired launches on one Windows 11 PC, alternating which app ran first. The median interval between the first and last common registry key opens was **6.09 ms for Unlatch** and **5.83 ms for Revo Pro**.
+On 30 December 2026 we timed six paired launches on one Windows 11 PC, alternating which app ran first. Median startup was **147.71 ms for Unlatch** and **1,575.59 ms for Revo Pro**. The median interval between the first and last common registry key opens was **17.52 ms for Unlatch** and **7.32 ms for Revo Pro**.
 
 ![Six paired launches on one Windows 11 PC, Unlatch in green and Revo Pro in red](assets/pro.svg)
 
-| Median | Unlatch 0.9.1 | Revo Pro 5.5.6 trial | Pairs |
+| Median | Unlatch 0.10.0 | Revo Pro 5.5.6 trial | Pairs |
 | --- | ---: | ---: | ---: |
-| Startup to a responsive window | **84.52 ms** | 1,379.35 ms | 6 |
-| Working set at five seconds | **25.20 MiB** | 41.44 MiB | 6 |
-| Private commit at five seconds | **7.85 MiB** | 11.88 MiB | 6 |
-| Share of system CPU over the first five seconds | **0.205%** | 1.172% | 6 |
-| Launch to last common registry entry | **32.23 ms** | 1,063.86 ms | 6 |
-| First to last common entry | 6.09 ms | **5.83 ms** | 6 |
+| Startup to a responsive window | **147.71 ms** | 1,575.59 ms | 6 |
+| Working set at five seconds | **29.64 MiB** | 41.65 MiB | 6 |
+| Private commit at five seconds | **8.72 MiB** | 11.58 MiB | 6 |
+| Share of system CPU over the first five seconds | **0.215%** | 1.230% | 6 |
+| Launch to last common registry entry | **66.00 ms** | 1,197.53 ms | 6 |
+| First to last common entry | 17.52 ms | **7.32 ms** | 6 |
 
-Both apps opened all 297 indexed uninstall entries in every measured run. The last two rows track the first open of each entry. Reading metadata and displaying the full list can take longer. Neither row measures leftover detection. Results vary with installed software, cache state, background activity and Revo Pro's trial startup behavior.
+Both apps opened all 287 indexed uninstall entries in every measured run. The last two rows track the first open of each entry. Reading metadata and displaying the full list can take longer. Neither row measures leftover detection. Results vary with installed software, cache state, background activity and Revo Pro's trial startup behavior.
 
-[Method, collector and raw results](benchmarks/pro/README.md) · [Previous v0.9.0 run](https://github.com/MoncefAfif/Unlatch/tree/v0.9.0/benchmarks/pro)
+[Method, collector and raw results](benchmarks/pro/README.md) · [Previous v0.9.1 run](https://github.com/MoncefAfif/Unlatch/tree/v0.9.1/benchmarks/pro)
 
 ## Previous comparison with Revo Free
 
@@ -315,7 +329,7 @@ Tests exercise command parsing, a harmless launch of the test executable, read-o
 
 `cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.9.1 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.10.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 

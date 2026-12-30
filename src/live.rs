@@ -272,20 +272,33 @@ fn watch_folder(path: &Path, log: &Log) {
         log.push(format!("Folder watch stopped. {e}"));
     }
 }
-type State = BTreeMap<String, String>;
+// None means the key was enumerated but its timestamp could not be read.
+// Presence is still known, so don't invent a removal or suppress other keys.
+type State = BTreeMap<String, Option<String>>;
 fn diff(before: &State, after: &State, mut send: impl FnMut(String)) {
     for (id, name) in after {
-        match before.get(id) {
-            None => send(format!("Added   {name}")),
-            Some(old) if old != name => send(format!("Changed   {old} → {name}")),
+        match (before.get(id), name) {
+            (None, name) => send(format!("Added   {}", name.as_ref().unwrap_or(id))),
+            (Some(Some(old)), Some(new)) if old != new => send(format!("Changed   {old} → {new}")),
             _ => {}
         }
     }
     for (id, name) in before {
         if !after.contains_key(id) {
-            send(format!("Removed   {name}"));
+            send(format!("Removed   {}", name.as_ref().unwrap_or(id)));
         }
     }
+}
+fn retain_stamps(current: &mut State, previous: Option<&State>) -> bool {
+    let mut incomplete = false;
+    for (id, reading) in current {
+        if reading.is_none() {
+            incomplete = true;
+            // Compare the next readable timestamp with the last known one.
+            *reading = previous.and_then(|p| p.get(id)).cloned().flatten();
+        }
+    }
+    incomplete
 }
 fn programs() -> Option<State> {
     let (apps, warnings) = inventory::list_with_warnings().ok()?;
@@ -294,7 +307,7 @@ fn programs() -> Option<State> {
     }
     Some(
         apps.into_iter()
-            .map(|p| (p.id, format!("{}  {}", p.name, p.version)))
+            .map(|p| (p.id, Some(format!("{}  {}", p.name, p.version))))
             .collect(),
     )
 }
@@ -392,7 +405,7 @@ fn registry(branch: &str) -> Option<State> {
             Err(_) => return None,
         };
         let name = format!(r"{label}\{branch}");
-        state.insert(name.clone(), name.clone());
+        state.insert(name.clone(), Some(name.clone()));
         for entry in key.enum_keys() {
             if state.len() > 4096 {
                 return None;
@@ -404,11 +417,8 @@ fn registry(branch: &str) -> Option<State> {
                 .and_then(|k| k.query_info())
                 .ok()
                 .map(|m| m.last_write_time);
-            let desc = if let Some(t) = stamp {
-                format!("{}   [{:x}{:08x}]", name, t.dwHighDateTime, t.dwLowDateTime)
-            } else {
-                name.clone()
-            };
+            let desc = stamp
+                .map(|t| format!("{}   [{:x}{:08x}]", name, t.dwHighDateTime, t.dwLowDateTime));
             state.insert(name, desc);
         }
     }
@@ -437,7 +447,18 @@ fn watch_registry(branch: String, log: Log) {
     let mut warned = false;
     while !log.stopped() {
         let start = Instant::now();
-        let current = registry(&branch);
+        let mut current = registry(&branch);
+        let gap = current
+            .as_mut()
+            .is_some_and(|state| retain_stamps(state, prev.as_ref()));
+        // A gap remains relevant even when the next poll succeeds.
+        partial |= gap;
+        if gap && !warned {
+            log.push(
+                "Some registry or app data is unavailable. Incomplete comparisons skipped.".into(),
+            );
+            warned = true;
+        }
         let next = programs();
         log.update(|s| s.sample(current.is_some(), next.is_some(), watches.len(), partial));
         for (old, new) in [(&prev, &current), (&apps, &next)] {
@@ -716,15 +737,46 @@ mod tests {
     #[test]
     fn timeline_matches_updates_by_registration() {
         let mut a = State::new();
-        a.insert("p".into(), "old".into());
+        a.insert("p".into(), Some("old".into()));
         let mut b = a.clone();
-        b.insert("p".into(), "new".into());
+        b.insert("p".into(), Some("new".into()));
         let mut events = vec![];
         diff(&a, &b, |s| events.push(s));
         assert_eq!(events, ["Changed   old → new"]);
         assert!(branch_valid(r"Software\Example"));
         assert!(!branch_valid(r"Software\..\System"));
         assert!(!branch_valid("SYSTEM"));
+    }
+    #[test]
+    fn missing_timestamps_do_not_invent_changes_or_mask_other_keys() {
+        let known = |stamp: &str| Some(stamp.to_string());
+        let a = State::from([("key".into(), known("1010")), ("other".into(), known("1"))]);
+        let mut b = State::from([("key".into(), None), ("other".into(), known("2"))]);
+        let mut lines = Vec::new();
+        diff(&a, &b, |line| lines.push(line));
+        assert_eq!(lines, ["Changed   1 → 2"]);
+        assert!(retain_stamps(&mut b, Some(&a)));
+        lines.clear();
+        diff(&a, &b, |line| lines.push(line));
+        let mut c = b.clone();
+        c.insert("key".into(), known("1010"));
+        assert!(!retain_stamps(&mut c, Some(&b)));
+        diff(&b, &c, |line| lines.push(line));
+        assert_eq!(lines, ["Changed   1 → 2"]);
+        c.insert("key".into(), known("2020"));
+        diff(&b, &c, |line| lines.push(line));
+        assert_eq!(lines.last().unwrap(), "Changed   1010 → 2020");
+    }
+    #[test]
+    fn initially_unreadable_stamps_need_a_first_reading_before_comparison() {
+        let mut unknown = State::from([("key".into(), None)]);
+        assert!(retain_stamps(&mut unknown, None));
+        let known = State::from([("key".into(), Some("stamp".into()))]);
+        let mut lines = Vec::new();
+        diff(&State::new(), &unknown, |line| lines.push(line));
+        diff(&unknown, &known, |line| lines.push(line));
+        diff(&unknown, &State::new(), |line| lines.push(line));
+        assert_eq!(lines, ["Added   key", "Removed   key"]);
     }
     #[test]
     fn timeline_has_bounded_memory() {

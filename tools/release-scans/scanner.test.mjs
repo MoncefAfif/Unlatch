@@ -54,6 +54,90 @@ function fixture() {
     check:(i=0) => run(storage,github,vt,now+i*tick) }
 }
 
+test('a manual sync uses the verified hash once and accepts later detections too', async () => {
+  const f = fixture()
+  f.vt.report = f.report
+  await f.check()
+  let reads = 0
+  f.vt.lookup = async hash => { assert.equal(hash, f.hash); reads++; return f.vt.report }
+  f.stable.body = '<!-- unlatch:sync-scan ' + ORIGINAL + ' 1 -->'
+  assert.equal(await f.check(1), 'idle')
+  f.stable.body = 'Release notes\r\n<!-- unlatch:sync-scan ' + f.hash + ' 1 -->\r\n'
+  f.vt.report = { ...f.report, date:f.report.date + 60, total:63, malicious:0, suspicious:0, vendors:[] }
+  assert.equal(await f.check(2), 'synced')
+  assert.match(f.github.text, /0\/63 flagged/)
+  assert.doesNotMatch(f.github.text, /!WARNING/)
+  assert.equal(await f.check(3), 'idle')
+  assert.equal(reads, 1)
+  f.stable.body = '<!-- unlatch:sync-scan ' + f.hash + ' 2 -->'
+  f.vt.report = { ...f.report, date:f.report.date + 120 }
+  await f.check(4)
+  assert.match(f.github.text, /2 of 70 reporting engines/)
+  assert.equal(reads, 2)
+  assert.equal(f.vt.uploads, 0)
+})
+
+test('a stable handover checks the old file and keeps the refreshed row in later publications', async () => {
+  const f = fixture()
+  f.vt.report = f.report
+  await f.check()
+  let previousReads = 0
+  f.vt.lookup = async hash => {
+    if (hash !== f.hash) return { ...f.report, hash }
+    previousReads++
+    return { ...f.report, date:f.report.date + 30, total:63, malicious:0, suspicious:0, vendors:[] }
+  }
+  f.github.latest = f.release(9, 'v0.6.0')
+  f.releases.unshift(f.github.latest)
+  await f.check(1)
+  f.releases.push(f.release(10, 'v0.7.0-rc.1', true))
+  await f.check(2)
+  const [main, history] = f.github.text.split('<!-- unlatch:scan-history -->')
+  assert.match(main, /v0\.6\.0 \(2\/70 flagged\)/)
+  assert.match(history, /v0\.5\.0.*0\/63 flagged/)
+  assert.equal(previousReads, 1)
+  assert.equal(f.vt.uploads, 0)
+})
+
+test('older, unchanged or invalid manual reports cannot clear the existing warning', async () => {
+  for (const kind of ['older', 'same', 'empty', 'different', 'unavailable', 'future']) {
+    const f = fixture()
+    f.vt.report = f.report
+    await f.check()
+    const original = f.github.text
+    f.stable.body = '<!-- unlatch:sync-scan ' + f.hash + ' 1 -->'
+    const fresh = { ...f.report, date:f.report.date + 60, malicious:0, suspicious:0, vendors:[] }
+    f.vt.report = {
+      older:{ ...fresh, date:f.report.date - 1 }, same:{ ...fresh, date:f.report.date },
+      empty:{ ...fresh, total:0 }, different:{ ...fresh, hash:ORIGINAL },
+      unavailable:null, future:{ ...fresh, date:f.report.date + 3600 },
+    }[kind]
+    if (['older','same'].includes(kind)) await f.check(1)
+    else await assert.rejects(f.check(1), /deferred/)
+    assert.equal(f.github.text, original)
+    assert.equal(f.vt.uploads, 0)
+    assert.equal(await f.check(2), 'idle')
+  }
+})
+
+test('a transient sync failure retries with backoff, a write conflict reuses the new result', async () => {
+  const f = fixture()
+  f.vt.report = f.report
+  await f.check()
+  f.stable.body = '<!-- unlatch:sync-scan ' + f.hash + ' 1 -->'
+  f.vt.lookup = async () => { throw new Error('VirusTotal returned HTTP 429') }
+  await assert.rejects(f.check(1), /429/)
+  assert.equal(await f.check(2), 'idle')
+  const write = f.github.write
+  f.vt.lookup = async () => ({ ...f.report, date:f.report.date + 60, total:72 })
+  f.github.write = async () => { throw new Error('conflict') }
+  await assert.rejects(f.check(3), /conflict/)
+  f.github.write = write
+  f.vt.lookup = async () => assert.fail('duplicate lookup')
+  await f.check(4)
+  assert.match(f.github.text, /2 of 72 reporting engines/)
+})
+
 test('publish pending then verified counts, never re-upload on an idle tick', async () => {
   const f=fixture()
   assert.equal(await f.check(),'pending')

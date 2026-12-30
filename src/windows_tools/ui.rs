@@ -95,6 +95,15 @@ enum Outcome {
 }
 
 #[derive(Default)]
+enum SignatureState {
+    #[default]
+    Unchecked,
+    Checking,
+    Checked(Signature),
+    Failed,
+}
+
+#[derive(Default)]
 pub(crate) struct WindowsTools {
     pane: Pane,
     task: Option<Receiver<Result<Outcome, String>>>,
@@ -103,7 +112,7 @@ pub(crate) struct WindowsTools {
     query: String,
     report: Option<Report>,
     inspected: Option<Program>,
-    signature: Option<Signature>,
+    signature: SignatureState,
     return_to: Option<Program>,
     point: Option<String>,
 }
@@ -114,6 +123,41 @@ fn text(ui: &mut Ui, line: &str) {
             .wrap()
             .selectable(true),
     );
+}
+
+#[cfg(all(test, not(feature = "preview")))]
+impl WindowsTools {
+    pub(crate) fn sample_store(&mut self) {
+        self.store = Some(vec![Package {
+            name: "Sample".into(),
+            full: "Sample_1.0.0.0_x64__Example".into(),
+            family: "Sample_Example".into(),
+            version: "1.0.0.0".into(),
+        }]);
+    }
+}
+
+#[test]
+fn interface_failed_signature_recheck_clears_the_previous_badge() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.task = None;
+    let program = Program {
+        id: "example".into(),
+        name: "Example".into(),
+        ..Default::default()
+    };
+    app.nav.verified.insert(program.id.clone(), true);
+    // Substitute a controlled reply for the Windows signature task.
+    let (tx, rx) = mpsc::channel();
+    app.win.task = Some(rx);
+    app.inspect_program(&ctx, program.clone());
+    assert!(!app.nav.verified.contains_key(&program.id));
+    tx.send(Err("The registration changed.".into())).unwrap();
+    app.windows_receive(&ctx);
+    assert!(matches!(app.dialog, Some(Dialog::Error(_))));
+    assert!(matches!(app.win.signature, SignatureState::Failed));
+    assert!(!app.nav.verified.contains_key(&program.id));
 }
 
 impl App {
@@ -150,7 +194,12 @@ impl App {
         };
         self.win.task = None;
         match result {
-            Err(e) => self.dialog = Some(Dialog::Error(e)),
+            Err(e) => {
+                if matches!(self.win.signature, SignatureState::Checking) {
+                    self.win.signature = SignatureState::Failed;
+                }
+                self.dialog = Some(Dialog::Error(e));
+            }
             Ok(out) => self.windows_result(ctx, out),
         }
     }
@@ -169,7 +218,7 @@ impl App {
                         .verified
                         .insert(app.id.clone(), sig.status == "Valid");
                 }
-                self.win.signature = Some(sig);
+                self.win.signature = SignatureState::Checked(sig);
             }
             Outcome::Point(label) => {
                 self.win.point = Some(label);
@@ -190,7 +239,7 @@ impl App {
             Outcome::Repaired(report) | Outcome::Restored(report) => {
                 self.win.report = Some(report);
                 self.win.inspected = None;
-                self.win.signature = None;
+                self.win.signature = SignatureState::Unchecked;
                 self.scan_stale = self.scan.is_some();
                 self.start(ctx, Job::Refresh);
                 self.notice = Some("Registration updated. The encrypted backup was kept.".into());
@@ -232,19 +281,20 @@ impl App {
 
     pub(crate) fn inspect_program(&mut self, ctx: &Context, app: Program) {
         self.windows_open(Pane::Inspect);
+        self.nav.verified.remove(&app.id);
         self.win.inspected = Some(app.clone());
-        self.win.signature = None;
+        self.win.signature = SignatureState::Checking;
         self.windows_start(ctx, move || windows::signature(&app).map(Outcome::Checked));
     }
 
     pub(crate) fn dropped_executable(&mut self, ctx: &Context, path: PathBuf) {
         self.windows_open(Pane::Inspect);
         self.win.inspected = None;
-        self.win.signature = None;
+        self.win.signature = SignatureState::Unchecked;
         self.windows_start(ctx, move || paths::identify(&path).map(Outcome::Identified));
     }
 
-    pub(crate) fn windows_page(&mut self, ctx: &Context, ui: &mut Ui) {
+    pub(crate) fn windows_page(&mut self, ctx: &Context, ui: &mut Ui, focus: bool) {
         ui.horizontal_wrapped(|ui| {
             for (pane, label) in [
                 (Pane::Store, "Store apps"),
@@ -279,7 +329,7 @@ impl App {
                     return;
                 }
                 match self.win.pane {
-                    Pane::Store => self.store_page(ctx, ui),
+                    Pane::Store => self.store_page(ctx, ui, focus),
                     Pane::Broken => self.registrations_page(ctx, ui),
                     Pane::Point => self.point_page(ui),
                     Pane::Inspect => self.inspect_page(ctx, ui),
@@ -327,7 +377,7 @@ impl App {
         });
     }
 
-    fn store_page(&mut self, ctx: &Context, ui: &mut Ui) {
+    fn store_page(&mut self, ctx: &Context, ui: &mut Ui, focus: bool) {
         #[cfg(feature = "preview")]
         self.win.store.get_or_insert_with(|| {
             [
@@ -355,7 +405,7 @@ impl App {
         let Some(apps) = &self.win.store else { return };
         ui.add_space(8.);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
-        search_input(ui, rect, &mut self.win.query, "Search Store apps", false);
+        search_input(ui, rect, &mut self.win.query, "Search Store apps", focus);
         let query = self.win.query.trim().to_lowercase();
         let mut lock = None;
         let mut count = 0;
@@ -478,11 +528,13 @@ impl App {
                     note(ui,"This signature covers Windows Installer only. It does not verify the installed product.");
                 }
             }
-            if let Some(sig)=&self.win.signature{
+            if let SignatureState::Checked(sig)=&self.win.signature{
                 let color=if sig.status=="Valid"{green()}else{danger()};
                 ui.colored_label(color,&sig.status);
                 if !sig.publisher.is_empty(){text(ui,&sig.publisher)}
                 note(ui,"A valid signature does not guarantee that the file is safe.");
+            } else if matches!(self.win.signature, SignatureState::Failed) {
+                ui.colored_label(danger(), tr("Could not verify the signature. Try again."));
             }
             ui.add_space(12.);
             ui.horizontal_wrapped(|ui|{

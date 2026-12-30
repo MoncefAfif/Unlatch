@@ -11,6 +11,10 @@ mod review;
 
 impl App {
     pub(super) fn draw(&mut self, ctx: &Context) {
+        if self.deep.receive() {
+            self.scan_stale = self.scan.is_some();
+            self.selected.fill(false);
+        }
         let busy = self.task.is_some() || self.windows_busy() || self.deep.is_busy();
         self.hotkeys(ctx, !busy && self.dialog.is_none());
         let shortcuts = !busy && self.dialog.is_none() && !self.nav.open;
@@ -70,7 +74,7 @@ impl App {
                     Page::Recovery => self.recovery(ui, focus),
                     Page::History => self.activity(ui, focus),
                     Page::Dashboard => self.dashboard(ui, ctx),
-                    Page::Windows => self.windows_page(ctx, ui),
+                    Page::Windows => self.windows_page(ctx, ui, focus),
                     Page::Monitor => self.monitor_page(ui),
                     Page::Settings => self.settings_page(ui),
                     Page::Deep => {
@@ -150,8 +154,9 @@ impl App {
             Page::History => Job::History,
             Page::Windows => return self.windows_refresh(ctx),
             Page::Dashboard => Job::RecoveryTool(crate::recovery_tools::Action::Dashboard),
-            Page::Monitor => Job::Extra(crate::extras::Action::SnapshotLoad),
-            Page::Settings | Page::Deep | Page::Discover => return,
+            Page::Monitor => Job::Extra(self.extras.monitor_refresh()),
+            Page::Discover => return self.discovery.refresh(ctx, &self.catalog.apps),
+            Page::Settings | Page::Deep => return,
             Page::Leftovers => {
                 if self.target.trim().is_empty() {
                     return;
@@ -281,7 +286,7 @@ impl App {
                     Page::Recovery | Page::History | Page::Dashboard | Page::Monitor
                 ) || (page == Page::Leftovers && self.scan_stale)
                 {
-                    self.refresh(ui.ctx());
+                    self.refresh_on_navigation(ui.ctx());
                 }
             }
         }

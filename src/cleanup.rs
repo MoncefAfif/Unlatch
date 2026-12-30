@@ -30,12 +30,23 @@ use windows_sys::Win32::{
     UI::Shell::{CSIDL_APPDATA, CSIDL_LOCAL_APPDATA, SHGetFolderPathW},
 };
 
+pub(crate) const CACHES: &[&str] = &["Cache", "Code Cache", "GPUCache", "cache2"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum FolderMode {
+    #[default]
+    KeepData,
+    Whole,
+}
+
 #[derive(Clone, Debug)]
 pub struct Finding {
     pub path: PathBuf,
     pub reason: String,
     pub bytes: u64,
     pub preview: crate::recovery_tools::Preview,
+    // Direct children only, never counted as additional whole folders.
+    pub(crate) caches: Vec<Finding>,
     identity: Identity,
     fingerprint: [u8; 32],
 }
@@ -133,9 +144,25 @@ pub fn sample_finding() -> Finding {
         reason: "Matches application name".into(),
         bytes: sample.bytes,
         preview: crate::recovery_tools::Preview::sample(),
+        caches: vec![],
         identity: sample.identity,
         fingerprint: [0; 32],
     }
+}
+
+#[cfg(feature = "preview")]
+pub(crate) fn sample_with_cache() -> Finding {
+    let mut parent = sample_finding();
+    let mut cache = parent.clone();
+    cache.path.push("Cache");
+    cache.reason = "Direct cache inside a matching app folder".into();
+    cache.bytes = 36 * 1024 * 1024;
+    cache.preview = Default::default();
+    cache
+        .preview
+        .observe(Path::new("render-tiles.bin"), false, cache.bytes);
+    parent.caches.push(cache);
+    parent
 }
 
 pub fn scan_with_warnings(app: &Program) -> Result<(Vec<Finding>, Vec<String>), String> {
@@ -157,6 +184,20 @@ pub fn quarantine(app: &Program, finding: &Finding) -> Result<Backup, String> {
     crate::exclusions::check(prefs.excludes_path(&finding.path) || prefs.protected(app))?;
     Roots::current()
         .and_then(|roots| roots.quarantine(app, finding))
+        .map_err(|e| e.to_string())
+}
+
+/// The ordinary scan never moves a Programs folder. Check the selected scope
+/// again at execution time, independently of the view and its selection.
+pub(crate) fn move_leftover(
+    app: &Program,
+    finding: &Finding,
+    mode: FolderMode,
+) -> Result<Backup, String> {
+    let prefs = crate::exclusions::current()?;
+    crate::exclusions::check(prefs.excludes_path(&finding.path) || prefs.protected(app))?;
+    Roots::current()
+        .and_then(|roots| roots.move_leftover(app, finding, mode))
         .map_err(|e| e.to_string())
 }
 
@@ -394,9 +435,7 @@ impl Roots {
             // silently introduce a "." segment or ambiguous trailing slash.
             if extended
                 && let Some(leaf) = path.file_name().and_then(|name| name.to_str())
-                && ["Cache", "Code Cache", "GPUCache", "cache2"]
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(leaf))
+                && CACHES.iter().any(|name| name.eq_ignore_ascii_case(leaf))
                 && valid.join(leaf).as_os_str() == path.as_os_str()
             {
                 return Ok("Direct cache inside a matching app folder");
@@ -425,6 +464,7 @@ impl Roots {
             reason: reason.to_owned(),
             bytes: tree.bytes,
             preview,
+            caches: vec![],
             identity,
             fingerprint: tree.fingerprint,
         })
@@ -438,22 +478,64 @@ impl Roots {
             warnings
                 .push("Skipped AppData. The app name is shared or unsafe as a folder name.".into());
         }
-        for (path, reason) in candidates {
-            let mut preview = crate::recovery_tools::Preview::default();
-            match inspect(&path, &mut preview) {
-                Ok((identity, tree)) => result.push(Finding {
-                    path,
-                    reason: reason.into(),
-                    bytes: tree.bytes,
-                    preview,
-                    identity,
-                    fingerprint: tree.fingerprint,
-                }),
+        for (path, _) in candidates {
+            match self.review(app, &path) {
+                Ok(mut whole) => {
+                    for name in CACHES {
+                        let child = path.join(name);
+                        match self.review(app, &child) {
+                            Ok(cache) => whole.caches.push(cache),
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                            Err(e) => warnings.push(format!("Skipped {}. {e}", child.display())),
+                        }
+                    }
+                    result.push(whole);
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 Err(e) => warnings.push(format!("Skipped {}. {e}", path.display())),
             }
         }
         (result, warnings)
+    }
+
+    fn move_leftover(
+        &self,
+        app: &Program,
+        finding: &Finding,
+        mode: FolderMode,
+    ) -> io::Result<Backup> {
+        let path = &finding.path;
+        match mode {
+            FolderMode::Whole => {
+                self.validate(&app.name, &app.publisher, path, false)?;
+            }
+            FolderMode::KeepData => {
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| io::Error::other("Missing app folder."))?;
+                self.validate(&app.name, &app.publisher, parent, false)?;
+                if !CACHES
+                    .iter()
+                    .any(|name| parent.join(name).as_os_str() == path.as_os_str())
+                {
+                    return Err(io::Error::other(
+                        "Keep my data allows direct cache folders only.",
+                    ));
+                }
+                let current = self.review(app, path)?;
+                if current.preview.personal_data() || finding.preview.personal_data() {
+                    return Err(io::Error::other(
+                        "Possible personal data. The cache was kept.",
+                    ));
+                }
+                if current.identity != finding.identity
+                    || current.fingerprint != finding.fingerprint
+                {
+                    return Err(io::Error::other("The cache changed. Scan again."));
+                }
+            }
+        }
+        self.quarantine(app, finding)
     }
 
     fn vault(&self) -> PathBuf {
@@ -1341,6 +1423,73 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_keep_data_moves_only_clean_direct_caches_and_restores_them() {
+        let (_temp, roots, app) = Fixture::new();
+        let base = roots.local.join(&app.name);
+        let cache = base.join("Code Cache");
+        let saves = base.join("GPUCache");
+        for path in [&cache, &saves, &base.join("Nested").join("Cache")] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("entry.bin"), b"cache").unwrap();
+        }
+        fs::write(saves.join("slot.sav"), b"game save").unwrap();
+        let parent = scan_clean(&roots, &app).remove(0);
+        assert_eq!(parent.caches.len(), 2);
+        let [clean, hinted] = parent.caches.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(clean.path, cache);
+        assert_eq!(hinted.path, saves);
+        assert!(hinted.preview.personal_data());
+        for disallowed in [&parent, hinted] {
+            assert!(
+                roots
+                    .move_leftover(&app, disallowed, FolderMode::KeepData)
+                    .is_err()
+            );
+        }
+        assert!(roots.move_leftover(&app, clean, FolderMode::Whole).is_err());
+        assert!(!roots.vault().exists());
+        let backup = roots
+            .move_leftover(&app, clean, FolderMode::KeepData)
+            .unwrap();
+        assert!(!cache.exists());
+        assert_eq!(fs::read(saves.join("slot.sav")).unwrap(), b"game save");
+        assert_eq!(fs::read(base.join("settings/data")).unwrap(), b"abc");
+        assert!(base.join("Nested/Cache/entry.bin").is_file());
+        roots.restore(&backup).unwrap();
+        assert_eq!(fs::read(cache.join("entry.bin")).unwrap(), b"cache");
+    }
+
+    #[test]
+    fn ordinary_keep_data_rechecks_cache_contents_before_moving() {
+        let (_temp, roots, app) = Fixture::new();
+        let path = roots
+            .roaming
+            .join(&app.publisher)
+            .join(&app.name)
+            .join("cache2");
+        fs::create_dir_all(&path).unwrap();
+        let mut found = scan_clean(&roots, &app);
+        let cache = found.pop().unwrap().caches.pop().unwrap();
+        assert_eq!(cache.path, path);
+        fs::write(path.join("settings.json"), b"user settings").unwrap();
+        assert!(
+            roots
+                .move_leftover(&app, &cache, FolderMode::KeepData)
+                .is_err()
+        );
+        fs::rename(path.join("settings.json"), path.join("unknown.bin")).unwrap();
+        assert!(
+            roots
+                .move_leftover(&app, &cache, FolderMode::KeepData)
+                .is_err()
+        );
+        assert!(path.join("unknown.bin").is_file());
+        assert!(!roots.vault().exists());
+    }
+
+    #[test]
     #[ignore = "Local timing benchmark using disposable 1 MiB folders"]
     fn bench_quarantine() {
         use std::time::Instant;
@@ -1446,7 +1595,9 @@ mod tests {
             assert!(before.blocked.is_none(), "{:?}", before.blocked);
             assert_eq!(before.found.len(), 2);
             fs::write(second.join("sample.txt"), b"changed since scan").unwrap();
-            let Done::Scanned(after, _, Some(_)) = run(Job::Move(app.clone(), before.found)) else {
+            let Done::Scanned(after, _, Some(_)) =
+                run(Job::Move(app.clone(), before.found, FolderMode::Whole))
+            else {
                 panic!()
             };
             assert_eq!(after.app.publisher, app.publisher);
@@ -1471,7 +1622,7 @@ mod tests {
             run(Job::ClearHistory);
             run(Job::Restore(recovery.folders[0].clone()));
             assert_eq!(fs::read(first.join("sample.txt")).unwrap(), b"original");
-            run(Job::Move(app, after.found));
+            run(Job::Move(app, after.found, FolderMode::Whole));
             let Done::Backups(mut recovery) = run(Job::Recovery) else {
                 panic!()
             };

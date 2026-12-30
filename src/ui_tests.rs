@@ -3,6 +3,54 @@
 use super::*;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 
+mod cleanup_flow;
+mod interface;
+mod monitor_checks;
+
+#[cfg(not(feature = "preview"))]
+#[test]
+#[ignore = "reads local disk usage and the Windows program list"]
+fn dashboard_refresh_replaces_the_old_catalog() {
+    let mut h = Harness::new();
+    h.app.page = Page::Dashboard;
+    h.app.catalog.apps[0].size_kb = 42;
+    h.app.catalog.search = "fixture".into();
+    h.app.catalog.filter();
+    h.app.refresh(&h.ctx);
+    let limit = Instant::now() + std::time::Duration::from_secs(30);
+    while h.app.task.is_some() {
+        h.app.receive(&h.ctx);
+        assert!(Instant::now() < limit);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.app.dialog.is_none());
+    assert!(
+        !h.app.catalog.apps.iter().any(|p| p.id == "fixture"),
+        "Disk usage still has the synthetic prior inventory"
+    );
+    assert_eq!(h.app.catalog.search, "fixture");
+    assert!(
+        h.app
+            .catalog
+            .rows
+            .iter()
+            .all(|&i| i < h.app.catalog.apps.len())
+    );
+}
+
+#[test]
+fn dashboard_read_failure_preserves_catalog_and_reports_the_failure() {
+    let mut h = Harness::new();
+    h.app.page = Page::Dashboard;
+    h.app.recovery_result(
+        &h.ctx,
+        recovery_tools::Outcome::DashboardFailed("Test read failed".into()),
+    );
+    assert_eq!(h.app.catalog.apps[0].id, "fixture");
+    assert_eq!(h.app.catalog.warnings, ["Test read failed"]);
+    assert!(matches!(h.app.dialog, Some(Dialog::Error(_))));
+}
+
 struct Harness {
     ctx: Context,
     app: App,
@@ -227,6 +275,7 @@ fn quarantine_delete_requires_separate_confirmation() {
 #[test]
 fn read_only_scan_disables_both_cleanup_actions() {
     let mut h = Harness::new();
+    h.app.folder_mode = cleanup::FolderMode::Whole;
     h.app.page = Page::Leftovers;
     h.app.target = "Alpine Studio".into();
     h.app.scan = Some(Report {
@@ -472,6 +521,7 @@ fn leftover_search_submits_with_enter_or_scan_button() {
 #[test]
 fn enter_on_a_scan_result_does_not_start_another_scan() {
     let mut h = Harness::new();
+    h.app.folder_mode = cleanup::FolderMode::Whole;
     h.app.page = Page::Leftovers;
     h.app.target = "Alpine Studio".into();
     h.app.scan = Some(Report {
@@ -492,6 +542,7 @@ fn enter_on_a_scan_result_does_not_start_another_scan() {
     h.key(egui::Key::Tab); // Cleanup report
     h.key(egui::Key::Tab); // Open Recovery
     h.key(egui::Key::Tab); // Report a bug
+    h.key(egui::Key::Tab); // Keep my data
     h.key(egui::Key::Tab); // First folder
     h.key(egui::Key::Enter);
     assert_eq!(h.app.selected, [true]);
@@ -724,4 +775,5 @@ fn guided_preview_requires_a_fresh_explicit_uninstall_decision() {
     assert!(h.app.baseline.is_some() && h.app.task.is_none());
     h.click_label("Cancel");
     assert!(h.app.dialog.is_none() && h.app.task.is_none() && h.app.flow.pending.is_empty());
+    assert!(h.app.baseline.is_none());
 }

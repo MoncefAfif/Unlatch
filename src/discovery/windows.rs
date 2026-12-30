@@ -1,4 +1,4 @@
-use super::{Row, Scan, base, paths, safe_text};
+use super::{Row, Scan, StartupStatus, base, paths, safe_text};
 use crate::{cleanup, inventory::Program, model::human_bytes};
 use std::{
     collections::HashSet,
@@ -30,7 +30,7 @@ use winreg::{
     RegKey,
     enums::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-        REG_EXPAND_SZ, REG_SZ,
+        REG_BINARY, REG_EXPAND_SZ, REG_SZ,
     },
 };
 
@@ -62,6 +62,32 @@ fn startup_exe(command: &str) -> Option<&str> {
     (safe_text(token) && token.to_ascii_lowercase().ends_with(".exe")).then_some(token)
 }
 
+// Windows stores Task Manager's approval metadata in the native registry
+// view, including Run32 for 32-bit machine entries. The payload is not a
+// documented contract, so only classify known records and never write them.
+fn approvals(root: &RegKey, source: &str) -> Option<RegKey> {
+    let path =
+        format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{source}");
+    root.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY)
+        .ok()
+}
+
+fn startup_status(key: Option<&RegKey>, name: &str) -> StartupStatus {
+    let value = key.and_then(|key| key.get_raw_value(name).ok());
+    approval_status(value.as_ref())
+}
+
+fn approval_status(value: Option<&winreg::RegValue>) -> StartupStatus {
+    let Some(record) = value.filter(|v| v.vtype == REG_BINARY && v.bytes.len() == 12) else {
+        return StartupStatus::Unknown;
+    };
+    match record.bytes[..4] {
+        [2 | 6, 0, 0, 0] => StartupStatus::Enabled,
+        [3 | 7, 0, 0, 0] => StartupStatus::Disabled,
+        _ => StartupStatus::Unknown,
+    }
+}
+
 pub(super) fn startup(scan: &mut Scan, apps: &[Program]) {
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     for (hive, view, label) in [
@@ -77,11 +103,18 @@ pub(super) fn startup(scan: &mut Scan, apps: &[Program]) {
             "HKLM  ·  Run  ·  32-bit",
         ),
     ] {
-        let Some(key) =
-            scan.optional(RegKey::predef(hive).open_subkey_with_flags(RUN, KEY_READ | view))
-        else {
+        let root = RegKey::predef(hive);
+        let Some(key) = scan.optional(root.open_subkey_with_flags(RUN, KEY_READ | view)) else {
             continue;
         };
+        let status = approvals(
+            &root,
+            if view == KEY_WOW64_32KEY {
+                "Run32"
+            } else {
+                "Run"
+            },
+        );
         for value in key.enum_values() {
             if !scan.next() {
                 return;
@@ -111,6 +144,7 @@ pub(super) fn startup(scan: &mut Scan, apps: &[Program]) {
                 .flatten()
                 .map(|p| p.id);
             scan.push(Row {
+                startup: Some(startup_status(status.as_ref(), &name)),
                 title: name,
                 source: label.into(),
                 detail: path.into(),
@@ -119,12 +153,17 @@ pub(super) fn startup(scan: &mut Scan, apps: &[Program]) {
             });
         }
     }
-    for (env, scope) in [("APPDATA", "User"), ("ProgramData", "All users")] {
+    for (env, scope, hive) in [
+        ("APPDATA", "User", HKEY_CURRENT_USER),
+        ("ProgramData", "All users", HKEY_LOCAL_MACHINE),
+    ] {
         let Some(root) = base(env) else { continue };
         let startup = root.join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+        let status = approvals(&RegKey::predef(hive), "StartupFolder");
         for entry in scan.entries(&startup) {
             if !entry.dir && !entry.name.eq_ignore_ascii_case("desktop.ini") {
                 scan.push(Row {
+                    startup: Some(startup_status(status.as_ref(), &entry.name)),
                     title: entry.name,
                     source: format!("Startup  ·  {scope}"),
                     detail: startup.display().to_string(),
@@ -379,6 +418,7 @@ pub(super) fn hunter(scan: &mut Scan, apps: &[Program]) -> Result<(), String> {
         detail: detail.clone(),
         app_id,
         copy: Some(("Copy path", detail)),
+        ..Default::default()
     });
     Ok(())
 }
@@ -434,6 +474,37 @@ mod tests {
             fixture
         );
         assert_eq!(scan.report.skipped, 1);
+    }
+
+    #[test]
+    fn interface_startup_status_requires_a_known_windows_record() {
+        assert_eq!(startup_status(None, "No record"), StartupStatus::Unknown);
+        let mut record = winreg::RegValue {
+            vtype: REG_BINARY,
+            bytes: vec![0; 12],
+        };
+        for (code, expected) in [
+            (2, StartupStatus::Enabled),
+            (6, StartupStatus::Enabled),
+            (3, StartupStatus::Disabled),
+            (7, StartupStatus::Disabled),
+            (0, StartupStatus::Unknown),
+            (8, StartupStatus::Unknown),
+        ] {
+            record.bytes[0] = code;
+            assert_eq!(approval_status(Some(&record)), expected);
+        }
+        record.bytes[0] = 3;
+        record.bytes[11] = 1;
+        assert_eq!(approval_status(Some(&record)), StartupStatus::Disabled);
+        record.bytes[1] = 1;
+        assert_eq!(approval_status(Some(&record)), StartupStatus::Unknown);
+        record.bytes[1] = 0;
+        record.vtype = REG_SZ;
+        assert_eq!(approval_status(Some(&record)), StartupStatus::Unknown);
+        record.vtype = REG_BINARY;
+        record.bytes.truncate(4);
+        assert_eq!(approval_status(Some(&record)), StartupStatus::Unknown);
     }
 
     #[test]

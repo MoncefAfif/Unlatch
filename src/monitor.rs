@@ -4,6 +4,7 @@
 use crate::{cleanup, history, inventory, style::*};
 use egui::{CollapsingHeader, Label, RichText, Ui};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -16,6 +17,9 @@ use windows_sys::Win32::{
     UI::Shell::{CSIDL_APPDATA, CSIDL_LOCAL_APPDATA},
 };
 use winreg::{RegKey, enums::*};
+
+mod export;
+pub(crate) use export::{Format, Preview};
 
 const FILE: &str = "snapshot.dat";
 const LIMIT: usize = 4096;
@@ -207,9 +211,11 @@ impl Snapshot {
         }
         Ok(snapshot)
     }
-    fn load() -> Result<Option<Self>, String> {
+    fn load() -> Result<Option<(Self, [u8; 32])>, String> {
         let data = history::read_local(FILE).map_err(|e| e.to_string())?;
-        data.as_deref().map(Self::decode).transpose()
+        data.as_deref()
+            .map(|bytes| Ok((Self::decode(bytes)?, Sha256::digest(bytes).into())))
+            .transpose()
     }
 }
 
@@ -217,30 +223,32 @@ impl Snapshot {
 struct Delta {
     before: usize,
     after: Option<usize>,
-    partial: bool,
+    before_partial: bool,
+    after_partial: bool,
     added: Vec<String>,
     removed: Vec<String>,
-    changed: Vec<String>,
+    changed: Vec<(String, String)>,
 }
 impl Delta {
+    fn partial(&self) -> bool {
+        self.before_partial || self.after_partial
+    }
+
     fn between(before: &Source, after: Option<&Source>) -> Self {
         let mut result = Self {
             before: before.entries.len(),
             after: after.map(|s| s.entries.len()),
-            partial: before.partial || after.is_some_and(|s| s.partial),
+            before_partial: before.partial,
+            after_partial: after.is_some_and(|s| s.partial),
             ..Default::default()
         };
-        let Some(after) = after.filter(|_| !result.partial) else {
+        let Some(after) = after.filter(|_| !result.partial()) else {
             return result;
         };
         for (key, entry) in &after.entries {
             match before.entries.get(key) {
                 None => result.added.push(entry.label()),
-                Some(old) if old != entry => {
-                    result
-                        .changed
-                        .push(format!("{}   →   {}", old.label(), entry.label()))
-                }
+                Some(old) if old != entry => result.changed.push((old.label(), entry.label())),
                 _ => {}
             }
         }
@@ -258,12 +266,23 @@ impl Delta {
 
 #[derive(Debug)]
 pub(crate) struct Comparison {
+    baseline: [u8; 32],
     before: u64,
     after: Option<u64>,
     groups: Vec<Delta>,
 }
 impl Comparison {
-    fn from_snapshots(before: &Snapshot, after: Option<&Snapshot>) -> Self {
+    pub(crate) fn compared(&self) -> bool {
+        self.after.is_some()
+    }
+
+    // A baseline can be replaced in another window, even within the same second.
+    // Only keep an existing comparison if the saved snapshot is byte-identical.
+    pub(crate) fn includes(&self, loaded: &Self) -> bool {
+        self.compared() && !loaded.compared() && self.baseline == loaded.baseline
+    }
+
+    fn from_snapshots(before: &Snapshot, after: Option<&Snapshot>, baseline: [u8; 32]) -> Self {
         let groups = before
             .sources
             .iter()
@@ -271,6 +290,7 @@ impl Comparison {
             .map(|(i, b)| Delta::between(b, after.map(|s| &s.sources[i])))
             .collect();
         Self {
+            baseline,
             before: before.taken,
             after: after.map(|s| s.taken),
             groups,
@@ -300,7 +320,7 @@ impl Comparison {
         if self.after.is_some() {
             note(ui, "Changes may also come from other apps or Windows.");
         }
-        if self.groups.iter().any(|s| s.partial) {
+        if self.groups.iter().any(Delta::partial) {
             note(
                 ui,
                 "Some names could not be read. Incomplete groups are excluded from comparisons.",
@@ -311,10 +331,10 @@ impl Comparison {
                 Some(after) => format!("{}   ·   {}  →  {after}", tr(name), group.before),
                 None => format!("{}   ·   {}", tr(name), group.before),
             };
-            if group.partial || group.count() == 0 {
+            if group.partial() || group.count() == 0 {
                 ui.horizontal_wrapped(|ui| {
                     raw_heading(ui, label, 15.);
-                    if group.partial {
+                    if group.partial() {
                         note(ui, "Incomplete");
                     } else if self.after.is_some() {
                         note(ui, "No differences");
@@ -326,22 +346,22 @@ impl Comparison {
                 .id_salt(("changes", i, self.before, self.after))
                 .default_open(true)
                 .show(ui, |ui| {
-                    for (kind, rows, color) in [
-                        ("Added", &group.added, green()),
-                        ("Removed", &group.removed, danger()),
-                        ("Changed", &group.changed, accent()),
+                    for (kind, count, color) in [
+                        ("Added", group.added.len(), green()),
+                        ("Removed", group.removed.len(), danger()),
+                        ("Changed", group.changed.len(), accent()),
                     ] {
-                        if rows.is_empty() {
+                        if count == 0 {
                             continue;
                         }
                         let key = ui.id().with((kind, "page"));
-                        let pages = rows.len().div_ceil(PAGE);
+                        let pages = count.div_ceil(PAGE);
                         let mut page = ui
                             .data(|d| d.get_temp::<usize>(key).unwrap_or(0))
                             .min(pages - 1);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(format!("{}   ·   {}", tr(kind), rows.len()))
+                                RichText::new(format!("{}   ·   {count}", tr(kind)))
                                     .color(color)
                                     .font(bold(14.)),
                             );
@@ -356,8 +376,16 @@ impl Comparison {
                                 ui.data_mut(|d| d.insert_temp(key, page));
                             }
                         });
-                        for text in rows.iter().skip(page * PAGE).take(PAGE) {
-                            ui.add(Label::new(text.as_str()).wrap().selectable(true));
+                        for row in page * PAGE..((page + 1) * PAGE).min(count) {
+                            let text = match kind {
+                                "Added" => group.added[row].clone(),
+                                "Removed" => group.removed[row].clone(),
+                                _ => {
+                                    let (old, new) = &group.changed[row];
+                                    format!("{old}   →   {new}")
+                                }
+                            };
+                            ui.add(Label::new(text).wrap().selectable(true));
                         }
                     }
                 });
@@ -378,21 +406,68 @@ pub(crate) fn capture() -> Result<Comparison, String> {
         return Err("Save failed. The snapshot was too large.".into());
     }
     history::write_local(FILE, &data).map_err(|e| e.to_string())?;
-    Ok(Comparison::from_snapshots(&before, None))
+    Ok(Comparison::from_snapshots(
+        &before,
+        None,
+        Sha256::digest(&data).into(),
+    ))
 }
 
 pub(crate) fn compare() -> Result<Comparison, String> {
-    let before = Snapshot::load()?.ok_or("Take a snapshot before comparing.")?;
+    let (before, baseline) = Snapshot::load()?.ok_or("Take a snapshot before comparing.")?;
     let after = Snapshot::read()?;
-    Ok(Comparison::from_snapshots(&before, Some(&after)))
+    Ok(Comparison::from_snapshots(&before, Some(&after), baseline))
 }
 
 pub(crate) fn load() -> Result<Option<Comparison>, String> {
-    Ok(Snapshot::load()?.map(|before| Comparison::from_snapshots(&before, None)))
+    Ok(Snapshot::load()?
+        .map(|(before, baseline)| Comparison::from_snapshots(&before, None, baseline)))
 }
 
 pub(crate) fn clear() -> Result<(), String> {
     history::clear_snapshot().map_err(|e| e.to_string())
+}
+
+#[cfg(all(feature = "preview", not(test)))]
+pub(crate) fn sample() -> Comparison {
+    let taken = now();
+    let before = Snapshot {
+        format: 1,
+        taken: taken.saturating_sub(300),
+        sources: Default::default(),
+    };
+    let mut after = Snapshot {
+        format: 1,
+        taken,
+        sources: Default::default(),
+    };
+    after.sources[0].insert("example", "Alpine Studio".into(), "2.0".into());
+    for i in [1, 3] {
+        after.sources[i].insert("example", "Alpine Studio".into(), String::new());
+    }
+    Comparison::from_snapshots(&before, Some(&after), [0; 32])
+}
+
+#[cfg(test)]
+pub(crate) fn fixture(baseline: u8, compared: bool) -> Comparison {
+    let mut before = Snapshot {
+        format: 1,
+        taken: 100,
+        sources: Default::default(),
+    };
+    let mut after = Snapshot {
+        format: 1,
+        taken: 200,
+        sources: Default::default(),
+    };
+    before.sources[0].insert("private-id", "Private → app".into(), "1".into());
+    after.sources[0].insert("private-id", "Private app".into(), "2".into());
+    before.sources[1].insert("old", "Private folder".into(), String::new());
+    after.sources[2].insert("new", " =Private, \"name\"".into(), String::new());
+    before.sources[3].partial = true;
+    after.sources[3].insert("ghost", "Unconfirmed".into(), String::new());
+    after.sources[4].partial = true;
+    Comparison::from_snapshots(&before, compared.then_some(&after), [baseline; 32])
 }
 
 #[cfg(test)]
@@ -414,7 +489,10 @@ mod tests {
         let delta = Delta::between(&before, Some(&after));
         assert_eq!(delta.before, 3);
         assert_eq!(delta.after, Some(3));
-        assert_eq!(delta.changed, ["Editor  ·  1.2   →   Editor Pro  ·  2"]);
+        assert_eq!(
+            delta.changed,
+            [("Editor  ·  1.2".to_string(), "Editor Pro  ·  2".to_string())]
+        );
         assert_eq!(delta.added, ["New"]);
         assert_eq!(delta.removed, ["Old"]);
     }
@@ -426,7 +504,7 @@ mod tests {
         failed.names([Ok("C".into()), Err(io::Error::other("denied"))].into_iter());
         for (a, b) in [(&full, &failed), (&failed, &full)] {
             let delta = Delta::between(a, Some(b));
-            assert!(delta.partial);
+            assert!(delta.partial());
             assert_eq!(delta.count(), 0);
         }
         assert!(names(&["A", "a"]).partial);

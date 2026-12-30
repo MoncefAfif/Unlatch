@@ -28,6 +28,8 @@ function reconcile(state, releases, latest) {
     }
   }
   if (state.latest !== latest.id) {
+    const previous = state.jobs[state.latest]
+    if (previous?.report && previous.id !== BASELINE) previous.syncHistory = true
     state.latest = latest.id
     state.dirty = true
   }
@@ -39,6 +41,47 @@ function reconcile(state, releases, latest) {
       attempts: 0, next: 0 }
     state.dirty = true
   }
+}
+
+// Maintainers can request a lookup after a manual reanalysis with a note in
+// that release's body. The release text never supplies a URL, verdict or file.
+// An increasing revision makes each request idempotent across scheduler ticks.
+function requestedSync(release, job) {
+  if (typeof release.body !== 'string') return 0
+  const match = /^<!-- unlatch:sync-scan ([a-f0-9]{64}) ([1-9][0-9]{0,9}) -->\r?$/m.exec(release.body)
+  return match && match[1] === job.hash ? Number(match[2]) : 0
+}
+
+async function syncReport(state, releases, vt, now) {
+  for (const release of releases) {
+    const job = state.jobs[release.id]
+    if (!job.report || job.id === BASELINE || (job.syncNext ?? 0) > now) continue
+    const revision = requestedSync(release, job)
+    if (!job.syncHistory && revision <= (job.synced ?? 0)) continue
+    try {
+      const fresh = await vt.lookup(job.hash)
+      if (!fresh || fresh.hash !== job.hash || !Number.isSafeInteger(fresh.date) ||
+          !Number.isSafeInteger(fresh.total) || fresh.total <= 0 || fresh.date * 1000 > now + MIN) {
+        throw new Error('Invalid VirusTotal report')
+      }
+      // The VT client checks the per-engine results against the totals. A
+      // missing, old or equal-time report can never erase a newer finding.
+      if (fresh.date > job.report.date) {
+        job.report = fresh
+        state.dirty = true
+      }
+      job.synced = Math.max(job.synced ?? 0, revision)
+      delete job.syncHistory
+      delete job.syncNext
+      delete job.syncFailures
+      return true
+    } catch (error) {
+      job.syncFailures = (job.syncFailures ?? 0) + 1
+      job.syncNext = now + Math.min(360, 5 * 2 ** Math.min(job.syncFailures, 7)) * MIN
+      throw error
+    }
+  }
+  return false
 }
 
 async function advance(job, release, github, vt, now, checkpoint) {
@@ -107,7 +150,8 @@ async function publish(github, state) {
   state.dirty = false
 }
 
-// One file per tick. Each normal tick makes at most two VirusTotal requests.
+// At most two VirusTotal requests for a new release plus one lookup for an
+// explicit sync or a stable release moving into history. No idle VT polling.
 // A GitHub write failure leaves the completed analysis cached for a later retry.
 export async function run(storage, github, vt, now = Date.now()) {
   const state = await storage.get('scans') ?? { jobs: {} }
@@ -139,10 +183,19 @@ export async function run(storage, github, vt, now = Date.now()) {
     if (hash !== job.hash || job.report) state.dirty = true
     await checkpoint()
   }
+  let synced = false
+  if (!failure) {
+    try {
+      synced = await syncReport(state, releases, vt, now)
+    } catch (error) {
+      failure = failureReason(error, 'report sync')
+    }
+    if (synced || failure) await checkpoint()
+  }
   if (state.dirty) {
     await publish(github, state)
     await checkpoint()
   }
   if (failure) throw new Error('Unlatch scan deferred during ' + failure)
-  return job ? (job.report ? 'reported' : 'pending') : 'idle'
+  return job ? (job.report ? 'reported' : 'pending') : synced ? 'synced' : 'idle'
 }

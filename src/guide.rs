@@ -10,6 +10,7 @@ use std::fmt::Write;
 
 pub(crate) struct Baseline {
     app: Program,
+    confirmed: bool,
     locations: usize,
     paths: Vec<String>,
     bytes: u64,
@@ -115,7 +116,11 @@ impl Summary {
         let mut s = Self::new(Some(report.app.name.clone()));
         let out = &mut s.text;
         let _ = writeln!(out, "\n{} · Latest leftover scan", report.app.name);
-        if let Some(b) = app.baseline.as_ref().filter(|b| b.app == report.app) {
+        if let Some(b) = app
+            .baseline
+            .as_ref()
+            .filter(|b| b.confirmed && b.app == report.app)
+        {
             let _ = writeln!(
                 out,
                 "Pre-uninstall Deep scan estimate · {} locations · {}\nThe leftover scan below checks a smaller set of locations.",
@@ -167,6 +172,18 @@ impl Summary {
     }
 }
 impl App {
+    pub(crate) fn confirm_baseline(&mut self, app: &Program) {
+        // A preview belongs to a single reviewed launch, even for repeat runs
+        // of the same registered application.
+        self.baseline = self
+            .baseline
+            .take()
+            .filter(|b| !b.confirmed && b.app == *app);
+        if let Some(b) = &mut self.baseline {
+            b.confirmed = true;
+        }
+    }
+
     pub(crate) fn guided_preview(&mut self, ui: &mut Ui) {
         if let Some((p, count, size)) = self.deep.installed_preview() {
             let current = self.catalog.apps.contains(p)
@@ -181,6 +198,7 @@ impl App {
                     {
                         self.baseline = Some(Baseline {
                             app: p.clone(),
+                            confirmed: false,
                             locations: count,
                             paths: self.deep.preview_paths(),
                             bytes: size,
@@ -221,7 +239,11 @@ impl App {
             recover = button(ui, "Open Recovery", false).clicked();
             feedback = button(ui, "Report a bug", false).clicked();
         });
-        if let Some(b) = self.baseline.as_ref().filter(|b| b.app == report.app) {
+        if let Some(b) = self
+            .baseline
+            .as_ref()
+            .filter(|b| b.confirmed && b.app == report.app)
+        {
             note(
                 ui,
                 format!(

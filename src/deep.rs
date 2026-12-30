@@ -124,6 +124,21 @@ impl Deep {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_completed_move(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.job = Some(Job {
+            progress: Default::default(),
+            rx,
+            operation: "Fixture move",
+            writing: true,
+        });
+        assert!(
+            tx.send(Ok(ResultPage::Moved("Fixture moved".into())))
+                .is_ok()
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_preview(&mut self, p: &Program) {
         self.select(p);
         self.plan = Some(Box::new(Plan {
@@ -191,12 +206,13 @@ impl Deep {
         }
     }
 
-    fn receive(&mut self) {
+    /// Invalidate other scan results after a completed or interrupted write.
+    pub(crate) fn receive(&mut self) -> bool {
         let Some(job) = &self.job else {
-            return;
+            return false;
         };
         let result = match job.rx.try_recv() {
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {
                 Err("Worker interrupted. Check Recovery before trying again.".into())
             }
@@ -205,6 +221,7 @@ impl Deep {
             }
             Ok(result) => result,
         };
+        let writing = job.writing;
         self.job = None;
         match result {
             Ok(ResultPage::Plan(plan)) => self.plan = Some(plan),
@@ -220,6 +237,7 @@ impl Deep {
             }
             Err(error) => self.message = Some((false, error)),
         }
+        writing
     }
 
     fn simulate(&mut self, ctx: &Context, apps: &[Program]) {
@@ -248,7 +266,6 @@ impl Deep {
     }
 
     pub fn show(&mut self, ui: &mut Ui, apps: &[Program], prefs: &Prefs, complete: bool) {
-        self.receive();
         if let Some(job) = &self.job {
             card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());

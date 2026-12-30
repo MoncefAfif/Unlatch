@@ -14,6 +14,16 @@ If an analysis status check fails, the scanner can recover through an independen
 
 The initial v0.4.1 report is read once by hash. Its review warning is maintained separately while it remains the current stable version. Earlier releases are outside the scan window.
 
+## Sync a completed manual reanalysis
+
+When a new stable version takes over, the Worker automatically checks the outgoing release by verified SHA-256 once before rendering its history row. It can also sync a manual reanalysis for any tracked version after v0.4.1. Wait until VirusTotal finishes, then add this hidden line to the GitHub release notes for that exact file. Replace the placeholder with the full lowercase SHA-256.
+
+```html
+<!-- unlatch:sync-scan <sha256> 1 -->
+```
+
+Increase the number for each subsequent request. The Worker checks the file report without uploading or starting another analysis. It accepts only a newer analysis for the same verified hash, including newly reported detections. A successful lookup with no newer data consumes the request. Failed lookups back off and preserve the last confirmed result. Idle ticks make no VirusTotal requests.
+
 ## Maintenance
 
 Keep the two `unlatch:release-scan` comments in the main README. The Worker reads the current file before updating the marked section. If the file changes concurrently, it retries with the newest copy. Never put secrets in this directory or in a commit.

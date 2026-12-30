@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) const CACHES: &[&str] = &["Cache", "Code Cache", "GPUCache", "cache2"];
+pub(super) use crate::cleanup::CACHES;
 const MAX_VISITS: usize = 150_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

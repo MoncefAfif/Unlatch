@@ -39,6 +39,13 @@ pub fn tr(text: &str) -> String {
     }
 }
 
+// Search in logical text order before Arabic glyph shaping and bidi layout.
+pub(crate) fn matches_label(key: &str, lower_query: &str) -> bool {
+    lower_query.is_empty()
+        || key.to_lowercase().contains(lower_query)
+        || localized(key, ACTIVE.get()).is_some_and(|s| s.to_lowercase().contains(lower_query))
+}
+
 // Translate labels that contain numbers without interpreting any app data as
 // formatting directives. Unknown messages pass through unchanged.
 fn localized(text: &str, language: Language) -> Option<String> {

@@ -699,7 +699,7 @@ pub fn open_settings() -> Result<(), String> {
     }
 }
 
-fn start(launch: Launch) -> Result<OwnedHandle, String> {
+fn start(launch: Launch) -> Result<Option<OwnedHandle>, String> {
     let exe = wide(&launch.exe);
     let args = wide(&launch.args);
     let directory = Path::new(&launch.exe)
@@ -759,12 +759,10 @@ fn start(launch: Launch) -> Result<OwnedHandle, String> {
             });
         }
         if info.hProcess.is_null() {
-            return Err(
-                "Uninstaller opened. Windows cannot track it. Refresh when it finishes.".into(),
-            );
+            return Ok(None);
         }
         // SEE_MASK_NOCLOSEPROCESS transfers ownership of this handle to us.
-        Ok(OwnedHandle::from_raw_handle(info.hProcess))
+        Ok(Some(OwnedHandle::from_raw_handle(info.hProcess)))
     }
 }
 
@@ -776,12 +774,9 @@ pub enum LaunchStatus {
     Stopped,
 }
 
-/// Called only after confirmation. Wait on a background thread, never the GUI.
-pub fn launch_wait(
-    program: &Program,
-    stop: &AtomicBool,
-    quiet: bool,
-) -> Result<LaunchStatus, String> {
+/// Called only after confirmation. Only Err guarantees the launch failed.
+/// Windows can accept an uninstall request without returning a process handle.
+pub fn launch(program: &Program, quiet: bool) -> Result<Option<OwnedHandle>, String> {
     let system = system_directory()?;
     let mut launch = Launch::parse(program, &system)?;
     if quiet {
@@ -790,11 +785,10 @@ pub fn launch_wait(
     if !list()?.contains(program) {
         return Err("The registration changed. Refresh and review the program again.".into());
     }
-    let process = start(launch)?;
-    wait_for_exit(&process, stop)
+    start(launch)
 }
 
-fn wait_for_exit(process: &OwnedHandle, stop: &AtomicBool) -> Result<LaunchStatus, String> {
+pub fn wait_for_exit(process: &OwnedHandle, stop: &AtomicBool) -> Result<LaunchStatus, String> {
     let mut code = 0;
     loop {
         // Only release our own handle. Never terminate the vendor's process.
@@ -860,7 +854,7 @@ mod tests {
             r#""{}" --exact inventory::tests::tolerates_missing_or_malformed_dates"#,
             this_test_binary.display()
         );
-        let handle = start(parse(&cmd).unwrap()).unwrap();
+        let handle = start(parse(&cmd).unwrap()).unwrap().unwrap();
         assert_eq!(
             wait_for_exit(&handle, &AtomicBool::new(false)),
             Ok(LaunchStatus::Finished)

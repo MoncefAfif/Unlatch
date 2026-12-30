@@ -1,4 +1,5 @@
 use super::*;
+use crate::cleanup::FolderMode;
 
 fn age(created: u64) -> String {
     let elapsed = std::time::SystemTime::now()
@@ -56,6 +57,8 @@ impl App {
         if edit.changed() {
             self.scan = None;
             self.scan_stale = false;
+            self.folder_mode = FolderMode::KeepData;
+            self.selected.clear();
             self.notice = None;
         }
         let scan = inset(bar, bar.width() - 118., 118.);
@@ -89,6 +92,13 @@ impl App {
             .show(ui, |ui| self.scan_results(ui));
     }
     fn scan_results(&mut self, ui: &mut Ui) {
+        if self.scan_stale {
+            note(
+                ui,
+                "Results have changed. Scan again to review current locations.",
+            );
+            return;
+        }
         let width = ui.available_width();
         if self.scan.is_some() {
             self.summary_actions(ui);
@@ -149,11 +159,18 @@ impl App {
             .inner_margin(Margin::symmetric(16, 10))
             .show(ui, |ui| {
                 ui.set_width(width - 34.);
-                heading(
-                    ui,
-                    format!("AppData folders  ·  {}", report.found.len()),
-                    18.,
-                );
+                let mut keep = self.folder_mode == FolderMode::KeepData;
+                ui.horizontal_wrapped(|ui| {
+                    heading(
+                        ui,
+                        format!("AppData folders  ·  {}", report.found.len()),
+                        18.,
+                    );
+                    if !report.found.is_empty() && ui.checkbox(&mut keep, tr("Keep my data")).changed() {
+                        self.folder_mode = if keep { FolderMode::KeepData } else { FolderMode::Whole };
+                        self.selected.clear();
+                    }
+                });
                 if report.found.is_empty() {
                     note(
                         ui,
@@ -163,23 +180,23 @@ impl App {
                         ),
                     );
                 } else {
-                    note(
-                        ui,
-                        concat!(
-                            "Other apps can use the same name. Check each path for settings, ",
-                            "saves or personal files before moving it."
-                        ),
-                    );
-                    for (i, entry) in report.found.iter().enumerate() {
+                    if keep {
+                        note(ui, "Only direct caches without personal file hints can move. Check each path. Registry keys are reviewed separately.");
+                    } else {
+                        ui.colored_label(danger(), tr("Whole folders can include saves, profiles and settings. Check each path."));
+                    }
+                    let rows: Vec<_> = report.folder_rows(self.folder_mode).collect();
+                    self.selected.resize(rows.len(), false);
+                    for (i, &(entry, eligible)) in rows.iter().enumerate() {
                         ui.separator();
                         let protected = self.prefs.excludes_path(&entry.path)
                             || self.prefs.protected(&report.app);
-                        if protected {
+                        if protected || !eligible {
                             self.selected[i] = false;
                         }
                         ui.horizontal(|ui| {
                             ui.add_enabled(
-                                !protected && report.blocked.is_none(),
+                                !protected && eligible && report.blocked.is_none(),
                                 Checkbox::without_text(&mut self.selected[i]),
                             );
                             ui.vertical(|ui| {
@@ -202,12 +219,26 @@ impl App {
                                 );
                             });
                         });
-                        if protected {
-                            note(ui, "Protected by your settings");
-                        } else if ui.small_button(tr("Always protect folder")).clicked() {
-                            protect = entry.path.to_str().map(str::to_owned);
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if protected {
+                                note(ui, "Protected by your settings");
+                            } else {
+                                if !eligible {
+                                    note(ui, if entry.preview.personal_data() {
+                                        "Kept because this folder may contain personal data."
+                                    } else {
+                                        "Keep my data leaves the app folder in place."
+                                    });
+                                }
+                                if ui.small_button(tr("Always protect folder")).clicked() {
+                                    protect = entry.path.to_str().map(str::to_owned);
+                                }
+                            }
+                        });
                         self.recovery_tools.preview(ui, entry);
+                    }
+                    if !rows.iter().any(|(_, eligible)| *eligible) {
+                        return;
                     }
                     let n = self.selected.iter().filter(|v| **v).count();
                     ui.add_space(4.);
@@ -532,6 +563,11 @@ impl App {
             });
         if !dismiss && !modal.should_close() {
             self.dialog = Some(dialog);
+        } else if matches!(dialog, Dialog::Uninstall(_))
+            && !self.task.as_ref().is_some_and(|task| task.wait.is_some())
+        {
+            // Covers Cancel, Escape, backdrop dismissal and leaving the wizard.
+            self.baseline = None;
         }
     }
 
@@ -542,6 +578,7 @@ impl App {
         let limit = (ctx.screen_rect().height() - 250.).clamp(150., 420.);
         match dialog {
             Dialog::Batch => dismiss = self.batch_dialog(ui, limit),
+            Dialog::ExportComparison(preview) => return self.comparison_dialog(ui, limit, preview),
             Dialog::ClearSnapshot => {
                 heading(ui, "Clear saved snapshot?", 21.);
                 note(
@@ -760,6 +797,9 @@ impl App {
                 });
             }
             Dialog::Move => {
+                if self.scan_stale {
+                    return true;
+                }
                 heading(ui, "Move selected folders?", 22.);
                 note(
                     ui,
@@ -770,17 +810,35 @@ impl App {
                 {
                     let app = report.app.clone();
                     let selected: Vec<_> = report
-                        .found
-                        .iter()
+                        .folder_rows(self.folder_mode)
                         .zip(&self.selected)
-                        .filter(|(_, v)| **v)
-                        .map(|(f, _)| f.clone())
+                        .filter(|((f, eligible), v)| {
+                            **v && *eligible && !self.prefs.excludes_path(&f.path)
+                        })
+                        .map(|((f, _), _)| f.clone())
                         .collect();
-                    ScrollArea::vertical().max_height(limit).show(ui, |ui| {
-                        for entry in &selected {
-                            ui.add(Label::new(entry.path.display().to_string()).wrap());
-                        }
-                    });
+                    if selected.is_empty() || self.prefs.protected(&app) {
+                        return true;
+                    }
+                    if self.folder_mode == FolderMode::KeepData {
+                        note(
+                            ui,
+                            "Keep my data is on. Review the selected cache paths before continuing.",
+                        );
+                    } else {
+                        ui.colored_label(danger(), tr("Whole folders can include saves, profiles and settings. Check each path."));
+                    }
+                    ScrollArea::vertical()
+                        .max_height((limit - 64.).max(68.))
+                        .show(ui, |ui| {
+                            for entry in &selected {
+                                ui.add(Label::new(entry.path.display().to_string()).wrap());
+                                note(
+                                    ui,
+                                    format!("{} · {}", tr(&entry.reason), human_bytes(entry.bytes)),
+                                );
+                            }
+                        });
                     ui.separator();
                     ui.horizontal(|ui| {
                         if button(ui, "Cancel", false).clicked() {
@@ -788,7 +846,7 @@ impl App {
                         }
                         if button(ui, "Move to recovery", true).clicked() {
                             dismiss = true;
-                            self.start(ctx, Job::Move(app, selected));
+                            self.start(ctx, Job::Move(app, selected, self.folder_mode));
                         }
                     });
                 } else {
@@ -862,6 +920,9 @@ impl App {
                 });
             }
             Dialog::RemoveKey(key) => {
+                if self.scan_stale {
+                    return true;
+                }
                 heading(ui, "Back up and remove this key?", 22.);
                 ScrollArea::vertical()
                     .max_height(limit - 82.)

@@ -83,6 +83,7 @@ fn push(scan: &mut Scan, manager: Manager, id: &str, detail: String, app_id: Opt
             detail,
             app_id,
             copy: Some(("Copy lookup", query)),
+            ..Default::default()
         });
     } else {
         scan.report.skipped += 1;

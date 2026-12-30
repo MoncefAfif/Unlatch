@@ -38,6 +38,7 @@ pub(crate) struct Flow {
     pub selected: Vec<Program>,
     pub quiet: bool,
     saved: Vec<Pending>,
+    before_current_launch: Option<Vec<Pending>>,
     pub pending: Vec<Pending>,
     pub read_error: bool,
     pub selecting: bool,
@@ -235,6 +236,17 @@ impl Flow {
         }
         Ok(())
     }
+
+    fn finish_checkpoint(&mut self, result: &mut Result<Done, String>) {
+        let previous = self.before_current_launch.take();
+        if let (Some(previous), Ok(Done::LaunchRejected(reason))) = (previous, result) {
+            let checkpoint = std::mem::replace(&mut self.pending, previous);
+            if let Err(e) = self.save(&checkpoint) {
+                self.pending = checkpoint;
+                reason.push_str(&format!(" Could not undo the pending scan. {e}"));
+            }
+        }
+    }
 }
 
 impl App {
@@ -253,9 +265,19 @@ impl App {
             self.flow.pending = old;
             return Err(format!("Cannot save the restart checkpoint. {e}"));
         }
+        self.flow.before_current_launch = Some(old);
+        self.confirm_baseline(p);
         Ok(())
     }
-    pub(crate) fn finish_launch(&mut self, ctx: &Context, result: &Result<Done, String>) -> bool {
+    pub(crate) fn finish_launch(
+        &mut self,
+        ctx: &Context,
+        result: &mut Result<Done, String>,
+    ) -> bool {
+        self.flow.finish_checkpoint(result);
+        if matches!(result, Err(_) | Ok(Done::LaunchRejected(_))) {
+            self.baseline = None;
+        }
         let mut removed = false;
         if let Ok(Done::Scanned(r, Some((apps, warnings)), _)) = result {
             removed = r.blocked.is_none() && warnings.is_empty() && r.app.id == self.flow.active;
@@ -564,6 +586,24 @@ mod tests {
             f.reconcile_scan(&mut result);
             assert_eq!(f.pending.len(), 1, "case {case}");
         }
+    }
+
+    #[test]
+    fn checkpoint_rollback_failure_keeps_the_saved_state_and_reports_both_errors() {
+        let mut flow = Flow {
+            pending: vec![Pending::from_app(&app("new"))],
+            before_current_launch: Some(vec![Pending::from_app(&app("old"))]),
+            read_error: true,
+            ..Default::default()
+        };
+        let mut result = Ok(Done::LaunchRejected("Cancelled.".into()));
+        flow.finish_checkpoint(&mut result);
+        assert_eq!(flow.pending, [Pending::from_app(&app("new"))]);
+        assert!(flow.before_current_launch.is_none());
+        let Ok(Done::LaunchRejected(message)) = result else {
+            unreachable!()
+        };
+        assert!(message.contains("Cancelled.") && message.contains("pending scan"));
     }
 
     #[test]

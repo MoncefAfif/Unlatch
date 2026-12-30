@@ -83,6 +83,7 @@ enum Dialog {
     Diagnostic(String),
     Summary(guide::Summary),
     ClearSnapshot,
+    ExportComparison(monitor::Preview),
     InventoryWarnings,
     About,
     Error(String),
@@ -112,6 +113,7 @@ struct App {
     target: String,
     scan: Option<Report>,
     selected: Vec<bool>,
+    folder_mode: cleanup::FolderMode,
     recovery_items: model::Recovery,
     recovery_query: String,
     largest_first: bool,
@@ -154,6 +156,7 @@ impl App {
             target: String::new(),
             scan: None,
             selected: vec![],
+            folder_mode: Default::default(),
             recovery_items: model::Recovery::default(),
             recovery_query: String::new(),
             largest_first: false,
@@ -177,10 +180,10 @@ impl App {
             let mut samples = preview::samples();
             let removed = samples.remove(0);
             app.target = removed.name.clone();
-            app.selected = vec![true];
+            app.selected = vec![false, false];
             app.scan = Some(Report {
                 app: removed,
-                found: vec![cleanup::sample_finding()],
+                found: vec![cleanup::sample_with_cache()],
                 registry: vec![registry::example().item],
                 warnings: vec![],
                 blocked: None,
@@ -271,11 +274,11 @@ impl App {
         let failed_job = task.label;
         self.task = None;
         self.flow.reconcile_scan(&mut result);
-        if uninstalling && self.finish_launch(ctx, &result) {
+        if uninstalling && self.finish_launch(ctx, &mut result) {
             return;
         }
         match result {
-            Err(e) => {
+            Err(e) | Ok(Done::LaunchRejected(e)) => {
                 if self.extras.auxiliary {
                     self.dialog = Some(Dialog::Error(e));
                     return;
@@ -310,6 +313,7 @@ impl App {
                 }
                 self.scan_stale = false;
                 self.page = Page::Leftovers;
+                self.folder_mode = Default::default();
                 self.selected = vec![false; report.found.len()];
                 self.target.clone_from(&report.app.name);
                 self.scan = Some(*report);
