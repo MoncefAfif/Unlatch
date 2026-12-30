@@ -7,15 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.11.1 (0/70 flagged)](https://img.shields.io/badge/VirusTotal-v0.11.1%200%2F70%20flagged-047857?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/0363ce508184f14ec1addd451716cb9e414fca3759770831e124ab3069d73b4f/detection)
+[![VirusTotal for v0.11.2 (pending)](https://img.shields.io/badge/VirusTotal-v0.11.2%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/08094b7e019f0cf702a4e8f6f7433265b07f7b2762ddb7c6b2462524d3fad014/detection)
+
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.11.1 download in PowerShell</summary>
+<summary>Verify the v0.11.2 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-0363ce508184f14ec1addd451716cb9e414fca3759770831e124ab3069d73b4f
+08094b7e019f0cf702a4e8f6f7433265b07f7b2762ddb7c6b2462524d3fad014
 ```
 
 </details>
@@ -28,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.11.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.1) | 2026-12-30 | [0/70 flagged](https://www.virustotal.com/gui/file/0363ce508184f14ec1addd451716cb9e414fca3759770831e124ab3069d73b4f/detection) |
 | [v0.11.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.0) | 2026-12-30 | [0/66 flagged](https://www.virustotal.com/gui/file/888b13ddbe75d6624f7ff44ad4a207f9260373dc320538ac35dc72c98dfe47d6/detection) |
 | [v0.10.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.10.0) | 2026-12-30 | [1/70 flagged](https://www.virustotal.com/gui/file/3dca177e3db7289e8d446eceaea77c633dc66142e03954a74938c892cc20aeab/detection) |
 | [v0.9.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.9.1) | 2026-12-29 | [0/63 flagged](https://www.virustotal.com/gui/file/4e9f8753eb7c3e3166fac4dec32f3fd969bc6c0e3c77b7bbcca8a8244a05b348/detection) |
@@ -45,6 +49,12 @@ These are dated snapshots. Open a report for its current results.
 ![Unlatch's installed apps list with icons, search, per-user and system-wide filters, and uninstall actions](assets/preview.png)
 
 *Screenshots use fictional apps and sample paths.*
+
+## What's new in 0.11.2
+
+Unlatch now reads Windows fonts through shared, read-only file mappings. When a font cannot be mapped, it falls back to reading the file. Link-time optimization also reduced the Windows executable from 6,232,064 to 5,662,720 bytes.
+
+In a [six-pair comparison with v0.11.1](benchmarks/pro/README.md#memory-across-unlatch-versions), the median working set fell **1.6%** and private commit fell **26.6%**. Both versions returned identical lists for all 127 visible apps on the test PC.
 
 ## What's new in 0.11.1
 
@@ -203,28 +213,30 @@ In one name-only test, **both products found the two target AppData folders and 
 
 Separately, the Unlatch recovery test found **24 of 24** target folders across 12 synthetic apps. It left all 48 neighboring folders alone and restored 48 files byte-for-byte. This small, controlled test does not establish how either product will handle every real installation. [See the fixture, results and instructions](benchmarks/accuracy/README.md).
 
-## Unlatch 0.11.1 vs Revo Uninstaller Pro 5.5.6
+## Unlatch 0.11.2 vs Revo Uninstaller Pro 5.5.6
 
-Unlatch opened the 288 common registry entries in a **69.1% shorter median interval** than Revo Pro. The time between the first and last opens was **1.75 ms for Unlatch** and **5.66 ms for Revo Pro**. Unlatch had the shorter interval in every pair.
+At five seconds, Unlatch used less RAM in all six pairs. Its median working set was **41.52 MiB**, compared with **42.09 MiB** for Revo Pro. That’s a small difference of **0.57 MiB (1.4%)**. Median private commit was **6.58 MiB** for Unlatch and **11.64 MiB** for Revo Pro.
 
-On 30 December 2026 we timed six paired launches on one Windows 11 PC, alternating which app ran first. After a minute of low CPU and disk activity, we ran the comparison without other builds. All 64 [system checks](benchmarks/pro/system-load.csv) during the run found no build processes.
+On 30 December 2026 we timed six paired launches on one Windows 11 PC, alternating which app ran first. The test began after a minute of low CPU and disk activity. No build processes appeared in the [64 checks during the comparison](benchmarks/pro/system-load.csv). Results can vary with installed apps and background activity.
 
 ![Six paired launches on one Windows 11 PC, Unlatch in green and Revo Pro in red](assets/pro.svg)
 
-| Median | Unlatch 0.11.1 | Revo Pro 5.5.6 trial | Pairs |
+| Median | Unlatch 0.11.2 | Revo Pro 5.5.6 trial | Pairs |
 | --- | ---: | ---: | ---: |
-| Startup to a responsive window | **86.75 ms** | 1,265.37 ms | 6 |
-| Working set at five seconds | 42.11 MiB | **42.08 MiB** | 6 |
-| Private commit at five seconds | **8.95 MiB** | 11.62 MiB | 6 |
-| Share of system CPU over the first five seconds | **0.244%** | 1.074% | 6 |
-| Launch to last common registry entry | **31.20 ms** | 952.20 ms | 6 |
-| First to last common entry | **1.75 ms** | 5.66 ms | 6 |
+| Startup to a responsive window | **87.52 ms** | 1,241.04 ms | 6 |
+| Working set at five seconds | **41.52 MiB** | 42.09 MiB | 6 |
+| Private commit at five seconds | **6.58 MiB** | 11.64 MiB | 6 |
+| Share of system CPU over the first five seconds | **0.186%** | 1.084% | 6 |
+| Launch to last common registry entry | **25.13 ms** | 938.66 ms | 6 |
+| First to last common entry | **1.67 ms** | 6.08 ms | 6 |
 
-All six pairs qualified for CPU and memory measurements. Working sets were nearly identical, with Revo Pro using 0.03 MiB less at five seconds.
+All six pairs met the 4.9–5.3 second window for CPU and memory measurements. Working set counts resident memory. Private commit counts private allocations backed by Windows. The two measures overlap.
 
-The registry interval ends when the last common key first opens. Reading app details and sorting the list can take longer. In a [separate full inventory test](benchmarks/pro/inventory.md), Unlatch 0.11.1 took **4.12 ms** to read and sort 127 visible apps, up from **3.78 ms** in 0.11.0. Both versions returned identical results. Neither test measures leftover detection.
+The median interval between the first and last common registry key opens was **1.67 ms for Unlatch** and **6.08 ms for Revo Pro**. Unlatch had a **72.5% shorter** median interval. Unlatch had the shorter interval in all six pairs. Both apps opened all 288 indexed uninstall entries in every measured run.
 
-[Method, collector and raw results](benchmarks/pro/README.md) · [First v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1/benchmarks/pro) · [Second v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/3a2a54bda5d8bd709601c7996541287346c26359/benchmarks/pro) · [Previous v0.11.0 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro)
+The registry interval ends when the last common key first opens. Reading app details and sorting the list can take longer. In a [separate full inventory test](benchmarks/pro/inventory.md), Unlatch 0.11.1 and 0.11.2 both took a median of **4.281 ms** to read and sort 127 visible apps. Neither test measures leftover detection.
+
+[Method, collector and raw results](benchmarks/pro/README.md) · [Low-activity v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/8913a50eb032b7b8097aae4d751f61204f17b26b/benchmarks/pro) · [First v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.1/benchmarks/pro) · [Second v0.11.1 run](https://github.com/MoncefAfif/Unlatch/tree/3a2a54bda5d8bd709601c7996541287346c26359/benchmarks/pro) · [Archived v0.11.0 run](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro)
 
 ## Previous comparison with Revo Free
 
@@ -343,7 +355,7 @@ Tests exercise command parsing, a harmless launch of the test executable, read-o
 
 `cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.11.1 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.11.2 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 

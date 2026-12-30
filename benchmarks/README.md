@@ -2,7 +2,7 @@
 
 [Cleanup accuracy and recovery tests](accuracy/README.md) · [Latest Revo Pro measurements](pro/README.md)
 
-[Full inventory timings for v0.11.0 and v0.11.1](pro/inventory.md) · [Archived v0.11.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro) · [Archived v0.10.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.10.0/benchmarks/pro) · [Archived v0.9.1 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.9.1/benchmarks/pro) · [Archived v0.9.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.9.0/benchmarks/pro) · [Archived v0.8.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.8.0/benchmarks/pro)
+[Full inventory timings for v0.11.1 and v0.11.2](pro/inventory.md) · [Memory across Unlatch versions](pro/README.md#memory-across-unlatch-versions) · [Archived v0.11.1 comparison](https://github.com/MoncefAfif/Unlatch/tree/8913a50eb032b7b8097aae4d751f61204f17b26b/benchmarks/pro) · [Archived v0.11.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro) · [Archived v0.10.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.10.0/benchmarks/pro) · [Archived v0.9.1 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.9.1/benchmarks/pro) · [Archived v0.9.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.9.0/benchmarks/pro) · [Archived v0.8.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.8.0/benchmarks/pro)
 
 ## Archived measurements for Unlatch 0.5.0
 

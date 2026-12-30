@@ -1,6 +1,6 @@
 [package]
 name = "unlatch"
-version = "0.11.1"
+version = "0.11.2"
 edition = "2024"
 description = "A Windows uninstaller with AppData quarantine and automatic registry backups"
 license = "MIT"
@@ -13,6 +13,7 @@ preview = ["dep:png"]
 [dependencies]
 png = { version = "0.17", optional = true }
 egui = "0.31.1"
+memmap2 = "0.9.12"
 egui-winit = { version = "0.31.1", default-features = false, features = ["clipboard", "links"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 serde = { version = "1", features = ["derive"] }
@@ -53,3 +54,5 @@ ico = "0.4"
 [profile.release]
 strip = true
 opt-level = "s"
+lto = true
+codegen-units = 1

@@ -4,9 +4,6 @@ use egui::*;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
-    fs,
-    path::PathBuf,
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -114,22 +111,7 @@ pub fn apply(ctx: &Context, theme: Theme, language: Language) {
 
 pub const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba"));
 
-// An owned FontData makes egui clone the whole file when parsing the face.
-// Share one immutable copy per system font, including across DPI changes.
-fn system_fonts() -> &'static [Option<Vec<u8>>; 3] {
-    static FONTS: OnceLock<[Option<Vec<u8>>; 3]> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        let root =
-            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
-                .join("Fonts");
-        [
-            &["segoeui.ttf", "tahoma.ttf", "arial.ttf"][..],
-            &["seguisb.ttf", "segoeuib.ttf", "tahomabd.ttf", "arialbd.ttf"][..],
-            &["SegoeIcons.ttf", "segmdl2.ttf"][..],
-        ]
-        .map(|names| names.iter().find_map(|file| fs::read(root.join(file)).ok()))
-    })
-}
+mod fonts;
 
 pub fn setup(ctx: &Context) {
     // Rasterize glyphs when first used rather than preloading every text style.
@@ -142,7 +124,7 @@ pub fn setup(ctx: &Context) {
         ("icons", FontFamily::Name("icons".into())),
     ]
     .into_iter()
-    .zip(system_fonts())
+    .zip(fonts::system_fonts())
     {
         let mut list = fallback.clone();
         if let Some(data) = face {
