@@ -7,10 +7,7 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.11.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.11.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/888b13ddbe75d6624f7ff44ad4a207f9260373dc320538ac35dc72c98dfe47d6/detection)
-
-> [!NOTE]
-> The VirusTotal scan is pending. No verdict is available yet.
+[![VirusTotal for v0.11.0 (0/66 flagged)](https://img.shields.io/badge/VirusTotal-v0.11.0%200%2F66%20flagged-047857?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/888b13ddbe75d6624f7ff44ad4a207f9260373dc320538ac35dc72c98dfe47d6/detection)
 
 <details>
 <summary>Verify the v0.11.0 download in PowerShell</summary>
