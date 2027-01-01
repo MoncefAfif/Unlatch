@@ -1,0 +1,21 @@
+{
+  "folders": {
+    "apps": 30,
+    "targets": 60,
+    "decoys": 120,
+    "true_positives": 60,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "precision_pct": 100.0,
+    "recall_pct": 100.0,
+    "restored_folders": 60,
+    "verified_files": 120,
+    "restored_bytes": 7680,
+    "untouched_decoys": 120
+  },
+  "storage": {
+    "apps": 30,
+    "payload_bytes": 62914560,
+    "observed_change_bytes": 62935040
+  }
+}

@@ -1,6 +1,6 @@
 # Windows performance measurements
 
-[Cleanup accuracy and recovery tests](accuracy/README.md) · [Latest Revo Pro measurements](pro/README.md)
+[Unlatch 0.12.0 cleanup, recovery and inventory checks](accuracy/v0.12.0/README.md) · [Revo Pro measurements from 0.11.2](pro/README.md) · [Earlier cleanup comparison](accuracy/README.md)
 
 [Full inventory timings for v0.11.1 and v0.11.2](pro/inventory.md) · [Memory across Unlatch versions](pro/README.md#memory-across-unlatch-versions) · [Archived v0.11.1 comparison](https://github.com/MoncefAfif/Unlatch/tree/8913a50eb032b7b8097aae4d751f61204f17b26b/benchmarks/pro) · [Archived v0.11.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.11.0/benchmarks/pro) · [Archived v0.10.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.10.0/benchmarks/pro) · [Archived v0.9.1 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.9.1/benchmarks/pro) · [Archived v0.9.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.9.0/benchmarks/pro) · [Archived v0.8.0 comparison](https://github.com/MoncefAfif/Unlatch/tree/v0.8.0/benchmarks/pro)
 

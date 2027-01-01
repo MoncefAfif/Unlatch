@@ -1,5 +1,7 @@
 # Cleanup accuracy · Unlatch 0.9.0
 
+See the [expanded 30-app tests in 0.12.0](v0.12.0/README.md) for the current results. This page records the original 0.9.0 measurements.
+
 Measured on 29 December 2026 under Windows 11 x64. This page separates the same-machine detection comparison from the larger Unlatch recovery test. [Startup and resource measurements](../pro/README.md) use a different workload.
 
 ## Same six locations, two apps
@@ -27,7 +29,7 @@ Deep scan identified possible personal data in both folders and offered only the
 
 ## Unlatch folder recovery test
 
-The [Rust test](../../src/cleanup/accuracy.rs) creates an isolated profile with 12 fictional display names, 24 target folders and 48 decoys. It includes architecture suffixes, punctuation and a non-ASCII name. Expected paths are defined separately from the scanner. The test checks folder selection, moves, verification, restoration, file contents and untouched neighbors.
+The [original Rust test](https://github.com/MoncefAfif/Unlatch/blob/v0.9.0/src/cleanup/accuracy.rs) creates an isolated profile with 12 fictional display names, 24 target folders and 48 decoys. It includes architecture suffixes, punctuation and a non-ASCII name. Expected paths are defined separately from the scanner. The test checks folder selection, moves, verification, restoration, file contents and untouched neighbors.
 
 | Release-build measurement | Observed |
 | --- | ---: |

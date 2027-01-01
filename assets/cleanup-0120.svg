@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 260" role="img" aria-labelledby="title desc">
+  <title id="title">Unlatch 0.12.0 cleanup and recovery checks</title>
+  <desc id="desc">Each scan found 60 target folders and 30 registry keys with no decoys reported. A separate test restored 120 files byte-for-byte.</desc>
+  <rect width="980" height="260" rx="18" fill="#111728"/>
+  <g font-family="Segoe UI,Arial,sans-serif" fill="#f4f6ff">
+    <text x="32" y="43" font-size="26" font-weight="700">Unlatch 0.12.0  /  Cleanup and recovery</text>
+    <text x="947" y="43" text-anchor="end" font-size="15" font-weight="600" fill="#b1bbd5">30 SYNTHETIC APPS</text>
+    <g transform="translate(32 66)">
+      <rect width="296" height="138" rx="11" fill="#1e2841"/>
+      <text x="20" y="32" font-size="18" font-weight="600">Target locations</text>
+      <text x="19" y="82" font-size="40" fill="#37d59b" font-weight="700">90 / 90</text>
+      <text x="20" y="116" font-size="16" fill="#cad2e6">Found by each scan mode</text>
+    </g>
+    <g transform="translate(342 66)">
+      <rect width="296" height="138" rx="11" fill="#1e2841"/>
+      <text x="20" y="32" font-size="18" font-weight="600">Decoys reported</text>
+      <text x="19" y="82" font-size="40" fill="#37d59b" font-weight="700">0 / 90</text>
+      <text x="20" y="116" font-size="16" fill="#cad2e6">In either scan mode</text>
+    </g>
+    <g transform="translate(652 66)">
+      <rect width="296" height="138" rx="11" fill="#1e2841"/>
+      <text x="20" y="32" font-size="18" font-weight="600">Restored files</text>
+      <text x="19" y="82" font-size="40" fill="#37d59b" font-weight="700">120 / 120</text>
+      <text x="20" y="116" font-size="16" fill="#cad2e6">Matched byte-for-byte</text>
+    </g>
+    <text x="32" y="236" font-size="16" fill="#b6c2da">Leftover scan and Deep scan used the same locations. Recovery used a separate set of test folders.</text>
+  </g>
+</svg>

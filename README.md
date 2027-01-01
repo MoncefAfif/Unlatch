@@ -7,20 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.11.2 (1/70 flagged)](https://img.shields.io/badge/VirusTotal-v0.11.2%201%2F70%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/08094b7e019f0cf702a4e8f6f7433265b07f7b2762ddb7c6b2462524d3fad014/detection)
+[![VirusTotal for v0.12.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.12.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f/detection)
 
-> [!WARNING]
-> On 2026-12-30 UTC, **1 of 70 reporting engines** flagged this file (1 malicious, 0 suspicious).
->
-> Engines reporting a finding include `Microsoft`. Keep any antivirus block in place and review the linked report.
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.11.2 download in PowerShell</summary>
+<summary>Verify the v0.12.0 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-08094b7e019f0cf702a4e8f6f7433265b07f7b2762ddb7c6b2462524d3fad014
+b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f
 ```
 
 </details>
@@ -33,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.11.2](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.2) | 2026-12-30 | [1/70 flagged](https://www.virustotal.com/gui/file/08094b7e019f0cf702a4e8f6f7433265b07f7b2762ddb7c6b2462524d3fad014/detection) |
 | [v0.11.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.1) | 2026-12-30 | [0/70 flagged](https://www.virustotal.com/gui/file/0363ce508184f14ec1addd451716cb9e414fca3759770831e124ab3069d73b4f/detection) |
 | [v0.11.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.0) | 2026-12-30 | [0/66 flagged](https://www.virustotal.com/gui/file/888b13ddbe75d6624f7ff44ad4a207f9260373dc320538ac35dc72c98dfe47d6/detection) |
 | [v0.10.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.10.0) | 2026-12-30 | [1/70 flagged](https://www.virustotal.com/gui/file/3dca177e3db7289e8d446eceaea77c633dc66142e03954a74938c892cc20aeab/detection) |
@@ -51,6 +50,24 @@ These are dated snapshots. Open a report for its current results.
 ![Unlatch's installed apps list with icons, search, per-user and system-wide filters, and uninstall actions](assets/preview.png)
 
 *Screenshots use fictional apps and sample paths.*
+
+## What's new in 0.12.0
+
+**Recover a single file without replacing a folder.** Open **Recovery → Recover a file**, search the verified backup, and review the destination. Unlatch copies the file into a new folder, verifies its contents and keeps the original backup. Older backups without a saved checksum still support whole-folder recovery.
+
+| Workflow | What changed |
+| --- | --- |
+| Deep scan | See exact app registry keys one level below a publisher’s product family. Shared publisher keys stay protected. Nested matches are read-only. |
+| System references | Inspect stopped services, scheduled tasks and saved environment paths that point to missing app files or folders. This optional check makes no changes. |
+| Batch uninstall | Reopen the latest results after restarting Unlatch. Stored results cannot launch a command. Choose **Forget batch results** to clear them. |
+| Install monitor | Keep up to eight follow-up readings alongside the original baseline in each of 12 named sessions. Compare two readings to see what changed between updates. |
+| Disk usage | Select an app to review its quarantined folders. In the latest leftover scan, green segments show the cache portion of each folder’s size. |
+| Navigation | Search by publisher or version with **Ctrl+K**. Use arrow keys and Enter to open a result. Reset filters from the empty list or grid. New controls are translated into French, Arabic, Spanish and German. |
+
+[Step-by-step guide and limits](docs/0.12.0.md) · [Release notes](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.0)
+
+<details>
+<summary>Earlier releases from 0.9.0 to 0.11.2</summary>
 
 ## What's new in 0.11.2
 
@@ -100,6 +117,8 @@ Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other too
 
 **121 app rules** now cover 33 alternative display names and 128 folder names. See [references and test coverage](rules/evidence.md). The tests use disposable directories and name variants. A rule alone cannot authorize removal.
 
+</details>
+
 ## Scanning and app management
 
 **Want to keep your settings and saves?** Right-click an installed app and choose **Simulate cleanup** to review likely matches before running the uninstaller. After removal, leave **Keep my data** on in **Leftover scan** or **Deep scan**. In the regular scan, only direct `Cache`, `Code Cache`, `GPUCache` or `cache2` folders without signs of personal files can be selected. Review each path before confirming. Turn the option off only to consider moving whole app folders. Switching modes clears your selections. Registry keys have a separate review.
@@ -115,7 +134,7 @@ Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other too
 | Manage startup and extensions | **Explore** lists startup entries and Chrome, Edge, Brave and Firefox extensions. Unknown means Unlatch could not establish the Windows startup status. Use Windows Settings or the browser's manager to change entries. |
 | Find a program | Use **Explore → Hunter** and point at a window during the countdown. Browse a local directory for portable executable candidates, or check local WinGet, Chocolatey and Scoop records. |
 | Return to a queue | In **Batch uninstall**, save the ordered selection. Use **Load saved queue** after reopening Unlatch. Review the current commands. Optional quiet mode applies only to matching MSI product codes. |
-| Navigate faster | **Ctrl+K** searches pages and apps. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between list, compact and grid views. Select a bar in **Disk usage** for app details. |
+| Navigate faster | **Ctrl+K** searches pages, apps, publishers and versions. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between list, compact and grid views. Select a bar in **Disk usage** for app details. |
 
 <details>
 <summary>See Deep scan, Explore and the live installation timeline</summary>
@@ -138,13 +157,13 @@ Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other too
 
 ### Everyday workflows
 
-**Removing several apps?** Choose **Batch uninstall**, select apps in the order you want, then **Review queue**. Unlatch shows each vendor command before you start. It checks each registration again before opening its wizard and pauses if an app remains installed, a wizard fails or Windows needs to restart. **Cancel remaining** leaves the current wizard alone. After a restart, reopen Unlatch and choose **Pending scans → Resume scan**. Saved checkpoints can start a new scan only. Cleanup always requires your review. **View batch results** reopens the most recent queue from Installed apps or Leftovers until you start another queue or close Unlatch.
+**Removing several apps?** Choose **Batch uninstall**, select apps in the order you want, then **Review queue**. Unlatch shows each vendor command before you start. It checks each registration again before opening its wizard and pauses if an app remains installed, a wizard fails or Windows needs to restart. **Cancel remaining** leaves the current wizard alone. After a restart, reopen Unlatch and choose **Pending scans → Resume scan**. Saved checkpoints can start a new scan only. Cleanup always requires your review. **View batch results** reopens the most recent queue from Installed apps or Leftovers even after restarting. Starting a new queue replaces these results. Choose **Forget batch results** to erase them.
 
 | If you want to… | Start here |
 | --- | --- |
 | Identify an unfamiliar app | Drop a local EXE or shortcut onto Unlatch. Right-click a desktop app for its properties, installation folder, path or uninstaller signature. |
 | Keep an app off the uninstall queue | Right-click it and select **Protect app**. Find saved locks in **Settings**. Locks apply inside Unlatch. |
-| Inspect an install | Open **Install monitor**, name the session, take the first snapshot and run the installer yourself. **Compare now** saves the latest reading against the original. Changes from other programs can appear too. |
+| Inspect an install | Open **Install monitor**, name the session, take the first snapshot and run the installer yourself. **Compare now** saves another reading. Select **Before** and **After** to compare two retained readings. Changes from other programs can appear too. |
 | Repair a stale listing | Under **Windows tools → Broken entries**, scan for eligible per-user entries with a missing uninstaller. Review and back up an entry before removing its listing. Restore it from the same screen. |
 | Review personal data | Expand **File preview** in a scan to check a sample of filenames, sizes and potential saves before quarantining a folder. |
 | Recover several items | Expand **Recovery → Restore by app** to review and restore selected folders and registry trees together. Each item can succeed or fail independently. |
@@ -176,7 +195,7 @@ Update checks are off by default. **Check now** or an optional check on startup 
 
 ### Inventory exports and command line
 
-**Install monitor** stores up to 12 named sessions locally, encrypted for your Windows account, with a combined 32 MiB limit. **Compare now** replaces the selected session’s after reading. Export an earlier comparison first if you need to keep it. A snapshot from an older version remains available separately. Reload if another window changes a session.
+**Install monitor** stores up to 12 named sessions locally, encrypted for your Windows account, with a combined 32 MiB limit. **Compare now** keeps the baseline and up to eight subsequent readings per session. Export older comparisons before they roll off. A snapshot from an older version remains available separately. Reload if another window changes a session.
 
 Choose **Export CSV** or **Export JSON** to preview a comparison. Stop a live recording to export the retained timeline separately. A persistent change observed after a gap can be reported, but the exact time and any temporary changes may be unknown. Names and event details are hidden by default. Review the preview before saving a new local file.
 
@@ -205,6 +224,21 @@ The read-only Deep scan command includes match reasons, byte estimates, incomple
 
 ## Cleanup accuracy
 
+![Unlatch 0.12.0 synthetic tests. Each mode found 90 of 90 targets and left 90 decoys unreported. Recovery restored 120 files.](assets/cleanup-0120.svg)
+
+In the **v0.12.0** test, each scan mode found all 90 expected locations across 30 synthetic app names. Neither reported a similarly named decoy. The folders and keys were created for this test. Real software can use less predictable layouts.
+
+| Unlatch 0.12.0 | Target folders | Target keys | Unrelated folders reported | Unrelated keys reported |
+| --- | ---: | ---: | ---: | ---: |
+| Leftover scan | 60/60 | 30/30 | 0/60 | 0/30 |
+| Deep scan | 60/60 | 30/30 | 0/60 | 0/30 |
+
+A separate recovery test restored **60 of 60 folders** and verified all 120 files byte-for-byte. It left 120 decoy folders untouched. Permanent deletion of a different 60 MiB test payload produced a **60.02 MiB increase** in available space. This volume-wide reading includes filesystem overhead and other disk activity. [See the fixtures and raw results](benchmarks/accuracy/v0.12.0/README.md).
+
+In a separate inventory check, all 500 temporary registrations appeared alongside the 129 existing apps. After removal, the count returned to 129. [Inventory check](benchmarks/accuracy/v0.12.0/README.md#expanded-inventory)
+
+### Earlier comparison with Revo Pro · Unlatch 0.9.0
+
 In one name-only test, **both products found the two target AppData folders and the registry key**. Neither listed a similarly named decoy. No removal was performed in this comparison. Revo's scan mode could not be confirmed.
 
 | Same synthetic app | Targets found | Decoys reported |
@@ -213,9 +247,11 @@ In one name-only test, **both products found the two target AppData folders and 
 | Unlatch 0.9.0 · Deep scan | 3 / 3 | 0 / 3 |
 | Revo Uninstaller Pro 5.5.6 · Forced Uninstall | 3 / 3 | 0 / 3 |
 
-Separately, the Unlatch recovery test found **24 of 24** target folders across 12 synthetic apps. It left all 48 neighboring folders alone and restored 48 files byte-for-byte. This small, controlled test does not establish how either product will handle every real installation. [See the fixture, results and instructions](benchmarks/accuracy/README.md).
+[See the original fixture, results and instructions](benchmarks/accuracy/README.md).
 
 ## Unlatch 0.11.2 vs Revo Uninstaller Pro 5.5.6
+
+**Earlier performance comparison.** These measurements are from v0.11.2. No new timings were recorded for v0.12.0.
 
 At five seconds, Unlatch used less RAM in all six pairs. Its median working set was **41.52 MiB**, compared with **42.09 MiB** for Revo Pro. That’s a small difference of **0.57 MiB (1.4%)**. Median private commit was **6.58 MiB** for Unlatch and **11.64 MiB** for Revo Pro.
 
@@ -357,7 +393,7 @@ Tests exercise command parsing, a harmless launch of the test executable, read-o
 
 `cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.11.2 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.12.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 
