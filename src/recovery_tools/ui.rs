@@ -123,7 +123,7 @@ impl Tools {
     }
 
     fn report(&mut self, ui: &mut Ui) {
-        let Some(report) = self.summary.as_ref() else {
+        let Some(report) = self.summary.as_mut() else {
             return;
         };
         let complete = report.failures.is_empty() && !report.log_failed;
@@ -162,9 +162,10 @@ impl Tools {
                             .wrap()
                             .selectable(true),
                     );
-                    if button(ui, "Open restored folder", false).clicked()
-                        && let Err(error) = cleanup::show_storage_folder(path)
-                    {
+                    if button(ui, "Open restored folder", false).clicked() {
+                        report.open_error = cleanup::show_storage_folder(path).err();
+                    }
+                    if let Some(error) = &report.open_error {
                         note(ui, error);
                     }
                 }
@@ -211,6 +212,7 @@ impl Tools {
                     .chain(visible.registry.iter().copied().cloned().map(Entry::Key));
                 let mut groups=BTreeMap::<String,Vec<Entry>>::new();
                 for entry in entries {groups.entry(entry.app().to_lowercase()).or_default().push(entry);}
+                let destinations: Vec<_> = self.selection.iter().map(Entry::destination_key).collect();
                 for (name,mut group) in groups {
                     group.sort_by_key(|e|std::cmp::Reverse(e.created()));
                     let title=format!("{}  ·  {}",group[0].app(),group.len());
@@ -220,13 +222,7 @@ impl Tools {
                         .default_open(visible.folders.len()+visible.registry.len()<=4)
                         .show(ui,|ui| {
                             for entry in group {
-                                let mut checked=self.selection.contains(&entry);
-                                let enabled=selected&&(checked||self.selection.len()<MAX_ITEMS);
-                                let response=ui.add_enabled(enabled,egui::Checkbox::new(&mut checked,entry.destination()));
-                                if response.changed() {
-                                    if checked{self.selection.push(entry.clone())}else{self.selection.retain(|s|s!=&entry)}
-                                }
-                                note(ui,entry.detail(items.content_checked));
+                                self.group_row(ui, entry, selected, &destinations, items.content_checked);
                             }
                         });
                 }
@@ -242,6 +238,42 @@ impl Tools {
                     if let Some(first)=self.selection.first(){note(ui,format!("{}   ·   {} / {MAX_ITEMS}",first.app(),self.selection.len()))}
                 });
             });
+    }
+
+    fn group_row(
+        &mut self,
+        ui: &mut Ui,
+        entry: Entry,
+        same_app: bool,
+        destinations: &[PathBuf],
+        content_checked: bool,
+    ) {
+        let mut checked = self.selection.contains(&entry);
+        let conflict = same_app && !checked && overlaps(destinations, &entry.destination_key());
+        let enabled = same_app && !conflict && (checked || self.selection.len() < MAX_ITEMS);
+        let id = match &entry {
+            Entry::Folder(b) => ("folder", &b.id),
+            Entry::Key(b) => ("key", &b.id),
+        };
+        let response = ui
+            .push_id(id, |ui| {
+                ui.add_enabled(
+                    enabled,
+                    egui::Checkbox::new(&mut checked, entry.destination()),
+                )
+            })
+            .inner;
+        note(ui, entry.detail(content_checked));
+        if conflict {
+            note(ui, "This destination overlaps a selected backup.");
+        }
+        if response.changed() {
+            if checked {
+                self.selection.push(entry);
+            } else {
+                self.selection.retain(|s| s != &entry);
+            }
+        }
     }
 }
 

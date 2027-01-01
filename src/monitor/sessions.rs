@@ -196,10 +196,7 @@ impl Archive {
         legacy: Option<(Snapshot, [u8; 32])>,
     ) -> Result<Option<Comparison>, String> {
         let choices = self.choices(legacy.is_some());
-        let Some(name) = preferred
-            .filter(|n| choices.iter().any(|c| c == n))
-            .or_else(|| choices.first().map(String::as_str))
-        else {
+        let Some(name) = preferred.or_else(|| choices.first().map(String::as_str)) else {
             return Ok(None);
         };
         let mut comparison = if name.is_empty() {
@@ -244,6 +241,19 @@ fn read() -> Result<Archive, String> {
 }
 pub(crate) fn load(preferred: Option<&str>) -> Result<Option<Comparison>, String> {
     read()?.open(preferred, Snapshot::load()?)
+}
+// Only an explicit reload may fall back to another available session.
+pub(crate) fn reload(preferred: Option<&str>) -> Result<Option<Comparison>, String> {
+    let archive = read()?;
+    let legacy = Snapshot::load()?;
+    let available = preferred.filter(|name| {
+        if name.is_empty() {
+            legacy.is_some()
+        } else {
+            archive.pairs.iter().any(|pair| pair.name == *name)
+        }
+    });
+    archive.open(available, legacy)
 }
 pub(crate) fn historical(
     selected: Selection,
@@ -293,6 +303,18 @@ mod tests {
             sources: Default::default(),
         }
     }
+    #[test]
+    fn opening_a_missing_session_never_substitutes_another_comparison() {
+        let mut book = Archive::default();
+        book.create("Editor".into(), sample(1)).unwrap();
+        assert_eq!(book.open(Some("Music"), None).unwrap_err(), CHANGED);
+        assert_eq!(book.open(Some(""), None).unwrap_err(), CHANGED);
+        assert_eq!(
+            book.open(None, None).unwrap().unwrap().selected.name,
+            "Editor"
+        );
+    }
+
     #[test]
     fn named_pairs_survive_reload_and_reject_stale_comparisons_and_clears() {
         let mut book = Archive::default();

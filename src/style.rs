@@ -326,6 +326,15 @@ pub fn inset(rect: Rect, x: f32, w: f32) -> Rect {
     Rect::from_min_size(rect.min + vec2(x, 0.), vec2(w, rect.height()))
 }
 
+pub fn search_hint() -> String {
+    format!(
+        "{}\n{}\n{}",
+        tr("Combine words or use quotes for a phrase."),
+        r#"name:"Visual Studio"   publisher:Microsoft   version:17   path:Tools"#,
+        "size:>=1GB   size:<500MB   size:unknown"
+    )
+}
+
 pub fn search_input(
     ui: &mut Ui,
     rect: Rect,

@@ -279,6 +279,21 @@ impl App {
         if self.catalog.apps != apps {
             self.deep.invalidate();
         }
+        // Never substitute a new registration or command into a reviewed
+        // selection. The active queue owns its order and validates each launch.
+        if !self.flow.running && !self.flow.selected.is_empty() {
+            let before = self.flow.selected.len();
+            self.flow
+                .selected
+                .retain(|p| apps.contains(p) && !self.prefs.protected(p));
+            if self.flow.selected.len() != before {
+                self.flow.quiet = false;
+                self.flow.summary = Some(
+                    "Some selected apps changed or are unavailable. Review the remaining queue."
+                        .into(),
+                );
+            }
+        }
         self.win.reconcile(&apps);
         self.catalog.apps = apps;
         self.catalog.filter();

@@ -15,6 +15,25 @@ pub(super) fn message(key: &str, language: Language) -> Option<&'static str> {
             "Nach Dateiname oder Pfad suchen",
         ],
         "Files" => ["Fichiers", "الملفات", "Archivos", "Dateien"],
+        "By path" => ["Par chemin", "حسب المسار", "Por ruta", "Nach Pfad"],
+        "Clear search" => [
+            "Effacer la recherche",
+            "مسح البحث",
+            "Borrar búsqueda",
+            "Suche löschen",
+        ],
+        "No files available for individual recovery." => [
+            "Aucun fichier ne peut être récupéré séparément.",
+            "لا توجد ملفات يمكن استعادتها بشكل منفرد.",
+            "No hay archivos disponibles para recuperar por separado.",
+            "Keine Dateien für die Einzelwiederherstellung verfügbar.",
+        ],
+        "This destination overlaps a selected backup." => [
+            "Cette destination chevauche celle d’une sauvegarde sélectionnée.",
+            "تتداخل هذه الوجهة مع وجهة نسخة احتياطية محددة.",
+            "Este destino se solapa con el de una copia seleccionada.",
+            "Dieses Ziel überschneidet sich mit dem einer ausgewählten Sicherung.",
+        ],
         "Unsupported names skipped" => [
             "Noms non pris en charge ignorés",
             "تم تخطي الأسماء غير المدعومة",

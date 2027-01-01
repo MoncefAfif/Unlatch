@@ -21,7 +21,7 @@ use winreg::{RegKey, enums::*};
 mod export;
 pub(crate) use export::{Format, Preview};
 mod sessions;
-pub(crate) use sessions::{Selection, capture, clear, compare, historical, load};
+pub(crate) use sessions::{Selection, capture, clear, compare, historical, load, reload};
 
 const FILE: &str = "snapshot.dat";
 const LIMIT: usize = 4096;
@@ -221,6 +221,30 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Filter {
+    #[default]
+    All,
+    Added,
+    Removed,
+    Changed,
+}
+
+impl Filter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All changes",
+            Self::Added => "Added",
+            Self::Removed => "Removed",
+            Self::Changed => "Changed",
+        }
+    }
+
+    fn shows(self, kind: Self) -> bool {
+        self == Self::All || self == kind
+    }
+}
+
 #[derive(Debug, Default)]
 struct Delta {
     before: usize,
@@ -264,6 +288,15 @@ impl Delta {
     fn count(&self) -> usize {
         self.added.len() + self.removed.len() + self.changed.len()
     }
+
+    fn visible(&self, filter: Filter) -> usize {
+        match filter {
+            Filter::All => self.count(),
+            Filter::Added => self.added.len(),
+            Filter::Removed => self.removed.len(),
+            Filter::Changed => self.changed.len(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -281,6 +314,15 @@ pub(crate) struct Comparison {
 impl Comparison {
     pub(crate) fn compared(&self) -> bool {
         self.after.is_some()
+    }
+
+    pub(crate) fn historical_span(&self) -> Option<(usize, usize)> {
+        (self.readings.len() >= 3 && self.span != (0, self.readings.len() - 1)).then_some(self.span)
+    }
+
+    pub(crate) fn same_pair(&self, other: &Self) -> bool {
+        // A legacy revision covers only the baseline, never the second reading.
+        !self.selected.name.is_empty() && self.selected == other.selected && self.span == other.span
     }
 
     // A baseline can be replaced in another window, even within the same second.
@@ -337,7 +379,22 @@ impl Comparison {
         (span != self.span).then_some(span)
     }
 
-    pub(crate) fn render(&self, ui: &mut Ui) {
+    pub(crate) fn choose_filter(&self, ui: &mut Ui, filter: &mut Filter) {
+        ui.horizontal_wrapped(|ui| {
+            for kind in [Filter::All, Filter::Added, Filter::Removed, Filter::Changed] {
+                let count: usize = self.groups.iter().map(|g| g.visible(kind)).sum();
+                ui.selectable_value(filter, kind, tr(&format!("{} ({count})", kind.label())));
+            }
+        });
+        if *filter != Filter::All {
+            note(
+                ui,
+                "Exports include only matching changes. Source totals stay unfiltered.",
+            );
+        }
+    }
+
+    pub(crate) fn render(&self, ui: &mut Ui, filter: Filter) {
         let age = |t| {
             let elapsed = now().saturating_sub(t);
             match elapsed {
@@ -371,11 +428,13 @@ impl Comparison {
                 Some(after) => format!("{}   ·   {}  →  {after}", tr(name), group.before),
                 None => format!("{}   ·   {}", tr(name), group.before),
             };
-            if group.partial() || group.count() == 0 {
+            if group.partial() || group.visible(filter) == 0 {
                 ui.horizontal_wrapped(|ui| {
                     raw_heading(ui, label, 15.);
                     if group.partial() {
                         note(ui, "Incomplete");
+                    } else if group.count() != 0 {
+                        note(ui, "No matching changes");
                     } else if self.after.is_some() {
                         note(ui, "No differences");
                     }
@@ -393,22 +452,23 @@ impl Comparison {
                 ))
                 .default_open(true)
                 .show(ui, |ui| {
-                    for (kind, count, color) in [
-                        ("Added", group.added.len(), green()),
-                        ("Removed", group.removed.len(), danger()),
-                        ("Changed", group.changed.len(), accent()),
+                    for (kind, color) in [
+                        (Filter::Added, green()),
+                        (Filter::Removed, danger()),
+                        (Filter::Changed, accent()),
                     ] {
-                        if count == 0 {
+                        let count = group.visible(kind);
+                        if !filter.shows(kind) || count == 0 {
                             continue;
                         }
-                        let key = ui.id().with((kind, "page"));
+                        let key = ui.id().with((kind.label(), "page"));
                         let pages = count.div_ceil(PAGE);
                         let mut page = ui
                             .data(|d| d.get_temp::<usize>(key).unwrap_or(0))
                             .min(pages - 1);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(format!("{}   ·   {count}", tr(kind)))
+                                RichText::new(format!("{}   ·   {count}", tr(kind.label())))
                                     .color(color)
                                     .font(bold(14.)),
                             );
@@ -425,12 +485,13 @@ impl Comparison {
                         });
                         for row in page * PAGE..((page + 1) * PAGE).min(count) {
                             let text = match kind {
-                                "Added" => group.added[row].clone(),
-                                "Removed" => group.removed[row].clone(),
-                                _ => {
+                                Filter::Added => group.added[row].clone(),
+                                Filter::Removed => group.removed[row].clone(),
+                                Filter::Changed => {
                                     let (old, new) = &group.changed[row];
                                     format!("{old}   →   {new}")
                                 }
+                                Filter::All => unreachable!(),
                             };
                             ui.add(Label::new(text).wrap().selectable(true));
                         }
@@ -458,6 +519,16 @@ pub(crate) fn sample() -> Comparison {
         after.sources[i].insert("example", "Alpine Studio".into(), String::new());
     }
     Comparison::from_snapshots(&before, Some(&after), [0; 32])
+}
+
+#[cfg(test)]
+pub(crate) fn history_fixture(span: (usize, usize)) -> Comparison {
+    let mut view = fixture(1, true);
+    view.selected.name = "Editor".into();
+    view.choices = vec![view.selected.name.clone()];
+    view.readings = vec![100, 200, 200];
+    view.span = span;
+    view
 }
 
 #[cfg(test)]

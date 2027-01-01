@@ -65,22 +65,111 @@ impl Record<Vec<Row>> {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Filter {
+    #[default]
+    All,
+    Issues,
+    Leftovers,
+    Skipped,
+}
+
+impl Filter {
+    fn includes(self, row: &Row) -> bool {
+        match self {
+            Self::All => true,
+            Self::Issues => {
+                matches!(row.outcome, Outcome::Review(_) | Outcome::Failed(_))
+                    || row
+                        .scan
+                        .as_ref()
+                        .is_some_and(|s| s.blocked.is_some() || !s.warnings.is_empty())
+            }
+            Self::Leftovers => row
+                .scan
+                .as_ref()
+                .is_some_and(|s| s.parents != 0 || !s.keys.is_empty()),
+            Self::Skipped => row.outcome == Outcome::Skipped,
+        }
+    }
+}
+
+enum SaveError {
+    Results(String),
+    Forget(String),
+}
+
 #[derive(Default)]
 pub(super) struct Store {
     generation: u64,
     started: u64,
-    error: Option<String>,
+    error: Option<SaveError>,
     confirming: bool,
+    query: String,
+    filter: Filter,
 }
 
 impl Store {
+    fn reset_view(&mut self) {
+        self.confirming = false;
+        self.query.clear();
+        self.filter = Filter::All;
+    }
+
     pub(super) fn begin(&mut self) {
         self.started = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs()
             .max(1);
-        self.confirming = false;
+        self.reset_view();
+    }
+
+    pub(super) fn save_failed(&self) -> bool {
+        self.error.is_some()
+    }
+
+    fn filtered<'a>(&mut self, ui: &mut Ui, rows: &'a [Row]) -> (Vec<&'a Row>, bool) {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            changed = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text(tr("Search by app, publisher or ID"))
+                        .desired_width(ui.available_width() - 95.),
+                )
+                .changed();
+            if ui
+                .add_enabled(
+                    !self.query.is_empty() || self.filter != Filter::All,
+                    egui::Button::new(tr("Clear")).small(),
+                )
+                .clicked()
+            {
+                self.reset_view();
+                changed = true;
+            }
+        });
+        let query = self.query.trim().to_lowercase();
+        let mut matches: Vec<_> = rows.iter().filter(|r| r.matches(&query)).collect();
+        ui.horizontal_wrapped(|ui| {
+            for (filter, label) in [
+                (Filter::All, "All apps"),
+                (Filter::Issues, "Issues"),
+                (Filter::Leftovers, "Leftovers"),
+                (Filter::Skipped, "Skipped"),
+            ] {
+                let count = matches.iter().filter(|row| filter.includes(row)).count();
+                changed |= ui
+                    .selectable_value(&mut self.filter, filter, format!("{} ({count})", tr(label)))
+                    .changed();
+            }
+        });
+        if changed {
+            self.confirming = false;
+        }
+        matches.retain(|r| self.filter.includes(r));
+        (matches, changed)
     }
 
     fn encode(&self, rows: &[Row], disk: Option<&[u8]>) -> Result<Vec<u8>, String> {
@@ -100,13 +189,22 @@ impl Store {
     }
 
     fn save(&mut self, rows: &[Row]) -> bool {
-        if !cfg!(any(test, feature = "preview"))
-            && let Err(error) = history::update_local(FILE, |disk| {
+        let write = if self.generation == u64::MAX {
+            Err(std::io::Error::other(CHANGED))
+        } else if cfg!(any(test, feature = "preview")) {
+            Ok(())
+        } else {
+            history::update_local(FILE, |disk| {
                 self.encode(rows, disk.as_deref())
                     .map_err(std::io::Error::other)
             })
-        {
-            self.error = Some(error.to_string());
+        };
+        if let Err(error) = write {
+            self.error = Some(if rows.is_empty() {
+                SaveError::Forget(error.to_string())
+            } else {
+                SaveError::Results(error.to_string())
+            });
             return false;
         }
         self.generation += 1;
@@ -209,6 +307,14 @@ impl Row {
         matches!(self.outcome, Outcome::Completed | Outcome::Review(_))
     }
 
+    fn matches(&self, query: &str) -> bool {
+        let p = &self.target;
+        query.is_empty()
+            || [&p.name, &p.publisher, &p.id]
+                .iter()
+                .any(|s| s.to_lowercase().contains(query))
+    }
+
     fn review_target(&self) -> Option<Program> {
         self.can_review().then(|| self.target.target())
     }
@@ -224,6 +330,9 @@ impl Row {
             ui.label(RichText::new(tr(label)).color(color).strong());
             ui.add(egui::Label::new(RichText::new(&self.target.name).font(bold(15.))).wrap())
                 .on_hover_text(&self.target.id);
+            if !self.target.publisher.trim().is_empty() {
+                ui.label(RichText::new(&self.target.publisher).color(muted()));
+            }
         });
         if let Outcome::Failed(message) | Outcome::Review(Some(message)) = &self.outcome {
             ui.colored_label(danger(), tr(message));
@@ -255,13 +364,14 @@ impl Flow {
         self.results = record.rows;
     }
 
-    pub(super) fn record_start(&mut self) {
+    pub(super) fn record_start(&mut self) -> bool {
         // Until the vendor wizard returns, an interrupted launch must
         // remain uncertain on disk. Never restart it on the user's behalf.
         if let Some(row) = self.results.get_mut(self.index.saturating_sub(1)) {
             row.outcome = Outcome::Review(None);
-            self.batch_store.save(&self.results);
+            return self.batch_store.save(&self.results);
         }
+        false
     }
 
     pub(super) fn record_scan(&mut self, report: &Report, inventory: Option<&[String]>) {
@@ -320,7 +430,7 @@ impl App {
             && !self.flow.results.is_empty()
             && ui.small_button(tr("View batch results")).clicked()
         {
-            self.flow.batch_store.confirming = false;
+            self.flow.batch_store.reset_view();
             self.dialog = Some(Dialog::BatchResults);
         }
     }
@@ -329,51 +439,74 @@ impl App {
         let results = &self.flow.results;
         heading(ui, "Batch cleanup review", 21.);
         let store = &mut self.flow.batch_store;
-        if let Some(error) = &store.error {
+        if let Some(SaveError::Results(error)) = &store.error {
             ui.colored_label(danger(), tr("Could not save batch results."));
             ui.label(tr(error));
-        }
-        if store.started != 0 {
-            note(ui, crate::guide::utc(store.started));
+            if !matches!(error.as_str(), CHANGED | INVALID)
+                && ui.small_button(tr("Retry saving results")).clicked()
+            {
+                store.confirming = false;
+                store.save(results);
+            }
+        } else if let Some(SaveError::Forget(error)) = &store.error {
+            ui.colored_label(danger(), tr("Could not forget batch results."));
+            ui.label(tr(error));
         }
         let completed = results
             .iter()
             .filter(|r| r.outcome == Outcome::Completed)
             .count();
-        ui.label(
-            RichText::new(format!(
-                "{}   {completed} / {}",
-                tr("Completed"),
-                results.len()
-            ))
-            .color(accent())
-            .strong(),
-        );
-        note(
-            ui,
-            "Latest scans by app. Scan again before choosing what to move. Nothing is selected automatically.",
-        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{}   {completed} / {}",
+                    tr("Completed"),
+                    results.len()
+                ))
+                .color(accent())
+                .strong(),
+            );
+            if store.started != 0 {
+                note(ui, crate::guide::utc(store.started));
+            }
+        });
+        if !store.confirming && store.error.is_none() {
+            note(
+                ui,
+                "Latest scans by app. Scan again before choosing what to move. Nothing is selected automatically.",
+            );
+        }
+        let (rows, changed) = store.filtered(ui, results);
         let mut review = None;
-        ScrollArea::vertical()
+        let mut scroll = ScrollArea::vertical()
             .id_salt("batch results")
-            .max_height((limit - 54.).max(90.))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for row in results {
-                    ui.push_id(&row.target.id, |ui| {
-                        ui.separator();
-                        if let Some(app) = row.show(ui, &self.prefs) {
-                            review = Some(app);
-                        }
-                    });
-                }
-            });
+            .max_height((limit - 120.).max(90.))
+            .auto_shrink([false, true]);
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
+            if rows.is_empty() {
+                note(ui, "No matches in the available entries.");
+            }
+            for row in rows {
+                ui.push_id(&row.target.id, |ui| {
+                    ui.separator();
+                    if let Some(app) = row.show(ui, &self.prefs) {
+                        review = Some(app);
+                    }
+                });
+            }
+        });
         ui.separator();
         if let Some(app) = review {
             self.start(ui.ctx(), Job::Scan(app));
             return true;
         }
         if store.confirming {
+            if store.filter != Filter::All || !store.query.is_empty() {
+                ui.strong(tr("Forget all results, including hidden apps?"));
+            }
             note(ui, "Pending scans and backups will be kept.");
         }
         ui.horizontal_wrapped(|ui| {
@@ -386,6 +519,7 @@ impl App {
                 }
                 if button(ui, "Confirm", true).clicked() && store.save(&[]) {
                     self.flow.results.clear();
+                    store.reset_view();
                     return true;
                 }
             } else if ui.small_button(tr("Forget batch results")).clicked() {
@@ -482,6 +616,76 @@ mod tests {
         assert!(store.encode(&rows, Some(&cleared)).is_err());
         assert!(store.encode(&rows, Some(b"invalid")).is_err());
         assert!(Record::decode(br#"{"generation":1,"started":1,"rows":[]}"#).is_err());
+    }
+
+    #[test]
+    fn issue_and_leftover_filters_include_completed_scans_with_followup() {
+        let mut row = Row::new(&app("registration-A"));
+        assert!(row.matches("registration-a"));
+        assert!(row.matches("publisher"));
+        assert!(row.matches("same name"));
+        assert!(!row.matches("command"));
+        assert!(Filter::Skipped.includes(&row));
+        assert!(!Filter::Issues.includes(&row));
+        row.outcome = Outcome::Review(None);
+        assert!(Filter::Issues.includes(&row));
+        assert!(!Filter::Leftovers.includes(&row));
+        row.outcome = Outcome::Completed;
+        let Ok(Done::Scanned(mut report, _, _)) = scanned("registration-A") else {
+            unreachable!()
+        };
+        report.found.clear();
+        row.scan = Some(Snapshot::from_scan(&report, None));
+        assert!(!Filter::Issues.includes(&row));
+        assert!(Filter::Leftovers.includes(&row), "registry-only result");
+        report.warnings.push("Partial scan".into());
+        row.scan = Some(Snapshot::from_scan(&report, None));
+        assert!(Filter::Issues.includes(&row));
+        assert!(Filter::Leftovers.includes(&row));
+        report.warnings.clear();
+        report.registry.clear();
+        row.scan = Some(Snapshot::from_scan(&report, None));
+        assert!(!Filter::Issues.includes(&row));
+        assert!(!Filter::Leftovers.includes(&row));
+    }
+
+    #[test]
+    fn unsaved_batch_results_pause_before_the_next_launch() {
+        let mut f = Flow {
+            selected: vec![app("A"), app("B")],
+            quiet: true,
+            ..Default::default()
+        };
+        f.active = f.begin().unwrap().id;
+        f.record_launch(&scanned("A"), true);
+        f.batch_store.error = Some(SaveError::Results("Could not write batch.dat".into()));
+        assert!(f.next(true).is_none());
+        assert_eq!(f.selected, [app("B")]);
+        assert_eq!(f.results[0].outcome, Outcome::Completed);
+        assert_eq!(f.results[1].outcome, Outcome::Skipped);
+        assert!(!f.running && !f.quiet && f.queue.is_empty());
+        assert!(f.batch_store.save(&f.results));
+        assert!(f.batch_store.error.is_none() && !f.running);
+    }
+
+    #[test]
+    fn unavailable_batch_journal_blocks_launch_and_rolls_back_only_the_new_checkpoint() {
+        let ctx = egui::Context::default();
+        let mut state = App::new(&ctx);
+        state.task = None;
+        let previous = Pending::from_app(&app("original"));
+        state.flow.pending.push(previous.clone());
+        state.flow.selected = vec![app("A"), app("B")];
+        let next = state.flow.begin().unwrap();
+        state.flow.batch_store.generation = u64::MAX;
+        let reason = state.before_launch(&next).unwrap_err();
+        assert_eq!(reason, "Could not save batch results.");
+        state.launch_blocked(reason);
+        assert_eq!(state.flow.pending, [previous]);
+        assert!(state.flow.before_current_launch.is_none());
+        assert!(state.task.is_none() && !state.flow.running);
+        assert!(matches!(state.flow.results[0].outcome, Outcome::Failed(_)));
+        assert_eq!(state.flow.results[1].outcome, Outcome::Skipped);
     }
 
     #[test]

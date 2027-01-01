@@ -1,36 +1,82 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Path,
+    Largest,
+}
+
 pub(in crate::recovery_tools) struct FilePicker {
     index: Box<cleanup::FileIndex>,
     query: String,
+    order: Order,
+    ordered: Vec<usize>,
     rows: Vec<usize>,
+    bytes: u64,
     selected: Option<usize>,
 }
 
 impl FilePicker {
     pub(super) fn new(index: Box<cleanup::FileIndex>) -> Self {
-        Self {
-            rows: index.rows().map(|(i, _)| i).collect(),
+        let count = index.rows().len();
+        let mut picker = Self {
+            ordered: (0..count).collect(),
             index,
             query: String::new(),
+            order: Order::Path,
+            rows: Vec::new(),
+            bytes: 0,
             selected: None,
-        }
+        };
+        picker.sort();
+        picker
+    }
+
+    fn sort(&mut self) {
+        // Only reorder IDs. A rendered row number must never become a file ID.
+        let index = &self.index;
+        let largest = self.order == Order::Largest;
+        self.ordered.sort_unstable_by_key(|&id| {
+            index
+                .file(id)
+                .map(|(path, bytes)| (std::cmp::Reverse(if largest { bytes } else { 0 }), path))
+        });
+        self.filter();
     }
 
     fn filter(&mut self) {
-        let query = self.query.trim().to_lowercase();
-        self.rows = self
+        let query = search_query(&self.query);
+        let base = self
             .index
-            .rows()
-            .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
-            .map(|(i, _)| i)
-            .collect();
+            .backup()
+            .original
+            .to_string_lossy()
+            .to_lowercase();
+        let relative = query
+            .strip_prefix(&base)
+            .and_then(|tail| tail.strip_prefix('\\'));
+        self.rows.clear();
+        self.bytes = 0;
+        for &id in &self.ordered {
+            let Some((path, bytes)) = self.index.file(id) else {
+                continue;
+            };
+            if query.is_empty()
+                || match relative {
+                    Some(prefix) => path.to_lowercase().starts_with(prefix),
+                    None => path.to_lowercase().contains(&query),
+                }
+            {
+                self.rows.push(id);
+                self.bytes = self.bytes.saturating_add(bytes);
+            }
+        }
     }
 
     fn choose(&mut self, ui: &mut Ui, limit: f32) {
         heading(ui, "Recover a file", 22.);
         ui.add(egui::Label::new(RichText::new(&self.index.backup().app).color(ink())).truncate());
-        let changed = ui
+        let mut changed = ui
             .add(
                 egui::TextEdit::singleline(&mut self.query)
                     .hint_text(tr("Search by filename or path"))
@@ -38,11 +84,32 @@ impl FilePicker {
                     .char_limit(256),
             )
             .changed();
-        if changed {
+        let order = self.order;
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.order, Order::Path, tr("By path"));
+            ui.selectable_value(&mut self.order, Order::Largest, tr("Largest first"));
+            if !self.query.is_empty() && ui.small_button(tr("Clear search")).clicked() {
+                self.query.clear();
+                changed = true;
+            }
+        });
+        if order != self.order {
+            self.sort();
+            changed = true;
+        } else if changed {
             self.filter();
         }
         ui.horizontal_wrapped(|ui| {
-            note(ui, format!("{}  ·  {}", tr("Files"), self.rows.len()));
+            note(
+                ui,
+                format!(
+                    "{}  ·  {} / {}  ·  {}",
+                    tr("Files"),
+                    self.rows.len(),
+                    self.ordered.len(),
+                    human_bytes(self.bytes)
+                ),
+            );
             if self.index.skipped() > 0 {
                 note(
                     ui,
@@ -55,12 +122,19 @@ impl FilePicker {
             }
         });
         if self.rows.is_empty() {
-            note(ui, "No matching files.");
+            note(
+                ui,
+                if self.ordered.is_empty() {
+                    "No files available for individual recovery."
+                } else {
+                    "No matching files."
+                },
+            );
             return;
         }
         let mut area = ScrollArea::vertical()
             .id_salt(("recovery files", &self.index.backup().id))
-            .max_height((limit - 72.).max(70.));
+            .max_height((limit - 100.).max(70.));
         if changed {
             area = area.vertical_scroll_offset(0.);
         }
@@ -69,16 +143,21 @@ impl FilePicker {
                 let Some((name, bytes)) = self.index.file(i) else {
                     continue;
                 };
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 98.).max(60.);
-                    if ui
-                        .add_sized([width, 30.], egui::Button::new(name).truncate())
-                        .on_hover_text(name)
-                        .clicked()
-                    {
-                        self.selected = Some(i);
-                    }
-                    note(ui, human_bytes(bytes));
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 98.).max(60.);
+                        if ui
+                            .add_sized(
+                                [width, 30.],
+                                egui::Button::new(path_label(ui, name, width)).truncate(),
+                            )
+                            .on_hover_text(name)
+                            .clicked()
+                        {
+                            self.selected = Some(i);
+                        }
+                        note(ui, human_bytes(bytes));
+                    })
                 });
             }
         });
@@ -122,6 +201,30 @@ impl FilePicker {
     }
 }
 
+// Keep the filename and extension visible when several paths share a long prefix.
+// Measure a bounded suffix even if a path is thousands of characters long.
+pub(super) fn path_label<'a>(ui: &Ui, path: &'a str, width: f32) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let available = width - ui.spacing().button_padding.x * 2. - 6.;
+    ui.fonts(|fonts| {
+        let mut remaining = available - fonts.glyph_width(&font, '…');
+        let mut start = path.len();
+        for (i, ch) in path.char_indices().rev().take(128) {
+            remaining -= fonts.glyph_width(&font, ch);
+            if remaining < 0. {
+                break;
+            }
+            start = i;
+        }
+        if start == 0 {
+            Cow::Borrowed(path)
+        } else {
+            Cow::Owned(format!("…{}", &path[start..]))
+        }
+    })
+}
+
 impl Tools {
     pub(crate) fn clear_picker(&mut self) {
         self.picker = None;
@@ -162,5 +265,43 @@ impl App {
             return true;
         }
         cancel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selective_recovery_preserves_a_unicode_suffix_on_deep_paths() {
+        let ctx = egui::Context::default();
+        crate::style::setup(&ctx);
+        let path = format!("{}résumé.sav", "資料\\".repeat(800));
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let label = path_label(ui, &path, 230.);
+                assert!(label.starts_with('…') && label.ends_with("résumé.sav"));
+                assert_eq!(path_label(ui, "résumé.sav", 230.), "résumé.sav");
+            });
+        });
+    }
+
+    #[test]
+    fn selective_recovery_accepts_a_quoted_original_path_and_resets_empty_totals() {
+        let mut picker = FilePicker::new(Box::new(cleanup::FileIndex::sample()));
+        picker.query = format!(
+            r#""{}\GAMES\world.sav""#,
+            picker.index.backup().original.display()
+        );
+        picker.filter();
+        assert_eq!(picker.rows, [1]);
+        assert_eq!(picker.bytes, 128);
+        picker.query = "nothing here".into();
+        picker.filter();
+        assert!(picker.rows.is_empty());
+        assert_eq!(picker.bytes, 0);
+        picker.query.clear();
+        picker.filter();
+        assert_eq!(picker.bytes, 2176);
     }
 }

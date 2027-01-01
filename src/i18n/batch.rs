@@ -3,6 +3,11 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "Could not forget batch results." => ["No se pudieron borrar los resultados del lote.", "Stapelergebnisse konnten nicht gelöscht werden.", "Impossible d’effacer les résultats du lot.", "تعذر مسح نتائج الدفعة."],
+        "Retry saving results" => ["Volver a guardar los resultados", "Ergebnisse erneut speichern", "Réessayer d’enregistrer les résultats", "إعادة محاولة حفظ النتائج"],
+        "Search by app, publisher or ID" => ["Buscar por aplicación, editor o ID", "Nach App, Herausgeber oder ID suchen", "Rechercher par application, éditeur ou ID", "البحث بالتطبيق أو الناشر أو المعرّف"],
+        "Issues" => ["Problemas", "Probleme", "Problèmes", "مشكلات"],
+        "Forget all results, including hidden apps?" => ["¿Olvidar todos los resultados, incluidas las aplicaciones ocultas?", "Alle Ergebnisse löschen, auch für ausgeblendete Apps?", "Effacer tous les résultats, y compris ceux des applications masquées ?", "هل تريد مسح كل النتائج، بما فيها نتائج التطبيقات المخفية؟"],
         "The latest batch results are encrypted for this Windows account. Starting a new queue replaces them." => ["Se cifran los últimos resultados para esta cuenta de Windows. Una nueva cola los sustituirá.", "Die letzten Stapelergebnisse sind für dieses Windows-Konto verschlüsselt. Eine neue Warteschlange ersetzt sie.", "Les derniers résultats sont chiffrés pour ce compte Windows. Une nouvelle file d’attente les remplace.", "تُشفّر نتائج الدفعة الأخيرة لحساب Windows هذا. عند بدء قائمة جديدة تُستبدل هذه النتائج."],
         "Could not save batch results." => ["No se pudieron guardar los resultados del lote.", "Stapelergebnisse konnten nicht gespeichert werden.", "Impossible d’enregistrer les résultats du lot.", "تعذر حفظ نتائج الدفعة."],
         "Invalid saved batch results." => ["Los resultados del lote guardado no son válidos.", "Die gespeicherten Stapelergebnisse sind ungültig.", "Les résultats enregistrés du lot sont invalides.", "نتائج الدفعة المحفوظة غير صالحة."],

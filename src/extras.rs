@@ -22,6 +22,7 @@ pub(crate) struct Tools {
     auto: bool,
     result: Option<Check>,
     snapshot: Option<Arc<monitor::Comparison>>,
+    change_filter: monitor::Filter,
     session_name: String,
     loaded: bool,
 }
@@ -40,6 +41,16 @@ impl Tools {
         Action::SnapshotLoad(self.snapshot.as_ref().map(|s| s.selected.name.clone()))
     }
 
+    fn monitor_navigation(&self) -> Action {
+        if let Some(view) = &self.snapshot {
+            if let Some((from, to)) = view.historical_span() {
+                return Action::SnapshotReadings(view.selected.clone(), from, to);
+            }
+            return Action::SnapshotSelect(view.selected.name.clone());
+        }
+        self.reload()
+    }
+
     fn accept_snapshot(&mut self, loaded: Option<monitor::Comparison>) {
         self.loaded = true;
         if let (Some(previous), Some(baseline)) = (&mut self.snapshot, &loaded)
@@ -50,6 +61,9 @@ impl Tools {
             }
             return;
         }
+        if !matches!((&self.snapshot, &loaded), (Some(a), Some(b)) if a.same_pair(b)) {
+            self.change_filter = monitor::Filter::All;
+        }
         self.snapshot = loaded.map(Arc::new);
     }
 }
@@ -57,11 +71,17 @@ pub(crate) enum Action {
     Report(crate::guide::Summary),
     SaveReport(PathBuf, String),
     SnapshotLoad(Option<String>),
+    SnapshotSelect(String),
     SnapshotReadings(monitor::Selection, usize, usize),
     SnapshotSave(String),
     SnapshotDiff(monitor::Selection),
     SnapshotClear(monitor::Selection),
-    PreviewComparison(Arc<monitor::Comparison>, monitor::Format, bool),
+    PreviewComparison(
+        Arc<monitor::Comparison>,
+        monitor::Format,
+        bool,
+        monitor::Filter,
+    ),
     SaveComparison(PathBuf, monitor::Preview),
     Export(PathBuf, Vec<crate::Program>),
 }
@@ -80,7 +100,9 @@ impl Action {
         match self {
             Self::Report(_) => "Preparing cleanup report…",
             Self::SaveReport(..) => "Saving cleanup report…",
-            Self::SnapshotLoad(_) | Self::SnapshotReadings(..) => "Opening saved snapshot…",
+            Self::SnapshotLoad(_) | Self::SnapshotSelect(_) | Self::SnapshotReadings(..) => {
+                "Opening saved snapshot…"
+            }
             Self::SnapshotSave(_) => "Capturing installation snapshot…",
             Self::SnapshotDiff(_) => "Comparing local snapshots…",
             Self::SnapshotClear(_) => "Clearing saved snapshot…",
@@ -111,14 +133,17 @@ impl Action {
                 cli::save_report(&path, &body)?;
                 return Ok(Outcome::SavedReport);
             }
-            Self::SnapshotLoad(name) => monitor::load(name.as_deref())?,
+            Self::SnapshotLoad(name) => monitor::reload(name.as_deref())?,
+            Self::SnapshotSelect(name) => monitor::load(Some(&name))?,
             Self::SnapshotReadings(selection, from, to) => {
                 Some(monitor::historical(selection, from, to)?)
             }
             Self::SnapshotSave(name) => return monitor::capture(name).map(Outcome::Captured),
             Self::SnapshotDiff(selected) => monitor::compare(selected)?,
-            Self::PreviewComparison(snapshot, format, names) => {
-                return snapshot.preview(format, names).map(Outcome::Preview);
+            Self::PreviewComparison(snapshot, format, names, filter) => {
+                return snapshot
+                    .preview(format, names, filter)
+                    .map(Outcome::Preview);
             }
             Self::SaveComparison(path, preview) => {
                 preview.save(&path)?;
@@ -155,7 +180,7 @@ impl App {
     pub(crate) fn refresh_on_navigation(&mut self, ctx: &Context) {
         if self.page == crate::Page::Monitor {
             if !cfg!(feature = "preview") {
-                self.start(ctx, Job::Extra(self.extras.reload()));
+                self.start(ctx, Job::Extra(self.extras.monitor_navigation()));
             }
         } else {
             self.refresh(ctx);
@@ -164,8 +189,9 @@ impl App {
 
     fn preview_comparison(&mut self, ctx: &Context, format: monitor::Format, names: bool) {
         if let Some(snapshot) = self.extras.snapshot.clone() {
+            let filter = self.extras.change_filter;
             if cfg!(feature = "preview") {
-                self.dialog = Some(match snapshot.preview(format, names) {
+                self.dialog = Some(match snapshot.preview(format, names, filter) {
                     Ok(preview) => Dialog::ExportComparison(preview),
                     Err(message) => Dialog::Error(message),
                 });
@@ -173,7 +199,7 @@ impl App {
             }
             self.start(
                 ctx,
-                Job::Extra(Action::PreviewComparison(snapshot, format, names)),
+                Job::Extra(Action::PreviewComparison(snapshot, format, names, filter)),
             );
         }
     }
@@ -286,7 +312,7 @@ impl App {
                             .selected_text(snapshot.selected.label()).width(160.).show_ui(ui,|ui|{
                                 for name in &snapshot.choices {
                                     if ui.selectable_label(*name==snapshot.selected.name,monitor::Selection::title(name)).clicked(){
-                                        self.start(ui.ctx(),Job::Extra(Action::SnapshotLoad(Some(name.clone()))));
+                                        self.start(ui.ctx(),Job::Extra(Action::SnapshotSelect(name.clone())));
                                     }
                                 }
                             });
@@ -303,6 +329,9 @@ impl App {
                     if let Some((from, to)) = snapshot.choose_readings(ui) {
                         self.start(ui.ctx(), Job::Extra(Action::SnapshotReadings(snapshot.selected.clone(), from, to)));
                     }
+                    if snapshot.compared() {
+                        snapshot.choose_filter(ui, &mut self.extras.change_filter);
+                    }
                 }
                 ui.horizontal_wrapped(|ui|{
                     ui.add_enabled_ui(loaded,|ui|{
@@ -316,7 +345,7 @@ impl App {
                 });
             });
             ui.add_space(12.);
-            if let Some(snapshot)=&self.extras.snapshot{snapshot.render(ui)}
+            if let Some(snapshot)=&self.extras.snapshot{snapshot.render(ui,self.extras.change_filter)}
             else{
                 heading(ui,"What gets compared",17.);
                 note(ui,"Desktop registrations, top-level AppData folders and software keys. Changes may come from other apps. No installer is started or reversed.");
@@ -541,6 +570,29 @@ mod tests {
         ));
         tools.accept_snapshot(None);
         assert!(tools.loaded && tools.snapshot.is_none());
+    }
+
+    #[test]
+    fn monitor_navigation_keeps_the_reviewed_pair_and_filter_until_the_pair_changes() {
+        let mut tools = Tools::default();
+        tools.accept_snapshot(Some(monitor::history_fixture((0, 1))));
+        tools.change_filter = monitor::Filter::Removed;
+        assert!(matches!(
+            tools.monitor_navigation(),
+            Action::SnapshotReadings(selected, 0, 1) if selected.name == "Editor"
+        ));
+        assert!(matches!(
+            tools.monitor_refresh(),
+            Action::SnapshotLoad(Some(name)) if name == "Editor"
+        ));
+        tools.accept_snapshot(Some(monitor::history_fixture((0, 1))));
+        assert!(tools.change_filter == monitor::Filter::Removed);
+        tools.accept_snapshot(Some(monitor::history_fixture((0, 2))));
+        assert!(tools.change_filter == monitor::Filter::All);
+        assert!(matches!(
+            tools.monitor_navigation(),
+            Action::SnapshotSelect(name) if name == "Editor"
+        ));
     }
 
     #[test]

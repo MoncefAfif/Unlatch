@@ -5,6 +5,9 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key:&str, lang:Language)->Option<&'static str>{
     let words=match key {
+        "All changes" => ["Todos los cambios","Alle Änderungen","Tous les changements","جميع التغييرات"],
+        "No matching changes" => ["No hay cambios coincidentes","Keine passenden Änderungen","Aucun changement correspondant","لا توجد تغييرات مطابقة"],
+        "Exports include only matching changes. Source totals stay unfiltered." => ["Solo se exportan los cambios coincidentes. Los totales de cada origen no se filtran.","Nur passende Änderungen werden exportiert. Die Gesamtzahlen je Quelle bleiben ungefiltert.","Seuls les changements correspondants sont exportés. Les totaux par source restent inchangés.","يقتصر التصدير على التغييرات المطابقة. تبقى إجماليات كل مصدر دون تصفية."],
         "This removes the selected session and all its readings. Your installed apps and files stay in place." => ["Se borran la sesión seleccionada y todas sus lecturas. Tus aplicaciones y archivos se conservan.","Die ausgewählte Sitzung und alle zugehörigen Aufnahmen werden gelöscht. Installierte Apps und Dateien bleiben erhalten.","La session sélectionnée et tous ses relevés seront supprimés. Vos applications et vos fichiers seront conservés.","ستُحذف الجلسة المحددة وجميع قراءاتها. لن تتغير التطبيقات المثبتة أو الملفات."],
         "Earlier snapshot" => ["Captura anterior", "Frühere Aufnahme", "Capture précédente", "لقطة سابقة"],
         "Recording stopped" => ["Grabación detenida","Aufzeichnung beendet","Enregistrement terminé","انتهى التسجيل"],

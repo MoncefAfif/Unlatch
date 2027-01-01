@@ -1,6 +1,119 @@
 use super::*;
 
 #[test]
+fn refresh_drops_changed_and_missing_selections_without_replacing_commands() {
+    let mut h = Harness::new();
+    let original = h.app.catalog.apps[0].clone();
+    let mut changed = original.clone();
+    changed.command.push_str(" /different");
+    let mut missing = original.clone();
+    missing.id = "missing".into();
+    let mut kept = original.clone();
+    kept.id = "unchanged".into();
+    h.app.flow.selecting = true;
+    h.app.flow.quiet = true;
+    h.app.flow.selected = vec![original, kept.clone(), missing];
+    h.deliver(false, Ok(Done::List((vec![kept.clone(), changed], vec![]))));
+    assert_eq!(h.app.flow.selected, [kept]);
+    assert!(!h.app.flow.quiet);
+    assert!(h.app.flow.summary.is_some());
+    h.app.flow.running = true;
+    h.app.set_apps(&h.ctx, vec![]);
+    assert_eq!(h.app.flow.selected.len(), 1);
+}
+
+#[test]
+fn palette_ranks_before_limiting_and_can_open_the_full_filtered_list() {
+    let mut h = Harness::new();
+    let apps = (0..31)
+        .map(|i| Program {
+            id: i.to_string(),
+            name: if i == 30 {
+                "Studio".into()
+            } else {
+                format!("Studio extension {i}")
+            },
+            size_kb: 1024 * 1024,
+            ..Default::default()
+        })
+        .collect();
+    h.app.set_apps(&h.ctx, apps);
+    h.app.catalog.scope = model::Scope::Personal;
+    h.app.catalog.filter();
+    for key in [egui::Key::Enter, egui::Key::ArrowUp] {
+        h.app.nav.start();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h.frame(vec![Event::Text("name:studio size:>=1GB".into())]);
+        h.key(key);
+        if key == egui::Key::Enter {
+            assert!(matches!(&h.app.dialog, Some(Dialog::Details(p)) if p.id == "30"));
+            h.app.dialog = None;
+        } else {
+            h.key(egui::Key::Enter);
+            assert_eq!(h.app.catalog.rows.len(), 31);
+            assert_eq!(h.app.catalog.total_kb, 31 * 1024 * 1024);
+            assert!(h.app.catalog.scope == model::Scope::All && !h.app.nav.open);
+        }
+    }
+    assert!(h.app.task.is_none());
+}
+
+#[test]
+fn disk_search_keeps_per_tab_filters_and_can_find_missing_sizes() {
+    let mut h = Harness::new();
+    h.app.page = Page::Dashboard;
+    let apps = h.app.catalog.apps.clone();
+    h.deliver(
+        false,
+        Ok(Done::RecoveryTool(recovery_tools::Outcome::Dashboard(
+            Box::new(recovery_tools::Disk::sample()),
+            apps,
+            vec![],
+        ))),
+    );
+    h.app.catalog.scope = model::Scope::Personal;
+    h.frame(vec![]);
+    for pressed in [true, false] {
+        h.frame(vec![Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }]);
+    }
+    h.frame(vec![Event::Text("size:unknown".into())]);
+    assert_eq!(h.app.nav.storage_queries[0], "size:unknown");
+    h.click_label("Recovery by app");
+    assert_eq!(h.app.nav.storage_view, 1);
+    assert_eq!(h.app.nav.storage_queries[1], "");
+    h.app.nav.storage_view = 0;
+    h.click_label("Show all matching apps");
+    assert!(h.app.page == Page::Installed);
+    assert_eq!(h.app.catalog.search, "size:unknown");
+    assert_eq!(h.app.catalog.rows, [0]);
+}
+
+#[test]
+fn grid_can_sort_both_directions_without_leaving_grid() {
+    let mut h = Harness::new();
+    let mut small = h.app.catalog.apps[0].clone();
+    small.size_kb = 100;
+    let mut large = small.clone();
+    large.id = "other".into();
+    large.name = "Other".into();
+    large.size_kb = 500;
+    h.app.set_apps(&h.ctx, vec![small, large]);
+    h.app.nav.view = navigator::View::Grid;
+    h.click_label("Size");
+    assert_eq!(h.app.catalog.rows, [1, 0]);
+    h.click_label("Size ↓");
+    assert_eq!(h.app.catalog.rows, [0, 1]);
+    assert!(h.app.nav.view == navigator::View::Grid);
+}
+
+#[test]
 fn palette_arrows_move_selection_and_filter_changes_reset_it() {
     let mut h = Harness::new();
     h.app.nav.start();

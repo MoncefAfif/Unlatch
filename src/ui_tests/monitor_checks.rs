@@ -40,6 +40,25 @@ fn comparison_survives_navigation_and_failed_refresh() {
 }
 
 #[test]
+fn comparison_filter_shows_only_matching_rows_and_keeps_incomplete_sources_visible() {
+    let mut h = Harness::new();
+    h.screen = Rect::from_min_size(Pos2::ZERO, vec2(1200., 1330.));
+    h.app.page = Page::Monitor;
+    h.app
+        .extra_result(extras::Outcome::Snapshot(Some(monitor::fixture(1, true))));
+    h.click_label("Removed (1)");
+    assert!(h.label("Private folder").is_some());
+    assert!(h.label("Changed   ·   1").is_none());
+    assert!(h.label("Added   ·   1").is_none());
+    assert!(h.label("No matching changes").is_some());
+    assert!(h.label("Incomplete").is_some());
+    h.click_label("All changes (3)");
+    assert!(h.label("Changed   ·   1").is_some());
+    assert!(h.label("Added   ·   1").is_some());
+    assert!(h.label("No matching changes").is_none());
+}
+
+#[test]
 fn comparison_export_requires_preview_and_resets_names_on_cancel() {
     let mut h = Harness::new();
     h.app.page = Page::Monitor;

@@ -1,5 +1,5 @@
 //! Discoverable keyboard navigation and virtualized alternate catalog views.
-use crate::{App, Dialog, Page, style::*};
+use crate::{App, Dialog, Page, model::AppSearch, style::*};
 use egui::*;
 use std::collections::HashMap;
 
@@ -20,6 +20,7 @@ pub(crate) struct Navigator {
     pub top_count: usize,
     cursor: usize,
     pub storage_view: usize,
+    pub storage_queries: [String; 3],
 }
 impl Navigator {
     pub fn start(&mut self) {
@@ -76,6 +77,7 @@ impl App {
         }
         let mut target = None;
         let mut details = None;
+        let mut all_matches = false;
         let (enter, up, down) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::Enter),
@@ -95,6 +97,7 @@ impl App {
                 let field = ui.add(
                     TextEdit::singleline(&mut self.nav.query)
                         .id(search_id)
+                        .char_limit(200)
                         .desired_width(f32::INFINITY)
                         .hint_text(tr("Search pages and apps")),
                 );
@@ -108,19 +111,21 @@ impl App {
                     .into_iter()
                     .filter(|(_, name)| crate::i18n::matches_label(name, &query))
                     .collect();
-                let apps: Vec<_> = self
-                    .catalog
-                    .apps
-                    .iter()
-                    .filter(|p| {
-                        !query.is_empty()
-                            && [&p.name, &p.publisher, &p.version]
-                                .into_iter()
-                                .any(|s| s.to_lowercase().contains(&query))
-                    })
-                    .take(25)
-                    .collect();
-                let count = pages.len() + apps.len();
+                // Rank before applying the preview limit. An exact app name
+                // might be behind dozens of publisher or path matches.
+                let mut apps = Vec::new();
+                if !query.is_empty() {
+                    let search = AppSearch::new(&query);
+                    apps.extend(
+                        self.catalog
+                            .apps
+                            .iter()
+                            .filter_map(|app| search.rank(app).map(|rank| (rank, app))),
+                    );
+                    apps.sort_by_key(|(rank, _)| *rank);
+                }
+                let shown = apps.len().min(25);
+                let count = pages.len() + shown + usize::from(apps.len() > shown);
                 let cursor = &mut self.nav.cursor;
                 if field.changed() || *cursor >= count {
                     *cursor = 0;
@@ -144,13 +149,16 @@ impl App {
                         for index in 0..count {
                             let label = if let Some((_, name)) = pages.get(index) {
                                 tr(name)
+                            } else if index == pages.len() + shown {
+                                format!("{} ({})", tr("Show all matching apps"), apps.len())
                             } else {
-                                let app = apps[index - pages.len()];
+                                let app = apps[index - pages.len()].1;
                                 format!(
-                                    "{}   /   {}   {}",
+                                    "{}   /   {}   {}   {}",
                                     tr("App details"),
                                     app.name,
-                                    app.version
+                                    app.version,
+                                    app.publisher
                                 )
                             };
                             let selected = *cursor == index;
@@ -161,13 +169,19 @@ impl App {
                             if response.clicked() || (enter && selected) {
                                 if let Some((page, _)) = pages.get(index) {
                                     target = Some(*page);
+                                } else if index == pages.len() + shown {
+                                    all_matches = true;
                                 } else {
-                                    details = Some(apps[index - pages.len()].clone());
+                                    details = Some(apps[index - pages.len()].1.clone());
                                 }
                             }
                         }
                     });
                 note(ui, "↑ ↓  Navigate     Enter  Open     Esc  Close");
+                note(
+                    ui,
+                    "Try combining a name, publisher and version, or use size:>=1GB.",
+                );
                 note(
                     ui,
                     "Ctrl + F   Search     F5   Refresh     Ctrl + 1 / 2 / 3   Layout",
@@ -178,6 +192,11 @@ impl App {
             });
         if resp.should_close() {
             self.nav.open = false;
+        }
+        if all_matches {
+            self.catalog.show_matches(&self.nav.query);
+            self.reset_scroll = true;
+            target = Some(Page::Installed);
         }
         if let Some(page) = target {
             self.nav.open = false;

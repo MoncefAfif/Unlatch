@@ -42,8 +42,11 @@ impl FileIndex {
             name_bytes: 0,
             skipped: 0,
         };
-        for path in [r"settings\preferences.ini", r"games\world.sav"] {
-            index.observe(Path::new(path), 128, [0; 32]).unwrap();
+        for (path, size) in [
+            (r"settings\preferences.ini", 2048),
+            (r"games\world.sav", 128),
+        ] {
+            index.observe(Path::new(path), size, [0; 32]).unwrap();
         }
         index
     }
@@ -88,7 +91,7 @@ impl FileIndex {
         self.skipped
     }
 
-    pub(crate) fn rows(&self) -> impl Iterator<Item = (usize, &str)> {
+    pub(crate) fn rows(&self) -> impl ExactSizeIterator<Item = (usize, &str)> {
         self.entries
             .iter()
             .enumerate()

@@ -3,6 +3,14 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "Some selected apps changed or are unavailable. Review the remaining queue." => ["Algunas aplicaciones seleccionadas cambiaron o ya no están disponibles. Revisa la cola restante.","Einige ausgewählte Apps wurden geändert oder sind nicht verfügbar. Verbleibende Warteschlange prüfen.","Certaines applications sélectionnées ont changé ou sont indisponibles. Vérifiez la file restante.","تغيرت بعض التطبيقات المحددة أو لم تعد متاحة. راجع القائمة المتبقية."],
+        "Show all matching apps" => ["Mostrar todas las coincidencias","Alle passenden Apps anzeigen","Afficher toutes les applications trouvées","عرض كل التطبيقات المطابقة"],
+        "Combine words or use quotes for a phrase." => ["Combina palabras o usa comillas para una frase.","Wörter kombinieren oder eine Wortgruppe in Anführungszeichen setzen.","Combinez des mots ou encadrez une expression de guillemets.","اجمع كلمات أو استخدم علامات الاقتباس لعبارة كاملة."],
+        "Try combining a name, publisher and version, or use size:>=1GB." => ["Combina nombre, editor y versión o usa size:>=1GB.","Name, Herausgeber und Version kombinieren oder size:>=1GB verwenden.","Combinez nom, éditeur et version ou utilisez size:>=1GB.","اجمع بين الاسم والناشر والإصدار أو استخدم size:>=1GB."],
+        "Matches with a reported size" => ["Resultados con tamaño conocido","Treffer mit Größenangabe","Résultats avec taille déclarée","نتائج ذات حجم معلن"],
+        "Matching groups" => ["Grupos encontrados","Passende Gruppen","Groupes trouvés","المجموعات المطابقة"],
+        "No matching items." => ["No hay coincidencias.","Keine Treffer.","Aucun résultat.","لا توجد عناصر مطابقة."],
+        "Search folders" => ["Buscar carpetas","Ordner suchen","Rechercher des dossiers","البحث في المجلدات"],
         "No matches. Try an app, publisher or page." => ["Sin resultados. Prueba una aplicación, un editor o una página.","Keine Treffer. Nach App, Herausgeber oder Seite suchen.","Aucun résultat. Essayez une application, un éditeur ou une page.","لا توجد نتائج. ابحث عن تطبيق أو ناشر أو صفحة."],
         "↑ ↓  Navigate     Enter  Open     Esc  Close" => ["↑ ↓  Navegar     Enter  Abrir     Esc  Cerrar","↑ ↓  Navigieren     Enter  Öffnen     Esc  Schließen","↑ ↓  Parcourir     Entrée  Ouvrir     Échap  Fermer","↑ ↓  تنقل     Enter  فتح     Esc  إغلاق"],
         "Clear search and filters" => ["Borrar búsqueda y filtros","Suche und Filter löschen","Effacer la recherche et les filtres","مسح البحث وعوامل التصفية"],

@@ -16,7 +16,14 @@ pub struct Pending {
 }
 impl Pending {
     pub(crate) fn matches(&self, app: &Program) -> bool {
-        self.id == app.id
+        self.id == app.id && self.name == app.name && self.publisher == app.publisher
+    }
+    fn label(&self) -> String {
+        if self.publisher.trim().is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} · {}", self.name, self.publisher)
+        }
     }
     fn from_app(p: &Program) -> Self {
         Self {
@@ -74,11 +81,11 @@ impl Flow {
         if self.read_error {
             return Err("Saved scan list is unreadable.".into());
         }
-        if cfg!(any(test, feature = "preview")) {
-            return Ok(());
-        }
         if self.pending.len() > 500 {
             return Err("Dismiss some saved scans first.".into());
+        }
+        if cfg!(any(test, feature = "preview")) {
+            return Ok(());
         }
         history::update_local("resume.dat", |raw| {
             let disk: Vec<Pending> = raw
@@ -143,7 +150,7 @@ impl Flow {
         for saved in &self.saved {
             if let Some(app) = apps
                 .iter()
-                .find(|p| Pending::from_app(p) == *saved && !prefs.protected(p))
+                .find(|p| saved.matches(p) && !prefs.protected(p))
                 && !self.selected.contains(app)
             {
                 self.selected.push(app.clone());
@@ -190,7 +197,10 @@ impl Flow {
         if removed {
             self.selected.retain(|p| p.id != self.active);
         }
-        if !removed || self.cancelled {
+        // Don't open another vendor wizard while the last outcome is
+        // missing from the journal. A save retry never resumes the queue.
+        if !removed || self.cancelled || (!self.queue.is_empty() && self.batch_store.save_failed())
+        {
             self.halt();
             return None;
         }
@@ -224,11 +234,11 @@ impl Flow {
             || !report.found.is_empty()
             || !report.registry.is_empty()
             || report.app.id.is_empty()
-            || !self.pending.contains(&Pending::from_app(&report.app))
+            || !self.pending.iter().any(|p| p.matches(&report.app))
         {
             return;
         }
-        if let Err(e) = self.forget(&report.app.id) {
+        if let Err(e) = self.forget(&Pending::from_app(&report.app)) {
             report
                 .warnings
                 .push(format!("Could not clear the pending scan. {e}"));
@@ -238,9 +248,9 @@ impl Flow {
             }
         }
     }
-    fn forget(&mut self, id: &str) -> Result<(), String> {
+    fn forget(&mut self, target: &Pending) -> Result<(), String> {
         let old = self.pending.clone();
-        self.pending.retain(|x| x.id != id);
+        self.pending.retain(|x| x != target);
         if let Err(e) = self.save(&old) {
             self.pending = old;
             return Err(e);
@@ -249,8 +259,15 @@ impl Flow {
     }
 
     fn finish_checkpoint(&mut self, result: &mut Result<Done, String>) {
-        let previous = self.before_current_launch.take();
-        if let (Some(previous), Ok(Done::LaunchRejected(reason))) = (previous, result) {
+        if let Ok(Done::LaunchRejected(reason)) = result {
+            self.undo_checkpoint(reason);
+        } else {
+            self.before_current_launch = None;
+        }
+    }
+
+    fn undo_checkpoint(&mut self, reason: &mut String) {
+        if let Some(previous) = self.before_current_launch.take() {
             let checkpoint = std::mem::replace(&mut self.pending, previous);
             if let Err(e) = self.save(&checkpoint) {
                 self.pending = checkpoint;
@@ -265,11 +282,13 @@ impl App {
         if self.prefs.protected(p) || (!cfg!(test) && Prefs::local()?.protected(p)) {
             return Err("This app is protected. Unlock it before uninstalling.".into());
         }
-        if p.id.is_empty() || p.name.trim().is_empty() {
+        if p.id.trim().is_empty() || p.name.trim().is_empty() {
             return Err("Missing application identity.".into());
         }
         let old = self.flow.pending.clone();
-        self.flow.pending.retain(|x| x.id != p.id);
+        // A registration can be reused. The previous app may still have
+        // unreviewed publisher-specific folders under that same ID.
+        self.flow.pending.retain(|x| !x.matches(p));
         self.flow.pending.insert(0, Pending::from_app(p));
         self.flow.active = p.id.clone();
         if let Err(e) = self.flow.save(&old) {
@@ -278,7 +297,11 @@ impl App {
         }
         self.flow.before_current_launch = Some(old);
         if self.flow.running {
-            self.flow.record_start();
+            if !self.flow.record_start() {
+                let mut reason = String::from("Could not save batch results.");
+                self.flow.undo_checkpoint(&mut reason);
+                return Err(reason);
+            }
             // If the vendor process stops reporting its status there may
             // never be a final scan to replace a previous selection.
             self.scan_stale = self.scan.is_some();
@@ -367,24 +390,24 @@ impl App {
                     [(ui.available_width() - 232.).clamp(64., 280.), 22.],
                     egui::Label::new(&p.name).truncate(),
                 )
-                .on_hover_text(&p.name);
+                .on_hover_text(p.label());
                 if ui.small_button(tr("Resume scan")).clicked() {
                     resume = Some(p.target())
                 }
                 if ui.small_button(tr("Dismiss")).clicked() {
-                    forget = Some(p.id.clone())
+                    forget = Some(p.clone())
                 }
             } else {
                 ui.menu_button(tr("Resume scan"), |ui| {
                     ScrollArea::vertical().max_height(280.).show(ui, |ui| {
                         for p in &self.flow.pending {
                             ui.horizontal(|ui| {
-                                if ui.button(&p.name).on_hover_text(&p.id).clicked() {
+                                if ui.button(p.label()).on_hover_text(&p.id).clicked() {
                                     resume = Some(p.target());
                                     ui.close_menu()
                                 }
                                 if ui.small_button(tr("Dismiss")).clicked() {
-                                    forget = Some(p.id.clone());
+                                    forget = Some(p.clone());
                                     ui.close_menu()
                                 }
                             });
@@ -393,8 +416,8 @@ impl App {
                 });
             }
         });
-        if let Some(id) = forget
-            && let Err(e) = self.flow.forget(&id)
+        if let Some(target) = forget
+            && let Err(e) = self.flow.forget(&target)
         {
             self.dialog = Some(Dialog::Error(e))
         }
@@ -590,6 +613,19 @@ mod tests {
             Some((vec![], vec![])),
             None,
         ))
+    }
+
+    #[test]
+    fn clean_scan_preserves_a_different_publisher_at_the_same_registration() {
+        let target = app("one");
+        let mut other = target.clone();
+        other.publisher = "Another publisher".into();
+        let mut flow = Flow {
+            pending: vec![Pending::from_app(&target), Pending::from_app(&other)],
+            ..Default::default()
+        };
+        flow.reconcile_scan(&mut scan_result());
+        assert_eq!(flow.pending, [Pending::from_app(&other)]);
     }
 
     #[test]

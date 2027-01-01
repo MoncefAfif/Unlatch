@@ -7,20 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.12.0 (1/68 flagged)](https://img.shields.io/badge/VirusTotal-v0.12.0%201%2F68%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f/detection)
+[![VirusTotal for v0.12.1 (pending)](https://img.shields.io/badge/VirusTotal-v0.12.1%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/9aa937db93fbee4f630e5259f55eefe4d0d8049174ea7048a4f2abc281f95b20/detection)
 
-> [!WARNING]
-> On 2027-01-01 UTC, **1 of 68 reporting engines** flagged this file (1 malicious, 0 suspicious).
->
-> Engines reporting a finding include `Microsoft`. Keep any antivirus block in place and review the linked report.
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.12.0 download in PowerShell</summary>
+<summary>Verify the v0.12.1 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f
+9aa937db93fbee4f630e5259f55eefe4d0d8049174ea7048a4f2abc281f95b20
 ```
 
 </details>
@@ -33,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.12.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.0) | 2027-01-01 | [1/68 flagged](https://www.virustotal.com/gui/file/b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f/detection) |
 | [v0.11.2](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.2) | 2026-12-31 | [0/67 flagged](https://www.virustotal.com/gui/file/08094b7e019f0cf702a4e8f6f7433265b07f7b2762ddb7c6b2462524d3fad014/detection) |
 | [v0.11.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.1) | 2026-12-30 | [0/70 flagged](https://www.virustotal.com/gui/file/0363ce508184f14ec1addd451716cb9e414fca3759770831e124ab3069d73b4f/detection) |
 | [v0.11.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.0) | 2026-12-30 | [0/66 flagged](https://www.virustotal.com/gui/file/888b13ddbe75d6624f7ff44ad4a207f9260373dc320538ac35dc72c98dfe47d6/detection) |
@@ -53,6 +52,23 @@ These are dated snapshots. Open a report for its current results.
 
 *Screenshots use fictional apps and sample paths.*
 
+## What's new in 0.12.1
+
+**Find large apps in seconds.** Type `size:>=1GB` in Installed apps, **Ctrl+K** or the Installed apps chart in Disk usage. Add a publisher or version to narrow the results. Use `size:unknown` to find apps that left their size blank.
+
+| Where | What changed |
+| --- | --- |
+| Installed apps | Combine words, quoted phrases and field filters. Sort the grid by name, install date or size. Ctrl+K ranks exact app names before showing its first 25 matches. |
+| Batch uninstall | Filter saved results by issues, leftovers or skipped apps. Refresh removes stale selections, and a failed save pauses the queue. Retrying the save never runs an uninstaller. |
+| Recovery | Search pasted paths, sort files by path or size and see how much space the matches occupy. Grouped restores block overlapping destinations before confirmation. |
+| Disk usage | Each tab keeps its own search. Choose a recovery bar to open that exact app group, even when several apps have similar names. |
+| Install monitor | Keep the selected snapshot pair when switching pages. Filter additions, removals or changes and export the same selection to CSV or JSON. |
+
+[Search examples and walkthrough](docs/0.12.1.md) · [Release notes](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.1)
+
+<details>
+<summary>Earlier releases from 0.9.0 to 0.12.0</summary>
+
 ## What's new in 0.12.0
 
 **Recover a single file without replacing a folder.** Open **Recovery → Recover a file**, search the verified backup, and review the destination. Unlatch copies the file into a new folder, verifies its contents and keeps the original backup. Older backups without a saved checksum still support whole-folder recovery.
@@ -67,9 +83,6 @@ These are dated snapshots. Open a report for its current results.
 | Navigation | Search by publisher or version with **Ctrl+K**. Use arrow keys and Enter to open a result. Reset filters from the empty list or grid. New controls are translated into French, Arabic, Spanish and German. |
 
 [Step-by-step guide and limits](docs/0.12.0.md) · [Release notes](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.0)
-
-<details>
-<summary>Earlier releases from 0.9.0 to 0.11.2</summary>
 
 ## What's new in 0.11.2
 
@@ -253,7 +266,7 @@ In one name-only test, **both products found the two target AppData folders and 
 
 ## Unlatch 0.11.2 vs Revo Uninstaller Pro 5.5.6
 
-**Earlier performance comparison.** These measurements are from v0.11.2. No new timings were recorded for v0.12.0.
+**Earlier performance comparison.** These measurements are from v0.11.2. The v0.12.x releases retain that comparison.
 
 At five seconds, Unlatch used less RAM in all six pairs. Its median working set was **41.52 MiB**, compared with **42.09 MiB** for Revo Pro. That’s a small difference of **0.57 MiB (1.4%)**. Median private commit was **6.58 MiB** for Unlatch and **11.64 MiB** for Revo Pro.
 
@@ -395,7 +408,7 @@ Tests exercise command parsing, a harmless launch of the test executable, read-o
 
 `cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.12.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.12.1 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 

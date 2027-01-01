@@ -46,6 +46,46 @@ fn rejected_launch_undoes_only_its_checkpoint_and_discards_guided_estimate() {
 }
 
 #[test]
+fn reusing_a_registration_keeps_each_pending_scan_independent() {
+    for rename in [false, true] {
+        let mut h = Harness::new();
+        let old = h.app.catalog.apps[0].clone();
+        let mut new = old.clone();
+        if rename {
+            new.name = "Replacement".into();
+        } else {
+            new.publisher = "New publisher".into();
+        }
+        h.app.before_launch(&old).unwrap();
+        deliver_launch(&mut h, Err("Unknown status".into()));
+        h.app.dialog = None;
+        h.app.before_launch(&new).unwrap();
+        assert_eq!(h.app.flow.pending.len(), 2);
+        assert!(!h.app.flow.pending[0].matches(&old));
+        assert!(h.app.flow.pending[0].matches(&new));
+        let report = Report {
+            app: new,
+            found: vec![],
+            registry: vec![],
+            warnings: vec![],
+            blocked: None,
+        };
+        deliver_launch(
+            &mut h,
+            Ok(Done::Scanned(
+                Box::new(report),
+                Some((vec![], vec![])),
+                None,
+            )),
+        );
+        assert_eq!(h.app.flow.pending.len(), 1);
+        assert!(h.app.flow.pending[0].matches(&old));
+        h.app.before_launch(&old).unwrap();
+        assert_eq!(h.app.flow.pending.len(), 1, "repeat launches deduplicate");
+    }
+}
+
+#[test]
 fn invalid_command_leaves_no_new_checkpoint() {
     let mut h = Harness::new();
     let mut p = h.app.catalog.apps[0].clone();
@@ -215,4 +255,45 @@ fn batch_failure_shows_failed_and_skipped_without_another_launch() {
         assert!(h.app.flow.pending.is_empty() && h.app.task.is_none());
         assert!(!h.app.flow.running && h.app.flow.selected.len() == 2);
     }
+}
+
+#[test]
+fn batch_filters_search_without_replaying_or_forgetting_a_hidden_app() {
+    let mut h = Harness::new();
+    h.screen = Rect::from_min_size(Pos2::ZERO, vec2(830., 440.));
+    let a = h.app.catalog.apps[0].clone();
+    let b = Program {
+        id: "second-id".into(),
+        name: "Other tool".into(),
+        publisher: "Málaga".into(),
+        ..a.clone()
+    };
+    h.app.flow.selected = vec![a, b];
+    h.app.flow.begin().unwrap();
+    h.app.launch_blocked("Blocked launch".into());
+    h.click_label("Issues (1)");
+    assert!(h.label("Blocked launch").is_some());
+    assert!(h.label("Other tool").is_none());
+    h.click_label("Skipped (1)");
+    assert!(h.label("Other tool").is_some());
+    assert!(h.label("Blocked launch").is_none());
+    h.click_label("Search by app, publisher or ID");
+    h.frame(vec![Event::Text("  MÁLAGA ".into())]);
+    assert!(h.label("All apps (1)").is_some());
+    assert!(h.label("Other tool").is_some());
+    h.click_label("Forget batch results");
+    assert!(
+        h.label("Forget all results, including hidden apps?")
+            .is_some()
+    );
+    assert!(h.screen.shrink(12.).contains(h.label("Cancel").unwrap()));
+    h.click_label("Issues (0)");
+    assert!(h.label("Confirm").is_none());
+    assert!(h.label("No matches in the available entries.").is_some());
+    h.click_label("Clear");
+    assert!(h.label("All apps (2)").is_some());
+    assert!(h.label("Blocked launch").is_some());
+    assert!(h.label("Other tool").is_some());
+    assert!(h.app.task.is_none() && !h.app.flow.running);
+    assert_eq!(h.app.flow.selected.len(), 2);
 }

@@ -7,6 +7,9 @@ use crate::{
     registry,
 };
 
+mod search;
+pub(crate) use search::AppSearch;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     #[default]
@@ -36,6 +39,15 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Show all search results from the command palette or disk chart.
+    /// A scope left on the Installed apps page must not hide any matches.
+    pub fn show_matches(&mut self, query: &str) {
+        self.search.clear();
+        self.search.push_str(query);
+        self.scope = Scope::All;
+        self.filter();
+    }
+
     pub fn sort_by(&mut self, column: Sort) {
         self.descending = if self.sort == column {
             !self.descending
@@ -47,7 +59,7 @@ impl Catalog {
     }
 
     pub fn filter(&mut self) {
-        let query = self.search.trim().to_lowercase();
+        let query = AppSearch::new(&self.search);
         self.rows = self
             .apps
             .iter()
@@ -58,11 +70,7 @@ impl Catalog {
                     Scope::Personal => app.per_user,
                     Scope::Machine => !app.per_user,
                 };
-                let matches = query.is_empty()
-                    || [&app.name, &app.publisher, &app.version]
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(&query));
-                (scope && matches).then_some(i)
+                (scope && query.rank(app).is_some()).then_some(i)
             })
             .collect();
         self.total_kb = self

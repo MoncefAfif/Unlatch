@@ -73,7 +73,7 @@ impl App {
                     Page::Leftovers => self.leftovers(ui, focus),
                     Page::Recovery => self.recovery(ui, focus),
                     Page::History => self.activity(ui, focus),
-                    Page::Dashboard => self.dashboard(ui, ctx),
+                    Page::Dashboard => self.dashboard(ui, ctx, focus),
                     Page::Windows => self.windows_page(ctx, ui, focus),
                     Page::Monitor => self.monitor_page(ui),
                     Page::Settings => self.settings_page(ui),
@@ -511,6 +511,7 @@ impl App {
             },
             focus,
         )
+        .on_hover_text(search_hint())
         .changed();
         ui.painter()
             .rect(filters, 8, surface(), (1., edge()), StrokeKind::Inside);
@@ -578,6 +579,24 @@ impl App {
             return;
         }
         if self.nav.view == crate::navigator::View::Grid && !self.flow.selecting {
+            ui.horizontal_wrapped(|ui| {
+                for (order, label) in [
+                    (Sort::Name, "Application"),
+                    (Sort::Installed, "Installed"),
+                    (Sort::Size, "Size"),
+                ] {
+                    let active = c.sort == order;
+                    let mut text = tr(label);
+                    if active {
+                        text.push_str(if c.descending { " ↓" } else { " ↑" });
+                    }
+                    if ui.selectable_label(active, text).clicked() {
+                        c.sort_by(order);
+                        self.reset_scroll = true;
+                    }
+                }
+            });
+            ui.add_space(5.);
             self.grid(ui);
             return;
         }
@@ -663,16 +682,27 @@ impl App {
                     row.left_center() + vec2(to_action + 72., 0.),
                     vec2(95., 32.),
                 );
-                let action = press(ui, uninstall, ("uninstall", &app.id));
                 let locked = self.prefs.protected(app);
+                let selected = self.flow.selected.iter().position(|p| p == app);
+                let action_label = if locked {
+                    "Protected"
+                } else if self.flow.selecting {
+                    if selected.is_some() {
+                        "Selected"
+                    } else {
+                        "Select"
+                    }
+                } else {
+                    "Uninstall"
+                };
+                let action = press(ui, uninstall, ("uninstall", &app.id));
                 action.widget_info(|| {
                     WidgetInfo::labeled(
                         WidgetType::Button,
                         ui.is_enabled(),
-                        format!("{} {}", tr("Uninstall"), app.name),
+                        format!("{} {}", tr(action_label), app.name),
                     )
                 });
-                let selected = self.flow.selected.iter().position(|p| p.id == app.id);
                 info.context_menu(|ui| {
                     if ui.button(tr("Simulate cleanup")).clicked() {
                         self.deep.select(app);
@@ -783,17 +813,7 @@ impl App {
                 p.text(
                     uninstall.center(),
                     Align2::CENTER_CENTER,
-                    tr(if locked {
-                        "Protected"
-                    } else if self.flow.selecting {
-                        if selected.is_some() {
-                            "Selected"
-                        } else {
-                            "Select"
-                        }
-                    } else {
-                        "Uninstall"
-                    }),
+                    tr(action_label),
                     bold(13.),
                     if locked {
                         muted()

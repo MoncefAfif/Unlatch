@@ -18,7 +18,9 @@ fn bench_catalog() {
                 ..Default::default()
             })
             .collect(),
-        search: "Publisher 12".into(),
+        // Keep the original workload of exactly 400 publisher matches.
+        // An unquoted 12 can now match a project name in another field.
+        search: r#"publisher:"Publisher 12""#.into(),
         ..Default::default()
     };
     for i in -5i32..31 {
@@ -29,6 +31,12 @@ fn bench_catalog() {
         catalog.filter();
         let filter = start.elapsed().as_micros();
         assert_eq!(catalog.rows.len(), 400);
+        assert!(
+            catalog
+                .rows
+                .iter()
+                .all(|&i| catalog.apps[i].publisher == "Publisher 12")
+        );
         if i >= 0 {
             println!("UNLATCH_BENCH,inventory,{i},{read}");
             println!("UNLATCH_BENCH,filter,{i},{filter}");

@@ -3,7 +3,6 @@
 use crate::{cleanup, history, model::Recovery, registry};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
     io,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -276,8 +275,8 @@ impl Disk {
         }
     }
 
-    #[cfg(feature = "preview")]
-    fn sample() -> Self {
+    #[cfg(any(test, feature = "preview"))]
+    pub(crate) fn sample() -> Self {
         const GIB: u64 = 1024 * 1024 * 1024;
         let mut items = Recovery::default();
         items.folders.push(cleanup::sample_backup());
@@ -333,16 +332,36 @@ pub(crate) struct Visible<'a> {
     pub filtered: bool,
 }
 
+// Accept Explorer's "Copy as path" format and forward slashes when pasting a
+// path. Only the search string is normalized, never the reviewed destination.
+fn search_query(query: &str) -> String {
+    let text = query.trim();
+    text.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(text)
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
 impl<'a> Visible<'a> {
     pub(crate) fn new(items: &'a Recovery, query: &str, largest_first: bool) -> Self {
-        let q = query.trim().to_lowercase();
+        let q = search_query(query);
+        // Slashes in a group name are literal. Only path searches should
+        // change them to Windows path separators.
+        let literal = query.trim().to_lowercase();
+        let exact = literal
+            .strip_prefix("app:\"")
+            .and_then(|s| s.strip_suffix('"'));
         let mut folders: Vec<_> = items
             .folders
             .iter()
-            .filter(|b| {
-                q.is_empty()
-                    || b.app.to_lowercase().contains(&q)
-                    || b.original.to_string_lossy().to_lowercase().contains(&q)
+            .filter(|b| match exact {
+                Some(app) => cleanup::app_folder(&b.app).to_lowercase() == app,
+                None => {
+                    q.is_empty()
+                        || b.app.to_lowercase().contains(&q)
+                        || b.original.to_string_lossy().to_lowercase().contains(&q)
+                }
             })
             .collect();
         if largest_first {
@@ -351,7 +370,10 @@ impl<'a> Visible<'a> {
         let registry = items
             .registry
             .iter()
-            .filter(|b| q.is_empty() || b.item.path().to_lowercase().contains(&q))
+            .filter(|b| match exact {
+                Some(app) => b.item.name().to_lowercase() == app,
+                None => q.is_empty() || b.item.path().to_lowercase().contains(&q),
+            })
             .collect();
         Self {
             folders,
@@ -381,6 +403,9 @@ impl Entry {
             Self::Key(v) => v.item.path(),
         }
     }
+    fn destination_key(&self) -> PathBuf {
+        PathBuf::from(self.destination().to_lowercase())
+    }
     fn created(&self) -> u64 {
         match self {
             Self::Folder(v) => v.created,
@@ -402,21 +427,27 @@ impl Entry {
     }
 }
 
+fn overlaps(selected: &[PathBuf], path: &Path) -> bool {
+    selected
+        .iter()
+        .any(|p| p.starts_with(path) || path.starts_with(p))
+}
+
 fn valid_set(entries: &[Entry]) -> bool {
     let Some(first) = entries.first() else {
         return false;
     };
     let app = first.app().to_lowercase();
-    let mut seen = HashSet::<std::path::PathBuf>::new();
+    let mut seen = Vec::new();
     !app.is_empty()
         && entries.len() <= MAX_ITEMS
         && entries.iter().all(|e| {
-            let path = std::path::PathBuf::from(e.destination().to_lowercase());
-            e.app().to_lowercase() == app
-                && !seen
-                    .iter()
-                    .any(|p| p.starts_with(&path) || path.starts_with(p))
-                && seen.insert(path)
+            let path = e.destination_key();
+            if e.app().to_lowercase() != app || overlaps(&seen, &path) {
+                return false;
+            }
+            seen.push(path);
+            true
         })
 }
 
@@ -426,6 +457,7 @@ pub(crate) struct Summary {
     failures: Vec<String>,
     log_failed: bool,
     alternate: Option<PathBuf>,
+    open_error: Option<String>,
 }
 
 fn restore_each(
@@ -625,6 +657,41 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_app_search_matches_whole_group_names_without_matching_paths() {
+        let mut exact = cleanup::sample_backup();
+        exact.app.push_str(" (x64)");
+        let mut similar = exact.clone();
+        similar.app = "Alpine Studio Pro".into();
+        similar.original.push("Pro");
+        let items = Recovery {
+            folders: vec![exact.clone(), similar],
+            registry: vec![registry::example()],
+            ..Default::default()
+        };
+        let group = Visible::new(&items, r#" app:"alPINE STUDIO" "#, true);
+        assert_eq!(group.folders, vec![&exact]);
+        assert_eq!(group.registry.len(), 1);
+        assert!(group.filtered);
+        let partial = Visible::new(&items, r#"app:"Alpine""#, false);
+        assert!(partial.folders.is_empty() && partial.registry.is_empty());
+        let normal = Visible::new(&items, "Alpine", false);
+        assert_eq!(normal.folders.len(), 2);
+        let path = Visible::new(&items, r#""Local/Alpine Studio/Pro""#, false);
+        assert_eq!(path.folders.len(), 1);
+        assert_eq!(path.folders[0].app, "Alpine Studio Pro");
+        let key = Visible::new(&items, "HKCU/Software", false);
+        assert_eq!(key.registry.len(), 1);
+        let mut items = items;
+        items.folders[0].app = "A/B Editor".into();
+        assert_eq!(
+            Visible::new(&items, r#"app:"A/B Editor""#, false)
+                .folders
+                .len(),
+            1
+        );
+    }
+
+    #[test]
     fn filtering_by_app_or_path_never_restores_hidden_items() {
         let first = cleanup::sample_backup();
         let mut other = first.clone();
@@ -659,6 +726,16 @@ mod tests {
         render(&mut tools, "gpucache");
         render(&mut tools, "");
         assert!(tools.selection.is_empty());
+    }
+
+    #[test]
+    fn group_detects_overlapping_destinations_in_both_directions_but_not_similar_names() {
+        let root = PathBuf::from(r"c:\app");
+        let selected = vec![root.join("cache")];
+        assert!(overlaps(&selected, &root));
+        assert!(overlaps(&selected, &root.join("cache")));
+        assert!(overlaps(&selected, &root.join("cache").join("other")));
+        assert!(!overlaps(&selected, &root.join("cache2")));
     }
 
     #[test]
