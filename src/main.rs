@@ -70,6 +70,7 @@ enum Page {
 }
 
 enum Dialog {
+    ChooseScan(Vec<Program>),
     Details(Program),
     Uninstall(Program),
     Move,
@@ -130,6 +131,7 @@ struct App {
     largest_first: bool,
     history: Vec<history::Event>,
     history_query: String,
+    history_status: Option<bool>,
     history_all: bool,
     history_private: bool,
     history_failed: bool,
@@ -175,6 +177,7 @@ impl App {
             largest_first: false,
             history: vec![],
             history_query: String::new(),
+            history_status: None,
             history_all: false,
             history_private: false,
             history_failed: false,
@@ -227,6 +230,12 @@ impl App {
             ));
             return;
         }
+        if matches!(job, Job::Scan(_)) {
+            // A failed refresh cannot leave the previous cleanup choices usable.
+            self.scan_stale = self.scan.is_some();
+            self.selected.clear();
+            self.folder_mode = cleanup::FolderMode::KeepData;
+        }
         if let Job::Uninstall(ref app) | Job::BatchLaunch(ref app, _) = job
             && let Err(reason) = self.before_launch(app)
         {
@@ -246,7 +255,7 @@ impl App {
         }
         let kind = match &job {
             Job::History => TaskKind::History,
-            Job::ClearHistory => TaskKind::ClearHistory,
+            Job::ClearHistory(_) => TaskKind::ClearHistory,
             Job::Refresh => TaskKind::Refresh,
             _ => TaskKind::Other,
         };
@@ -372,6 +381,12 @@ impl App {
             Ok(Done::RecoveryTool(outcome)) => self.recovery_result(ctx, outcome),
             Ok(Done::Extra(outcome)) => self.extra_result(*outcome),
             Ok(Done::History(events, notice)) => {
+                if kind == TaskKind::ClearHistory {
+                    self.history_query.clear();
+                    self.history_status = None;
+                }
+                self.history_all = false;
+                self.history_private = false;
                 self.history = events;
                 self.history_failed = false;
                 self.notice = notice;

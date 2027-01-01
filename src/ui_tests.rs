@@ -8,6 +8,34 @@ mod interface;
 mod monitor_checks;
 mod recovery_preview;
 
+#[test]
+#[cfg(not(feature = "preview"))]
+fn failed_rescan_leaves_no_actionable_selection() {
+    let mut h = Harness::new();
+    let app = h.app.catalog.apps[0].clone();
+    h.app.page = Page::Leftovers;
+    h.app.target.clone_from(&app.name);
+    h.app.scan = Some(Report {
+        app,
+        found: vec![cleanup::sample_finding()],
+        registry: vec![],
+        blocked: None,
+        warnings: vec![],
+    });
+    h.app.selected = vec![true];
+    h.app.folder_mode = cleanup::FolderMode::Whole;
+    h.app.refresh(&h.ctx);
+    assert!(h.app.scan_stale && h.app.selected.is_empty());
+    assert_eq!(h.app.folder_mode, cleanup::FolderMode::KeepData);
+    h.deliver(false, Err("Scan unavailable".into()));
+    h.app.dialog = None;
+    assert!(
+        h.label("Results have changed. Scan again to review current locations.")
+            .is_some()
+    );
+    assert!(h.label("Cleanup report").is_none());
+}
+
 #[cfg(not(feature = "preview"))]
 #[test]
 fn keep_estimate_through_restore_point_review() {

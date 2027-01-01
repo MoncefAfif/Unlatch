@@ -87,6 +87,45 @@ pub(crate) struct Deep {
     whole: bool,
     confirm: bool,
     offset: usize,
+    orphan_query: String,
+    reference_query: String,
+    return_to_top: bool,
+}
+
+fn result_query(ui: &mut Ui, text: &mut String, focus: bool) -> String {
+    ui.horizontal_wrapped(|ui| {
+        let field = ui.add(
+            TextEdit::singleline(text)
+                .hint_text(tr("Search by name or path"))
+                .char_limit(4096)
+                .desired_width((ui.available_width() - 120.).clamp(140., 480.)),
+        );
+        if focus {
+            field.request_focus();
+            field.scroll_to_me(Some(egui::Align::Min));
+        }
+        if !text.is_empty() && ui.small_button(tr("Clear search")).clicked() {
+            text.clear();
+            field.request_focus();
+        }
+    });
+    let value = text.trim();
+    value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(value)
+        .to_lowercase()
+        .replace('/', "\\")
+}
+
+fn matches_result(query: &str, name: &str, path: &std::path::Path) -> bool {
+    query.is_empty()
+        || name.to_lowercase().replace('/', "\\").contains(query)
+        || path
+            .to_string_lossy()
+            .to_lowercase()
+            .replace('/', "\\")
+            .contains(query)
 }
 
 impl Deep {
@@ -101,9 +140,7 @@ impl Deep {
             || self.orphans.is_some()
             || self.review.is_some()
             || self.references.is_some();
-        self.reset();
-        self.orphans = None;
-        self.references = None;
+        self.clear_reports();
         self.selection = None;
         self.former = false;
         if had_results {
@@ -193,6 +230,15 @@ impl Deep {
         self.whole = false;
         self.confirm = false;
         self.offset = 0;
+        self.return_to_top = true;
+    }
+
+    fn clear_reports(&mut self) {
+        self.reset();
+        self.orphans = None;
+        self.references = None;
+        self.orphan_query.clear();
+        self.reference_query.clear();
     }
 
     fn start(
@@ -247,6 +293,13 @@ impl Deep {
         };
         let writing = job.writing;
         self.job = None;
+        // A failed move may already have affected the filesystem. Never
+        // offer a second action from pre-move results or old consent.
+        if writing {
+            // Keep the former registration ID so guided rescans still
+            // re-evaluate protection for the exact same app.
+            self.clear_reports();
+        }
         match result {
             Ok(ResultPage::Plan(plan)) => self.plan = Some(plan),
             Ok(ResultPage::Discovery(found)) => self.orphans = Some(found),
@@ -256,9 +309,6 @@ impl Deep {
                 self.review = Some(review);
             }
             Ok(ResultPage::Moved(text)) => {
-                self.reset();
-                self.orphans = None;
-                self.references = None;
                 self.message = Some((true, text));
             }
             Err(error) => self.message = Some((false, error)),
@@ -268,10 +318,23 @@ impl Deep {
 
     fn simulate(&mut self, ctx: &Context, apps: &[Program]) {
         let name = self.name.trim();
+        let lower = name.to_lowercase();
+        let mut exact = apps.iter().filter(|a| a.name.to_lowercase() == lower);
+        let first = exact.next();
+        if self.selection.is_none() && exact.next().is_some() {
+            self.reset();
+            self.message = Some((
+                false,
+                "Several apps have this name. Choose the exact registration below.".into(),
+            ));
+            return;
+        }
         let target = self
             .selection
             .as_deref()
-            .or_else(|| apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)))
+            // Preserve the existing automatic registration match. A
+            // non-ASCII case variant needs an explicit chip selection.
+            .or_else(|| first.filter(|a| a.name.eq_ignore_ascii_case(name)))
             .cloned()
             .unwrap_or_else(|| Program {
                 name: name.into(),
@@ -291,7 +354,14 @@ impl Deep {
         );
     }
 
-    pub fn show(&mut self, ui: &mut Ui, apps: &[Program], prefs: &Prefs, complete: bool) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        apps: &[Program],
+        prefs: &Prefs,
+        complete: bool,
+        focus: bool,
+    ) {
         if let Some(job) = &self.job {
             card().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -332,47 +402,74 @@ impl Deep {
             ] {
                 if ui.selectable_value(&mut self.tab, tab, tr(label)).changed() {
                     self.offset = 0;
+                    self.return_to_top = true;
                 }
             }
         });
         if let Some((success, text)) = &self.message {
             ui.colored_label(if *success { green() } else { danger() }, tr(text));
         }
-        ScrollArea::vertical().id_salt(("deep",self.tab)).auto_shrink([false,false]).show(ui, |ui| {
+        let mut scroll = ScrollArea::vertical()
+            .id_salt(("deep", self.tab))
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.return_to_top) {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
             ui.add_space(4.);
             if self.tab == Tab::Orphans {
-                self.discovery(ui, apps);
+                self.discovery(ui, apps, focus);
                 return;
             }
             if self.tab == Tab::References {
-                if references::show(ui, self.references.as_ref()) {
+                if references::show(
+                    ui,
+                    self.references.as_ref(),
+                    &mut self.reference_query,
+                    focus,
+                ) {
                     self.references = None;
+                    self.reference_query.clear();
+                    self.return_to_top = true;
                     self.start(ui.ctx(), "Checking system references", false, |progress| {
                         references::scan(progress).map(ResultPage::References)
                     });
                 }
                 return;
             }
-            self.search(ui, apps);
-            if self.is_busy() {return;}
+            self.search(ui, apps, focus);
+            if self.is_busy() {
+                return;
+            }
             let Some(plan) = &self.plan else {
                 intro(ui, self.tab);
                 return;
             };
             let unlocked = complete && !prefs.protected(&plan.app);
             if !unlocked {
-                ui.colored_label(danger(), tr("Read only. Check app protection and refresh the installed list."));
+                ui.colored_label(
+                    danger(),
+                    tr("Read only. Check app protection and refresh the installed list."),
+                );
             }
             if plan.skipped != 0 || plan.total.incomplete {
-                ui.colored_label(danger(), format!("Partial results. {} locations unavailable. Some totals may be incomplete.", plan.skipped));
+                ui.colored_label(
+                    danger(),
+                    format!(
+                        "Partial results. {} locations unavailable. Some totals may be incomplete.",
+                        plan.skipped
+                    ),
+                );
             }
             match self.tab {
                 Tab::Map => dependencies(ui, plan),
                 Tab::Privacy => privacy(ui, plan),
                 Tab::Preview => {
-                    if let Some(decision) = preview(ui, plan, &mut self.whole, unlocked,prefs) {
+                    if let Some(decision) = preview(ui, plan, &mut self.whole, unlocked, prefs) {
                         self.start(ui.ctx(), "Verifying this folder", false, move |progress| {
-                            engine::review(decision, progress).map(Box::new).map(ResultPage::Review)
+                            engine::review(decision, progress)
+                                .map(Box::new)
+                                .map(ResultPage::Review)
                         });
                     }
                 }
@@ -381,7 +478,7 @@ impl Deep {
         });
     }
 
-    fn search(&mut self, ui: &mut Ui, apps: &[Program]) {
+    fn search(&mut self, ui: &mut Ui, apps: &[Program], focus: bool) {
         let mut launch = false;
         let mut choice = None;
         card().inner_margin(14).show(ui, |ui| {
@@ -393,6 +490,10 @@ impl Deep {
                         .hint_text(tr("App name or exact former name"))
                         .char_limit(200),
                 );
+                if focus {
+                    edit.request_focus();
+                    edit.scroll_to_me(Some(egui::Align::Min));
+                }
                 if edit.changed() {
                     self.selection = None;
                     self.former = false;
@@ -413,9 +514,33 @@ impl Deep {
                 );
             } else if self.plan.is_none() {
                 let query = self.name.trim().to_lowercase();
+                let exact: Vec<_> = if query.is_empty() {
+                    vec![]
+                } else {
+                    apps.iter()
+                        .filter(|a| a.name.to_lowercase() == query)
+                        .collect()
+                };
+                if !exact.is_empty() {
+                    ScrollArea::vertical()
+                        .id_salt("deep-registrations")
+                        .max_height(145.)
+                        .show(ui, |ui| {
+                            for app in exact {
+                                let caption = format!(
+                                    "{}   {}   {}   ·   {}",
+                                    app.name, app.publisher, app.version, app.id
+                                );
+                                if ui.selectable_label(false, caption).clicked() {
+                                    choice = Some(app);
+                                }
+                            }
+                        });
+                    return;
+                }
                 let matches = apps
                     .iter()
-                    .filter(|a| a.name.to_lowercase().contains(&query));
+                    .filter(|a| query.is_empty() || a.name.to_lowercase().contains(&query));
                 ui.horizontal_wrapped(|ui| {
                     for app in matches.take(4) {
                         ui.push_id(&app.id, |ui| {
@@ -425,7 +550,10 @@ impl Deep {
                             }
                             if ui
                                 .small_button(title)
-                                .on_hover_text(format!("{}    {}", app.name, app.version))
+                                .on_hover_text(format!(
+                                    "{}    {}    {}\n{}",
+                                    app.name, app.publisher, app.version, app.id
+                                ))
                                 .clicked()
                             {
                                 choice = Some(app);
@@ -443,7 +571,7 @@ impl Deep {
         }
     }
 
-    fn discovery(&mut self, ui: &mut Ui, apps: &[Program]) {
+    fn discovery(&mut self, ui: &mut Ui, apps: &[Program], focus: bool) {
         card().inner_margin(14).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             heading(ui, "Find unlisted AppData folders", 17.);
@@ -451,19 +579,44 @@ impl Deep {
             if button(ui, "Find possible orphans", true).clicked() {
                 self.orphans = None;
                 self.offset = 0;
+                self.return_to_top = true;
+                self.orphan_query.clear();
                 self.start(ui.ctx(),"Checking unlisted folders",false,|p|engine::discover(p).map(ResultPage::Discovery));
             }
         });
         let Some(discovery) = &self.orphans else {
             return;
         };
-        let total = discovery.orphans.len();
-        heading(ui, format!("{}  ·  {total}", tr("Possible orphans")), 16.);
+        let all = discovery.orphans.len();
+        let query = if all == 0 {
+            String::new()
+        } else {
+            let previous = self.orphan_query.clone();
+            let query = result_query(ui, &mut self.orphan_query, focus);
+            if self.orphan_query != previous {
+                self.offset = 0;
+            }
+            query
+        };
+        let matches: Vec<_> = discovery
+            .orphans
+            .iter()
+            .filter(|item| matches_result(&query, &item.name, &item.path))
+            .collect();
+        let total = matches.len();
+        heading(
+            ui,
+            format!("{}  ·  {total} / {all}", tr("Possible orphans")),
+            16.,
+        );
         if discovery.skipped > 0 {
             ui.colored_label(danger(), tr("Some folders could not be checked."));
         }
         let mut choice = None;
-        for item in discovery.orphans.iter().skip(self.offset).take(12) {
+        if total == 0 && all != 0 {
+            note(ui, "No matching items.");
+        }
+        for item in matches.into_iter().skip(self.offset).take(12) {
             ui.push_id(&item.path, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button(tr("Inspect")).clicked() {
@@ -490,9 +643,11 @@ impl Deep {
         ui.horizontal_wrapped(|ui| {
             if self.offset > 0 && ui.button(tr("Previous")).clicked() {
                 self.offset = self.offset.saturating_sub(12);
+                self.return_to_top = true;
             }
             if self.offset + 12 < total && ui.button(tr("Next")).clicked() {
                 self.offset += 12;
+                self.return_to_top = true;
             }
         });
         if let Some(name) = choice {
@@ -850,6 +1005,106 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ambiguous_name_requires_an_explicit_registration() {
+        let apps: Vec<_> = ["first", "second"]
+            .iter()
+            .map(|id| Program {
+                name: "MÉDIA Suite".into(),
+                id: (*id).into(),
+                ..Default::default()
+            })
+            .collect();
+        let mut deep = Deep {
+            name: " média suite ".into(),
+            ..Default::default()
+        };
+        deep.simulate(&Context::default(), &apps);
+        assert!(!deep.is_busy() && deep.plan.is_none());
+        assert!(matches!(deep.message, Some((false, _))));
+        deep.select(&apps[1]);
+        assert_eq!(deep.selection.as_deref(), Some(&apps[1]));
+        assert!(deep.message.is_none());
+    }
+
+    #[test]
+    fn failed_write_clears_all_old_results_and_consent_but_retains_former_identity() {
+        let mut deep = Deep::default();
+        let app = Program {
+            name: "Fixture".into(),
+            id: "fixture-id".into(),
+            ..Default::default()
+        };
+        deep.test_preview(&app);
+        deep.former = true;
+        deep.whole = true;
+        deep.confirm = true;
+        deep.orphans = Some(Discovery::default());
+        deep.references = Some(references::Report::default());
+        let (tx, rx) = mpsc::channel();
+        deep.job = Some(Job {
+            progress: Default::default(),
+            rx,
+            operation: "Fixture",
+            writing: true,
+        });
+        assert!(tx.send(Err("Partial move".into())).is_ok());
+        assert!(deep.receive());
+        assert!(deep.plan.is_none() && deep.orphans.is_none() && deep.references.is_none());
+        assert!(!deep.whole && !deep.confirm);
+        assert_eq!(deep.former_target(), Some(&app));
+        assert_eq!(deep.message, Some((false, "Partial move".into())));
+    }
+
+    #[test]
+    fn ctrl_f_and_pasted_paths_start_orphan_results_on_the_first_page() {
+        let ctx = Context::default();
+        crate::style::setup(&ctx);
+        let mut deep = Deep {
+            tab: Tab::Orphans,
+            orphans: Some(Discovery {
+                orphans: (0..14)
+                    .map(|n| engine::Orphan {
+                        path: format!(r"C:\Apps\Éditeur{n}").into(),
+                        name: format!("Éditeur{n}"),
+                        catalog: false,
+                    })
+                    .collect(),
+                skipped: 1,
+            }),
+            offset: 12,
+            ..Default::default()
+        };
+        let mut frame = |focus, events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| deep.show(ui, &[], &Prefs::default(), true, focus));
+                },
+            )
+        };
+        let _ = frame(false, vec![]);
+        let _ = frame(true, vec![]);
+        let _ = frame(
+            false,
+            vec![egui::Event::Paste(r#""C:/APPS/Éditeur4""#.into())],
+        );
+        let out = frame(false, vec![]);
+        assert_eq!(deep.offset, 0);
+        let has = |s: &str| {
+            out.shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == s))
+        };
+        assert!(has("Éditeur4") && !has("Éditeur13"));
+        assert!(has("Some folders could not be checked."));
+        assert!(!deep.is_busy());
+    }
+
+    #[test]
     fn changing_the_target_resets_whole_folder_consent() {
         let mut deep = Deep {
             whole: true,
@@ -909,7 +1164,7 @@ mod tests {
             };
             let output = ctx.run(input, |ctx| {
                 egui::CentralPanel::default()
-                    .show(ctx, |ui| deep.show(ui, &[], &Prefs::default(), true));
+                    .show(ctx, |ui| deep.show(ui, &[], &Prefs::default(), true, false));
             });
             assert!(!output.shapes.is_empty());
             assert!(!deep.is_busy());

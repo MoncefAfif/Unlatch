@@ -3,6 +3,8 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key:&str, lang:Language)->Option<&'static str>{
     let words=match key {
+        "Search by name or path" => ["Buscar por nombre o ruta","Nach Name oder Pfad suchen","Rechercher par nom ou chemin","البحث بالاسم أو المسار"],
+        "Several apps have this name. Choose the exact registration below." => ["Varias aplicaciones tienen este nombre. Selecciona el registro correcto.","Mehrere Apps haben diesen Namen. Den passenden Eintrag unten auswählen.","Plusieurs applications portent ce nom. Choisissez la bonne entrée ci-dessous.","هناك عدة تطبيقات بهذا الاسم. اختر السجل الصحيح أدناه."],
         "System references" => ["Referencias del sistema","Systemverweise","Références système","مراجع النظام"],
         "Checking system references" => ["Comprobando referencias del sistema","Systemverweise werden geprüft","Vérification des références système","جارٍ فحص مراجع النظام"],
         "Services" => ["Servicios","Dienste","Services","الخدمات"],

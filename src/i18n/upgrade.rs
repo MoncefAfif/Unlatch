@@ -4,6 +4,8 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "All entries" => ["Todas las entradas", "Alle Einträge", "Toutes les entrées", "كل العناصر"],
+        "App changed or unavailable. Run the inspection again." => ["La aplicación cambió o no está disponible. Repite la inspección.", "Die App wurde geändert oder ist nicht verfügbar. Prüfung erneut ausführen.", "L’application a changé ou est indisponible. Relancez l’analyse.", "تغير التطبيق أو لم يعد متاحا. أعد الفحص."],
         "Include all history" => ["Incluir todo el historial","Gesamten Verlauf einbeziehen","Inclure tout l’historique","تضمين السجل بالكامل"],
         "Include names, paths and details" => ["Incluir nombres, rutas y detalles","Namen, Pfade und Details einbeziehen","Inclure les noms, chemins et détails","تضمين الأسماء والمسارات والتفاصيل"],
         "App names, paths and details hidden. Review before sharing." => ["Nombres, rutas y detalles ocultos. Revisa antes de compartir.","Namen, Pfade und Details ausgeblendet. Vor dem Teilen prüfen.","Noms, chemins et détails masqués. Vérifiez avant de partager.","تم إخفاء الأسماء والمسارات والتفاصيل. راجع التقرير قبل مشاركته."],

@@ -81,7 +81,7 @@ fn local() -> io::Result<PathBuf> {
 
 pub fn record(app: &str, action: &str, detail: &str, success: bool) -> Result<(), String> {
     local()
-        .and_then(|dir| update(&dir, Some(Event::new(app, action, detail, success))))
+        .and_then(|dir| append(&dir, Event::new(app, action, detail, success)))
         .map_err(|e| e.to_string())
 }
 
@@ -91,9 +91,9 @@ pub fn load() -> Result<Vec<Event>, String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn clear() -> Result<(), String> {
+pub fn clear(reviewed: Option<&[Event]>) -> Result<(), String> {
     local()
-        .and_then(|dir| update(&dir, None))
+        .and_then(|dir| clear_reviewed(&dir, reviewed))
         .map_err(|e| e.to_string())
 }
 
@@ -106,19 +106,32 @@ fn read_with(dir: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> io::Re
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         other => other?,
     };
-    let mut file = match open(&dir.join(FILE)) {
+    let file = match open(&dir.join(FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         other => other?,
     };
+    decode(&file)
+}
+
+fn decode(mut file: &File) -> io::Result<Vec<Event>> {
     let size = file.metadata()?.len();
     if !(1..=MAX_BYTES).contains(&size) {
-        return Err(io::Error::other("Invalid history file size."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid history file size.",
+        ));
     }
     let mut bytes = vec![0; size as usize];
     file.read_exact(&mut bytes)?;
-    let events: Vec<Event> = serde_json::from_slice(&crypt(CONTEXT, &bytes, false)?)?;
+    let data =
+        crypt(CONTEXT, &bytes, false).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let events: Vec<Event> =
+        serde_json::from_slice(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if events.len() > LIMIT {
-        return Err(io::Error::other("Invalid history length."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid history length.",
+        ));
     }
     Ok(events)
 }
@@ -337,16 +350,41 @@ pub(crate) fn write_portable(dir: &Path, data: &[u8]) -> io::Result<()> {
     atomic_write(&dir.join(PORTABLE), temp, data, true)
 }
 
-fn update(local: &Path, event: Option<Event>) -> io::Result<()> {
+// Serialize with all history writers. Check and remove using the same
+// exclusive deletion handle so a newer log cannot take the reviewed one's place.
+fn clear_reviewed(local: &Path, reviewed: Option<&[Event]>) -> io::Result<()> {
+    let _parents = guard_path(local)?;
+    let dir = local.join("Unlatch");
+    let _guard = ensure_directory(&dir)?;
+    let temp = pending(&dir)?;
+    let result = (|| {
+        let file = match deletion_handle(&dir.join(FILE), false, true) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        match (reviewed, decode(&file)) {
+            (Some(previous), Ok(current)) if previous == current => (),
+            // The explicit reset of an unreadable log must never discard a
+            // subsequently readable replacement or bypass a file I/O error.
+            (None, Err(e)) if e.kind() == io::ErrorKind::InvalidData => (),
+            (_, Err(e)) => return Err(e),
+            _ => {
+                return Err(io::Error::other(
+                    "History changed in another window. Refresh and review the new entries.",
+                ));
+            }
+        }
+        delete_open(file)
+    })();
+    result.and(delete_open(temp))
+}
+
+fn append(local: &Path, event: Event) -> io::Result<()> {
     let _parents = guard_path(local)?;
     let dir = local.join("Unlatch");
     let _guard = ensure_directory(&dir)?;
     let mut temp = pending(&dir)?;
     let dest = dir.join(FILE);
-    let Some(event) = event else {
-        let result = remove_if_present(&dest);
-        return result.and(delete_open(temp));
-    };
     let write = || {
         // Do not replace unreadable history. An explicit clear can reset it.
         // A read-only log is viewable but must never be replaced.
@@ -390,6 +428,46 @@ mod tests {
 
     fn sample() -> Event {
         Event::new("Example Editor", "Quarantine", "1 folder", true)
+    }
+
+    // Use the same full-list review as the UI for the storage tests below.
+    fn update(local: &Path, event: Option<Event>) -> io::Result<()> {
+        if let Some(event) = event {
+            append(local, event)
+        } else {
+            let seen = read(&local.join("Unlatch")).ok();
+            clear_reviewed(local, seen.as_deref())
+        }
+    }
+
+    #[test]
+    fn clear_refuses_concurrent_changes_and_recovers_after_refresh() {
+        fixture(|base, dir| {
+            append(base, sample()).unwrap();
+            let seen = read(dir).unwrap();
+            append(base, Event::new("Other", "Restore folder", "kept", true)).unwrap();
+            let current = read(dir).unwrap();
+            assert!(clear_reviewed(base, Some(&seen)).is_err());
+            assert!(clear_reviewed(base, None).is_err());
+            assert!(!dir.join(TEMP).exists());
+            assert_eq!(read(dir).unwrap(), current);
+            clear_reviewed(base, Some(&current)).unwrap();
+            assert!(read(dir).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn clear_compares_contents_even_when_the_row_count_is_unchanged() {
+        fixture(|base, dir| {
+            append(base, sample()).unwrap();
+            let seen = read(dir).unwrap();
+            clear_reviewed(base, Some(&seen)).unwrap();
+            let mut replacement = seen[0].clone();
+            replacement.success = !replacement.success;
+            append(base, replacement.clone()).unwrap();
+            assert!(clear_reviewed(base, Some(&seen)).is_err());
+            assert_eq!(read(dir).unwrap(), [replacement]);
+        });
     }
 
     #[test]

@@ -15,6 +15,7 @@ use crate::{
 use egui::{Label, RichText, ScrollArea, Sense, Ui, vec2};
 use std::os::windows::fs::MetadataExt;
 use std::{
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -100,20 +101,91 @@ struct Row {
 }
 
 impl Row {
-    fn matches(&self, query: &str) -> bool {
-        query.is_empty()
-            || self
-                .startup
+    fn matches(&self, terms: &[&str]) -> bool {
+        if terms.is_empty() {
+            return true;
+        }
+        let fields = [&self.title, &self.source, &self.detail].map(|s| {
+            let value = s.to_lowercase();
+            if value.contains('/') {
+                value.replace('/', "\\")
+            } else {
+                value
+            }
+        });
+        terms.iter().all(|&query| {
+            self.startup
                 .is_some_and(|s| crate::i18n::matches_label(s.label(), query))
-            || [&self.title, &self.source, &self.detail]
-                .iter()
-                .any(|s| s.to_lowercase().contains(query))
+                || fields.iter().any(|s| s.contains(query))
+        })
+    }
+}
+
+// Keep only the identity fields needed to validate the details link.
+// Uninstall commands, arguments and icon paths never enter a report.
+struct LinkedApp {
+    name: String,
+    publisher: String,
+    version: String,
+    location: String,
+}
+
+impl Report {
+    fn bind_apps(&mut self, apps: Vec<Program>) {
+        let ids: HashSet<_> = self
+            .rows
+            .iter()
+            .filter_map(|r| r.app_id.as_deref())
+            .collect();
+        self.links = apps
+            .into_iter()
+            .filter(|p| !p.hidden && ids.contains(p.id.as_str()))
+            .map(|p| {
+                (
+                    p.id,
+                    LinkedApp {
+                        name: p.name,
+                        publisher: p.publisher,
+                        version: p.version,
+                        location: p.location,
+                    },
+                )
+            })
+            .collect();
+    }
+
+    fn link_is_current(&self, id: &str, apps: &[Program]) -> bool {
+        let Some(saved) = self.links.get(id) else {
+            return false;
+        };
+        let mut matching = apps.iter().filter(|p| p.id == id);
+        matching.next().is_some_and(|p| {
+            !p.hidden
+                && p.name == saved.name
+                && p.publisher == saved.publisher
+                && p.version == saved.version
+                && p.location == saved.location
+        }) && matching.next().is_none()
+    }
+
+    fn matching(&self, text: &str) -> Vec<&Row> {
+        let query = text.trim().to_lowercase().replace('/', "\\");
+        let mut terms = Vec::new();
+        for (i, part) in query.split('"').enumerate() {
+            if i % 2 == 0 {
+                terms.extend(part.split_whitespace());
+            } else if !part.is_empty() {
+                terms.push(part);
+            }
+        }
+        self.rows.iter().filter(|row| row.matches(&terms)).collect()
     }
 }
 
 #[derive(Default)]
 struct Report {
     rows: Vec<Row>,
+    links: HashMap<String, LinkedApp>,
     skipped: usize,
     limited: bool,
 }
@@ -249,10 +321,26 @@ pub(crate) struct Discovery {
     report: Option<Report>,
     task: Option<Task>,
     error: Option<String>,
-    copied: bool,
+    copied: Option<(usize, Instant)>,
+    status: Option<StartupStatus>,
+    reset_scroll: bool,
 }
 
 impl Discovery {
+    fn reset_filter(&mut self) {
+        self.query.clear();
+        self.page = 0;
+        self.copied = None;
+        self.status = None;
+        self.reset_scroll = true;
+    }
+
+    fn changed_folder(&mut self) {
+        self.report = None;
+        self.error = None;
+        self.reset_filter();
+    }
+
     #[cfg(feature = "preview")]
     fn sample_startup() -> Report {
         let rows = [
@@ -320,7 +408,11 @@ impl Discovery {
         self.page = 0;
         self.report = None;
         self.error = None;
-        self.copied = false;
+        self.copied = None;
+        self.reset_scroll = true;
+        if tool == Tool::Hunter {
+            self.reset_filter();
+        }
         let ctx = ctx.clone();
         let worker = std::thread::Builder::new()
             .name("discovery".into())
@@ -345,6 +437,7 @@ impl Discovery {
                     }
                     Tool::Hunter => windows::hunter(&mut scan, &apps),
                 };
+                scan.report.bind_apps(apps);
                 scan.report
                     .rows
                     .sort_by_cached_key(|r| r.title.to_lowercase());
@@ -388,6 +481,7 @@ impl Discovery {
                     *self = Self {
                         tool,
                         folder: std::mem::take(&mut self.folder),
+                        reset_scroll: true,
                         ..Self::default()
                     };
                 }
@@ -398,16 +492,20 @@ impl Discovery {
             self.report.get_or_insert_with(Self::sample_startup);
         }
         ui.add_space(10.);
-        ScrollArea::vertical()
-            .id_salt(("discovery", self.tool, self.page))
-            .auto_shrink([false, false])
+        let mut scroll = ScrollArea::vertical()
+            .id_salt(("discovery", self.tool))
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.reset_scroll) {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 self.controls(ui, apps);
                 if let Some(e) = &self.error {
                     ui.colored_label(danger(), tr(e));
                 }
-                self.results(ui, focus)
+                self.results(ui, apps, focus)
             })
             .inner
     }
@@ -450,8 +548,7 @@ impl Discovery {
                             match windows::browse() {
                                 Ok(Some(folder)) => {
                                     self.folder = folder;
-                                    self.report = None;
-                                    self.error = None;
+                                    self.changed_folder();
                                 }
                                 Ok(None) => (),
                                 Err(e) => self.error = Some(e),
@@ -465,8 +562,7 @@ impl Discovery {
                             )
                             .changed()
                         {
-                            self.report = None;
-                            self.error = None;
+                            self.changed_folder();
                         }
                     });
                     ui.add_space(6.);
@@ -488,7 +584,7 @@ impl Discovery {
         });
     }
 
-    fn results(&mut self, ui: &mut Ui, focus: bool) -> Option<String> {
+    fn results(&mut self, ui: &mut Ui, apps: &[Program], focus: bool) -> Option<String> {
         let report = self.report.as_ref()?;
         ui.add_space(10.);
         if report.limited {
@@ -512,12 +608,52 @@ impl Discovery {
             return None;
         }
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
-        if search_input(ui, rect, &mut self.query, "Filter results", focus).changed() {
-            self.page = 0;
+        let search = search_input(ui, rect, &mut self.query, "Filter results", focus)
+            .on_hover_text(tr("Combine words or use quotes for a phrase."));
+        if focus {
+            search.scroll_to_me(Some(egui::Align::Min));
         }
-        let q = self.query.trim().to_lowercase();
-        let rows: Vec<_> = report.rows.iter().filter(|r| r.matches(&q)).collect();
+        let mut changed = search.changed();
+        let mut rows = report.matching(&self.query);
+        if self.tool == Tool::Startup {
+            ui.horizontal_wrapped(|ui| {
+                for status in [
+                    None,
+                    Some(StartupStatus::Enabled),
+                    Some(StartupStatus::Disabled),
+                    Some(StartupStatus::Unknown),
+                ] {
+                    let label = status.map_or("All entries", StartupStatus::label);
+                    let count = rows
+                        .iter()
+                        .filter(|r| status.is_none() || r.startup == status)
+                        .count();
+                    changed |= ui
+                        .selectable_value(
+                            &mut self.status,
+                            status,
+                            format!("{} ({count})", tr(label)),
+                        )
+                        .changed();
+                }
+            });
+            if let Some(status) = self.status {
+                rows.retain(|r| r.startup == Some(status));
+            }
+        }
+        if changed {
+            self.page = 0;
+            self.copied = None;
+        }
+        if rows.is_empty() {
+            note(ui, "No matching items.");
+            if button(ui, "Clear search and filters", false).clicked() {
+                self.reset_filter();
+            }
+            return None;
+        }
         let pages = rows.len().div_ceil(PAGE_SIZE).max(1);
+        let previous = self.page;
         self.page = self.page.min(pages - 1);
         ui.horizontal_wrapped(|ui| {
             note(ui, format!("{}  ·  {}", tr("Results"), rows.len()));
@@ -530,12 +666,18 @@ impl Discovery {
                     self.page += 1;
                 }
             }
-            if self.copied {
-                note(ui, "Copied to clipboard");
-            }
         });
+        if previous != self.page {
+            self.copied = None;
+            self.reset_scroll = true;
+        }
         let mut selected = None;
-        for row in rows.iter().skip(self.page * PAGE_SIZE).take(PAGE_SIZE) {
+        for (index, row) in rows
+            .iter()
+            .enumerate()
+            .skip(self.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+        {
             ui.add_space(6.);
             card().inner_margin(12).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -563,12 +705,20 @@ impl Discovery {
                             && button(ui, label, false).on_hover_text(text).clicked()
                         {
                             ui.ctx().copy_text(text.clone());
-                            self.copied = true;
+                            self.copied = Some((index, Instant::now()));
+                            ui.ctx().request_repaint_after(Duration::from_secs(2));
                         }
-                        if let Some(id) = &row.app_id
-                            && button(ui, "App details", false).clicked()
-                        {
-                            selected = Some(id.clone());
+                        if self.copied.is_some_and(|(i, t)| {
+                            i == index && t.elapsed() < Duration::from_secs(2)
+                        }) {
+                            note(ui, "Copied to clipboard");
+                        }
+                        if let Some(id) = &row.app_id {
+                            if !report.link_is_current(id, apps) {
+                                note(ui, "App changed or unavailable. Run the inspection again.");
+                            } else if button(ui, "App details", false).clicked() {
+                                selected = Some(id.clone());
+                            }
                         }
                     });
                 }
@@ -581,6 +731,177 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_link_never_follows_a_reused_or_ambiguous_registration() {
+        let app = Program {
+            id: "fixture".into(),
+            name: "Sketch".into(),
+            publisher: "München".into(),
+            version: "3".into(),
+            location: r"C:\Apps\Sketch".into(),
+            ..Default::default()
+        };
+        let mut report = Report {
+            rows: vec![Row {
+                app_id: Some(app.id.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        report.bind_apps(vec![app.clone()]);
+        assert!(report.link_is_current("fixture", std::slice::from_ref(&app)));
+        assert!(!report.link_is_current("fixture", &[]));
+        assert!(!report.link_is_current("fixture", &[app.clone(), app.clone()]));
+        for replacement in [
+            Program {
+                name: "Replacement".into(),
+                ..app.clone()
+            },
+            Program {
+                publisher: "Other".into(),
+                ..app.clone()
+            },
+            Program {
+                version: "4".into(),
+                ..app.clone()
+            },
+            Program {
+                location: r"C:\Moved".into(),
+                ..app.clone()
+            },
+            Program {
+                hidden: true,
+                ..app.clone()
+            },
+        ] {
+            assert!(!report.link_is_current("fixture", &[replacement]));
+        }
+    }
+
+    #[test]
+    fn search_combines_status_source_title_and_quoted_path() {
+        let report = Report {
+            rows: vec![Row {
+                title: "Sketch Helper".into(),
+                source: "HKCU".into(),
+                detail: r"C:\Apps\Éditeur Pro\sketch.exe".into(),
+                startup: Some(StartupStatus::Enabled),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for q in [
+            r#""Sketch Helper" hKCU ENabled"#,
+            r#""C:/Apps/ÉDITEUR Pro/sketch.exe""#,
+            "sketch helper éditeur",
+        ] {
+            assert_eq!(report.matching(q).len(), 1, "{q}");
+        }
+        for q in [r#""Helper HKCU""#, "sketch disabled", "HKLM"] {
+            assert!(report.matching(q).is_empty(), "{q}");
+        }
+    }
+
+    #[test]
+    fn new_portable_folder_clears_old_filters_and_copy_confirmation() {
+        let mut page = Discovery {
+            tool: Tool::Portable,
+            query: "Old folder".into(),
+            page: 1,
+            copied: Some((2, Instant::now())),
+            report: Some(Report::default()),
+            error: Some("Old error".into()),
+            ..Default::default()
+        };
+        page.changed_folder();
+        assert!(page.report.is_none() && page.error.is_none());
+        assert!(page.query.is_empty() && page.copied.is_none());
+        assert_eq!(page.page, 0);
+        assert!(page.reset_scroll);
+    }
+
+    #[test]
+    fn startup_status_filters_only_matching_rows_and_counts_search_hits() {
+        let ctx = egui::Context::default();
+        crate::style::setup(&ctx);
+        let mut page = Discovery {
+            query: "studio".into(),
+            status: Some(StartupStatus::Disabled),
+            report: Some(Report {
+                rows: [
+                    ("Studio A", StartupStatus::Enabled),
+                    ("Studio B", StartupStatus::Disabled),
+                    ("Other", StartupStatus::Disabled),
+                ]
+                .into_iter()
+                .map(|(name, status)| Row {
+                    title: name.into(),
+                    startup: Some(status),
+                    ..Default::default()
+                })
+                .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let frame = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page.show(ui, &[], false);
+            });
+        });
+        let shown = |text: &str| {
+            frame
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()==text))
+        };
+        assert!(shown("All entries (2)") && shown("Enabled (1)") && shown("Disabled (1)"));
+        assert!(shown("Studio B") && !shown("Studio A") && !shown("Other"));
+    }
+
+    #[test]
+    fn filter_keeps_keyboard_focus_when_returning_from_later_page() {
+        let ctx = egui::Context::default();
+        crate::style::setup(&ctx);
+        let mut page = Discovery {
+            page: 1,
+            report: Some(Report {
+                rows: (0..=PAGE_SIZE)
+                    .map(|i| Row {
+                        title: format!("Demo {i}"),
+                        startup: Some(StartupStatus::Enabled),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (focus, text) in [
+            (false, ""),
+            (true, ""),
+            (false, "D"),
+            (false, "e"),
+            (false, "m"),
+        ] {
+            let input = egui::RawInput {
+                events: if text.is_empty() {
+                    vec![]
+                } else {
+                    vec![egui::Event::Text(text.into())]
+                },
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page.show(ui, &[], focus);
+                });
+            });
+        }
+        assert_eq!(page.page, 0);
+        assert_eq!(page.query, "Dem");
+    }
 
     pub(super) struct Sample {
         pub root: PathBuf,
@@ -680,9 +1001,9 @@ mod tests {
             ..Default::default()
         };
         crate::i18n::select(crate::i18n::Language::French);
-        assert!(row.matches("désactivé"));
-        assert!(row.matches("disabled"));
-        assert!(!row.matches("enabled"));
+        assert!(row.matches(&["désactivé"]));
+        assert!(row.matches(&["disabled"]));
+        assert!(!row.matches(&["enabled"]));
         crate::i18n::select(crate::i18n::Language::English);
     }
 

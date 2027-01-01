@@ -1786,7 +1786,7 @@ mod tests {
                 panic!()
             };
             assert_eq!(recovery.folders.len(), 1);
-            run(Job::ClearHistory);
+            run(Job::ClearHistory(Some(events)));
             run(Job::Restore(recovery.folders[0].clone()));
             assert_eq!(fs::read(first.join("sample.txt")).unwrap(), b"original");
             run(Job::Move(app, after.found, FolderMode::Whole));

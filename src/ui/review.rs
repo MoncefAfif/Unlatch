@@ -29,20 +29,27 @@ fn danger_button(ui: &mut Ui, title: &str, solid: bool) -> Response {
 }
 
 impl App {
-    pub(super) fn scan_target(&self) -> Program {
+    pub(crate) fn scan_target(&mut self) -> Option<Program> {
         if let Some(report) = &self.scan {
-            return report.app.clone();
+            return Some(report.app.clone());
         }
         let name = self.target.trim();
-        self.catalog
+        let lower = name.to_lowercase();
+        let mut matches: Vec<_> = self
+            .catalog
             .apps
             .iter()
-            .find(|app| app.name.eq_ignore_ascii_case(name))
+            .filter(|app| app.name.to_lowercase() == lower)
             .cloned()
-            .unwrap_or_else(|| Program {
-                name: name.to_owned(),
-                ..Default::default()
-            })
+            .collect();
+        if matches.len() > 1 {
+            self.dialog = Some(Dialog::ChooseScan(matches));
+            return None;
+        }
+        Some(matches.pop().unwrap_or_else(|| Program {
+            name: name.to_owned(),
+            ..Default::default()
+        }))
     }
 
     pub(super) fn leftovers(&mut self, ui: &mut Ui, focus: bool) {
@@ -307,13 +314,14 @@ impl App {
 
     pub(super) fn activity(&mut self, ui: &mut Ui, focus: bool) {
         let bar = row_rect(ui, 42.);
-        search_input(
+        let mut changed = search_input(
             ui,
             inset(bar, 0., bar.width() - 160.),
             &mut self.history_query,
             "Search history",
             focus,
-        );
+        )
+        .changed();
         let rect = inset(bar, bar.width() - 145., 145.);
         let mut actions = ui.new_child(
             UiBuilder::new()
@@ -337,10 +345,38 @@ impl App {
             );
             return;
         }
-        let q = self.history_query.trim().to_lowercase();
+        let q = crate::guide::history_query(&self.history_query);
+        let mut rows: Vec<_> = self
+            .history
+            .iter()
+            .filter(|e| crate::guide::matches_history(e, &q))
+            .collect();
         if !self.history.is_empty() {
+            let ok = rows.iter().filter(|e| e.success).count();
             ui.horizontal_wrapped(|ui| {
-                if !q.is_empty() {
+                for (status, label, count) in [
+                    (None, "All actions", rows.len()),
+                    (Some(true), "Completed", ok),
+                    (Some(false), "Failed", rows.len() - ok),
+                ] {
+                    changed |= ui
+                        .selectable_value(
+                            &mut self.history_status,
+                            status,
+                            format!("{} ({count})", tr(label)),
+                        )
+                        .changed();
+                }
+            });
+            if changed {
+                // A changed selection needs new permission to include hidden
+                // rows or private details in the next report.
+                self.history_all = false;
+                self.history_private = false;
+            }
+            rows.retain(|event| self.history_status.is_none_or(|ok| event.success == ok));
+            ui.horizontal_wrapped(|ui| {
+                if !q.is_empty() || self.history_status.is_some() {
                     ui.checkbox(&mut self.history_all, tr("Include all history"));
                 } else {
                     self.history_all = false;
@@ -349,12 +385,11 @@ impl App {
                     &mut self.history_private,
                     tr("Include names, paths and details"),
                 );
-                let query = if self.history_all { "" } else { &q };
-                let count = self
-                    .history
-                    .iter()
-                    .filter(|e| crate::guide::matches_history(e, query))
-                    .count();
+                let (query, status, count) = if self.history_all {
+                    ("", None, self.history.len())
+                } else {
+                    (q.as_str(), self.history_status, rows.len())
+                };
                 if ui
                     .add_enabled(count > 0, egui::Button::new(tr("Cleanup report")))
                     .clicked()
@@ -362,29 +397,33 @@ impl App {
                     self.dialog = Some(Dialog::Summary(crate::guide::Summary::history(
                         &self.history,
                         query,
+                        status,
                         self.history_private,
                     )));
                     self.history_private = false;
                     self.history_all = false;
                 }
-                note(ui, format!("{count} / {}", self.history.len()));
+                note(
+                    ui,
+                    format!("{}  ·  {count} / {}", tr("Report rows"), self.history.len()),
+                );
             });
         }
-        ScrollArea::vertical().id_salt("local history").show(ui,|ui|{
+        let mut scroll = ScrollArea::vertical().id_salt("local history");
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui,|ui|{
             let width=ui.available_width();
-            let mut count=0;
-            for event in &self.history {
-                if !crate::guide::matches_history(event,&q){
-                    continue;
-                }
-                count+=1;
+            for event in &rows {
                 card().inner_margin(Margin::symmetric(18,14)).show(ui,|ui|{
                     ui.set_width(width-38.);
                     ui.horizontal_wrapped(|ui|{
                         raw_heading(ui,&event.app,16.);
                         note(ui,format!("·   {}",tr(&event.action)));
                         ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                            note(ui,age(event.time));
+                            ui.label(RichText::new(tr(&age(event.time))).size(14.).color(muted()))
+                                .on_hover_text(crate::guide::utc(event.time));
                             let (status,color)=if event.success {("Completed",green())} else {("Failed",danger())};
                             ui.label(RichText::new(tr(status)).font(bold(13.)).color(color));
                         });
@@ -392,7 +431,7 @@ impl App {
                     ui.add(Label::new(RichText::new(&event.detail).color(muted())).wrap().selectable(true));
                 });
             }
-            if count==0 {
+            if rows.is_empty() {
                 card().show(ui,|ui|{
                     ui.set_width(width-42.);
                     if self.history.is_empty() {
@@ -623,6 +662,42 @@ impl App {
         ui.set_width(470.);
         let limit = (ctx.screen_rect().height() - 250.).clamp(150., 420.);
         match dialog {
+            Dialog::ChooseScan(apps) => {
+                heading(ui, "Leftover scan", 21.);
+                note(
+                    ui,
+                    "Several apps have this name. Choose the exact registration below.",
+                );
+                ScrollArea::vertical()
+                    .id_salt("scan registrations")
+                    .max_height(limit)
+                    .show(ui, |ui| {
+                        for app in apps {
+                            let scope = if app.per_user {
+                                "Per-user"
+                            } else {
+                                "System-wide"
+                            };
+                            let label = format!(
+                                "{}  {}\n{}  ·  {}\n{}",
+                                app.name,
+                                app.version,
+                                if app.publisher.is_empty() {
+                                    tr("Unknown publisher")
+                                } else {
+                                    app.publisher.clone()
+                                },
+                                tr(scope),
+                                app.id
+                            );
+                            if ui.add(Button::new(label).wrap()).clicked() {
+                                self.start(ctx, Job::Scan(app.clone()));
+                                dismiss = true;
+                            }
+                        }
+                    });
+                dismiss |= button(ui, "Cancel", false).clicked();
+            }
             Dialog::Batch => dismiss = self.batch_dialog(ui, limit),
             Dialog::BatchResults => dismiss = self.batch_results(ui, limit),
             Dialog::ExportComparison(preview) => return self.comparison_dialog(ui, limit, preview),
@@ -1015,6 +1090,14 @@ impl App {
             }
             Dialog::ClearHistory => {
                 heading(ui, "Clear cleanup history?", 22.);
+                if !self.history_failed
+                    && (!self.history_query.trim().is_empty() || self.history_status.is_some())
+                {
+                    ui.colored_label(
+                        danger(),
+                        tr("This clears every action, including hidden results."),
+                    );
+                }
                 note(
                     ui,
                     "This permanently erases the local activity log. Quarantined folders and registry backups stay in Recovery.",
@@ -1025,7 +1108,8 @@ impl App {
                         dismiss = true;
                     }
                     if danger_button(ui, "Clear history", true).clicked() {
-                        self.start(ctx, Job::ClearHistory);
+                        let reviewed = (!self.history_failed).then(|| self.history.clone());
+                        self.start(ctx, Job::ClearHistory(reviewed));
                         dismiss = true;
                     }
                 });

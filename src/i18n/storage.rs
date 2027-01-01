@@ -3,6 +3,9 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "All actions" => ["Todas las acciones","Alle Aktionen","Toutes les actions","كل الإجراءات"],
+        "Report rows" => ["Filas del informe","Berichtszeilen","Lignes du rapport","صفوف التقرير"],
+        "This clears every action, including hidden results." => ["Se borrarán todas las acciones, incluidos los resultados ocultos.","Alle Aktionen werden gelöscht, auch ausgeblendete Ergebnisse.","Toutes les actions seront effacées, y compris les résultats masqués.","سيؤدي هذا إلى مسح جميع الإجراءات بما فيها النتائج المخفية."],
         "Some selected apps changed or are unavailable. Review the remaining queue." => ["Algunas aplicaciones seleccionadas cambiaron o ya no están disponibles. Revisa la cola restante.","Einige ausgewählte Apps wurden geändert oder sind nicht verfügbar. Verbleibende Warteschlange prüfen.","Certaines applications sélectionnées ont changé ou sont indisponibles. Vérifiez la file restante.","تغيرت بعض التطبيقات المحددة أو لم تعد متاحة. راجع القائمة المتبقية."],
         "Show all matching apps" => ["Mostrar todas las coincidencias","Alle passenden Apps anzeigen","Afficher toutes les applications trouvées","عرض كل التطبيقات المطابقة"],
         "Combine words or use quotes for a phrase." => ["Combina palabras o usa comillas para una frase.","Wörter kombinieren oder eine Wortgruppe in Anführungszeichen setzen.","Combinez des mots ou encadrez une expression de guillemets.","اجمع كلمات أو استخدم علامات الاقتباس لعبارة كاملة."],

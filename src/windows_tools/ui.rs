@@ -110,6 +110,8 @@ pub(crate) struct WindowsTools {
     confirm: Option<Change>,
     store: Option<Vec<Package>>,
     query: String,
+    locked_only: bool,
+    registration_query: String,
     report: Option<Report>,
     inspected: Option<Program>,
     signature: SignatureState,
@@ -124,6 +126,82 @@ fn text(ui: &mut Ui, line: &str) {
             .wrap()
             .selectable(true),
     );
+}
+
+fn filter_input(ui: &mut Ui, query: &mut String, label: &str, focus: bool) -> String {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
+    let response = search_input(ui, rect, query, label, focus);
+    // Ctrl+F must bring the field back into view after scrolling a long list.
+    if focus || response.changed() {
+        response.scroll_to_me(None);
+    }
+    let trimmed = query.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+fn matches_fields(query: &str, fields: &[&str]) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let data = fields.join("\n").to_lowercase().replace('/', "\\");
+    query.split_whitespace().all(|word| data.contains(word))
+}
+
+fn matching_packages<'a>(
+    apps: &'a [Package],
+    prefs: &Prefs,
+    query: &str,
+    locked_only: bool,
+) -> Vec<(&'a Package, bool)> {
+    apps.iter()
+        .filter_map(|app| {
+            let locked = prefs.protected_id(&app.family);
+            ((!locked_only || locked)
+                && matches_fields(query, &[&app.full, &app.family, &app.name, &app.version]))
+            .then_some((app, locked))
+        })
+        .collect()
+}
+
+#[test]
+fn store_search_understands_family_ids_and_preserves_exact_lock_identity() {
+    let packages = ["BlueWave.Notes", "BlueWave.NotesPro"].map(|name| Package {
+        name: name.into(),
+        version: "1.8.2.0".into(),
+        full: format!("{name}_1.8.2.0_x64__Example"),
+        family: format!("{name}_Example"),
+    });
+    let mut prefs = Prefs::default();
+    prefs.locked.insert("bluewave.notes_example".into());
+    assert_eq!(
+        matching_packages(&packages, &prefs, "bluewave.notes_example", false),
+        vec![(&packages[0], true)]
+    );
+    assert_eq!(
+        matching_packages(&packages, &prefs, "notes x64 1.8", false).len(),
+        2
+    );
+    assert_eq!(
+        matching_packages(&packages, &prefs, "notes", true),
+        vec![(&packages[0], true)]
+    );
+    assert!(matching_packages(&packages, &prefs, "notespro", true).is_empty());
+}
+
+#[test]
+fn registration_search_matches_unicode_and_requires_all_words_on_the_same_row() {
+    let fields = [
+        "Café Photo",
+        "Example Publisher",
+        r"C:\Editors\Photo\remove.exe",
+    ];
+    assert!(matches_fields(r"café publisher editors\photo", &fields));
+    assert!(!matches_fields("café missing", &fields));
 }
 
 #[cfg(all(test, not(feature = "preview")))]
@@ -142,7 +220,12 @@ impl WindowsTools {
     pub(crate) fn reconcile(&mut self, apps: &[Program]) {
         if let Some(old) = &self.inspected {
             // Even an unchanged registration can now refer to replaced bytes.
-            self.inspected = apps.iter().find(|p| p.id == old.id).cloned();
+            // A different vendor can reuse an uninstall key. Keep the
+            // inspection across updates only while the identity still agrees.
+            self.inspected = apps
+                .iter()
+                .find(|p| p.id == old.id && p.name == old.name && p.publisher == old.publisher)
+                .cloned();
             self.signature = SignatureState::Unchecked;
         }
         if self.return_to.as_ref().is_some_and(|p| !apps.contains(p)) {
@@ -150,6 +233,92 @@ impl WindowsTools {
             self.estimate = None;
         }
     }
+}
+
+#[test]
+fn inspection_does_not_follow_a_reused_registration() {
+    let old = Program {
+        name: "Viewer".into(),
+        publisher: "First".into(),
+        id: "slot".into(),
+        ..Default::default()
+    };
+    for replacement in [
+        Program {
+            publisher: "Other".into(),
+            ..old.clone()
+        },
+        Program {
+            name: "Replacement".into(),
+            ..old.clone()
+        },
+    ] {
+        let mut win = WindowsTools {
+            inspected: Some(old.clone()),
+            signature: SignatureState::Checking,
+            ..Default::default()
+        };
+        win.reconcile(&[replacement]);
+        assert!(win.inspected.is_none());
+        assert!(matches!(win.signature, SignatureState::Unchecked));
+    }
+}
+
+#[test]
+fn failed_windows_read_invalidates_only_its_own_results() {
+    for pane in [Pane::Store, Pane::Broken, Pane::Point] {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx);
+        app.task = None;
+        app.windows_open(pane);
+        app.win.store = Some(vec![]);
+        app.win.query = "Studio".into();
+        app.win.report = Some(Report::default());
+        app.win.point = Some("Previous restore point".into());
+        let (tx, rx) = mpsc::channel();
+        app.win.task = Some(rx);
+        tx.send(Err("Read failed".into())).unwrap();
+        app.windows_receive(&ctx);
+        assert!(matches!(app.dialog, Some(Dialog::Error(_))));
+        assert_eq!(app.win.store.is_none(), pane == Pane::Store);
+        assert_eq!(app.win.report.is_none(), pane == Pane::Broken);
+        assert_eq!(app.win.point.is_none(), pane == Pane::Point);
+        assert_eq!(app.win.query, "Studio");
+    }
+}
+
+#[test]
+fn restore_point_refresh_preserves_uninstall_review() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.task = None;
+    let target = Program {
+        id: "demo".into(),
+        ..Default::default()
+    };
+    app.restore_point(&ctx, target.clone());
+    app.select_windows_pane(Pane::Point);
+    app.windows_refresh(&ctx);
+    assert!(matches!(app.win.confirm, Some(Change::Point)));
+    assert_eq!(app.win.return_to, Some(target));
+    assert!(!app.windows_busy());
+}
+
+#[test]
+fn windows_job_keeps_its_original_pane_until_the_result_arrives() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx);
+    app.task = None;
+    app.windows_open(Pane::Store);
+    let (tx, rx) = mpsc::channel();
+    app.win.task = Some(rx);
+    app.select_windows_pane(Pane::Point);
+    assert!(app.win.pane == Pane::Store);
+    tx.send(Ok(Outcome::Store(Vec::new()))).unwrap();
+    app.windows_receive(&ctx);
+    assert_eq!(app.win.store, Some(Vec::new()));
+    app.select_windows_pane(Pane::Point);
+    assert!(app.win.pane == Pane::Point);
 }
 
 #[test]
@@ -273,6 +442,14 @@ impl App {
         self.win.task = None;
         match result {
             Err(e) => {
+                // The previous inventory or restore-point label is no longer
+                // reliable after a failed read or an unverified change.
+                match self.win.pane {
+                    Pane::Store => self.win.store = None,
+                    Pane::Broken => self.win.report = None,
+                    Pane::Point => self.win.point = None,
+                    Pane::Inspect => (),
+                }
                 if matches!(self.win.signature, SignatureState::Checking) {
                     self.extras.last_operation = "Checking uninstaller signature";
                     self.win.signature = SignatureState::Failed;
@@ -342,8 +519,16 @@ impl App {
         self.win.estimate = None;
     }
 
+    fn select_windows_pane(&mut self, pane: Pane) {
+        if self.win.pane != pane && !self.windows_busy() {
+            self.windows_open(pane);
+        }
+    }
+
     pub(crate) fn windows_refresh(&mut self, ctx: &Context) {
-        if self.windows_busy() || self.task.is_some() {
+        // The restore point page has no refresh job. F5 must not silently
+        // dismiss the pending confirmation.
+        if self.windows_busy() || self.task.is_some() || self.win.pane == Pane::Point {
             return;
         }
         self.win.confirm = None;
@@ -395,6 +580,9 @@ impl App {
 
     pub(crate) fn windows_page(&mut self, ctx: &Context, ui: &mut Ui, focus: bool) {
         ui.horizontal_wrapped(|ui| {
+            if self.windows_busy() {
+                ui.disable();
+            }
             for (pane, label) in [
                 (Pane::Store, "Store apps"),
                 (Pane::Broken, "Broken entries"),
@@ -402,7 +590,7 @@ impl App {
                 (Pane::Inspect, "Inspection"),
             ] {
                 if button(ui, label, self.win.pane == pane).clicked() {
-                    self.windows_open(pane);
+                    self.select_windows_pane(pane);
                 }
             }
         });
@@ -428,7 +616,7 @@ impl App {
                 }
                 match self.win.pane {
                     Pane::Store => self.store_page(ctx, ui, focus),
-                    Pane::Broken => self.registrations_page(ctx, ui),
+                    Pane::Broken => self.registrations_page(ctx, ui, focus),
                     Pane::Point => self.point_page(ui),
                     Pane::Inspect => self.inspect_page(ctx, ui),
                 }
@@ -502,41 +690,65 @@ impl App {
         }
         let Some(apps) = &self.win.store else { return };
         ui.add_space(8.);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
-        search_input(ui, rect, &mut self.win.query, "Search Store apps", focus);
-        let query = self.win.query.trim().to_lowercase();
-        let mut lock = None;
-        let mut count = 0;
-        for app in apps
-            .iter()
-            .filter(|a| a.full.to_lowercase().contains(&query))
-        {
-            count += 1;
-            let locked = self.prefs.protected_id(&app.family);
-            ui.add_space(8.);
-            card().inner_margin(12).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                raw_heading(ui, &app.name, 16.);
-                text(ui, &app.full);
-                ui.horizontal_wrapped(|ui| {
-                    if button(ui, if locked { "Unlock" } else { "Lock" }, false).clicked() {
-                        lock = Some(app.family.clone())
-                    }
-                    if !locked && button(ui, "Review removal", false).clicked() {
-                        self.win.confirm = Some(Change::Remove(app.clone()))
-                    }
-                });
-            });
+        let query = filter_input(ui, &mut self.win.query, "Search Store apps", focus);
+        let matches = ui
+            .horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.win.locked_only, tr("Locked only"));
+                let matches = matching_packages(apps, &self.prefs, &query, self.win.locked_only);
+                note(
+                    ui,
+                    format!(
+                        "{}  ·  {} / {}",
+                        tr("Store apps"),
+                        matches.len(),
+                        apps.len()
+                    ),
+                );
+                matches
+            })
+            .inner;
+        if matches.is_empty() {
+            note(
+                ui,
+                if apps.is_empty() {
+                    "No eligible Store apps found."
+                } else {
+                    "No matching Store apps."
+                },
+            );
         }
-        if count == 0 {
-            note(ui, "No matching Store apps.")
+        let mut lock = None;
+        for (app, locked) in matches {
+            ui.add_space(8.);
+            ui.push_id(&app.full, |ui| {
+                card().inner_margin(12).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    raw_heading(ui, &app.name, 16.);
+                    text(ui, &app.full);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .small_button(tr("Copy family ID"))
+                            .on_hover_text(&app.family)
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(app.family.clone());
+                        }
+                        if button(ui, if locked { "Unlock" } else { "Lock" }, false).clicked() {
+                            lock = Some(app.family.clone())
+                        }
+                        if !locked && button(ui, "Review removal", false).clicked() {
+                            self.win.confirm = Some(Change::Remove(app.clone()))
+                        }
+                    });
+                })
+            });
         }
         if let Some(id) = lock {
             self.toggle_lock(&id)
         }
     }
 
-    fn registrations_page(&mut self, ctx: &Context, ui: &mut Ui) {
+    fn registrations_page(&mut self, ctx: &Context, ui: &mut Ui, focus: bool) {
         note(
             ui,
             "Only current-user registrations with a missing local uninstaller are eligible.",
@@ -552,38 +764,96 @@ impl App {
             ui.colored_label(danger(), warning);
         }
         ui.add_space(12.);
-        heading(ui, "Missing uninstallers", 18.);
-        if report.entries.is_empty() {
-            note(ui, "No eligible entries found.")
+        let query = filter_input(
+            ui,
+            &mut self.win.registration_query,
+            "Search entries and backups",
+            focus,
+        );
+        let entries = report
+            .entries
+            .iter()
+            .filter(|c| {
+                let p = &c.program;
+                matches_fields(
+                    &query,
+                    &[&p.name, &p.publisher, &p.id, &c.missing, &p.version],
+                )
+            })
+            .collect::<Vec<_>>();
+        let backups = report
+            .backups
+            .iter()
+            .filter(|b| matches_fields(&query, &[&b.name, &b.registration, &b.id]))
+            .collect::<Vec<_>>();
+        heading(
+            ui,
+            format!(
+                "{}  ·  {} / {}",
+                tr("Missing uninstallers"),
+                entries.len(),
+                report.entries.len()
+            ),
+            18.,
+        );
+        if entries.is_empty() {
+            note(
+                ui,
+                if report.entries.is_empty() {
+                    "No eligible entries found."
+                } else {
+                    "No matching items."
+                },
+            )
         }
-        for c in &report.entries {
-            card().inner_margin(12).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                raw_heading(ui, &c.program.name, 16.);
-                text(ui, &c.missing);
-                if self.prefs.protected(&c.program) {
-                    note(ui, "Locked")
-                } else if button(ui, "Review removal", false).clicked() {
-                    self.win.confirm = Some(Change::Repair(c.clone()))
-                }
+        for c in entries {
+            ui.push_id(&c.program.id, |ui| {
+                card().inner_margin(12).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    raw_heading(ui, &c.program.name, 16.);
+                    text(ui, &c.missing);
+                    if self.prefs.protected(&c.program) {
+                        note(ui, "Locked")
+                    } else if button(ui, "Review removal", false).clicked() {
+                        self.win.confirm = Some(Change::Repair(c.clone()))
+                    }
+                })
             });
         }
         ui.add_space(12.);
-        heading(ui, "Registration backups", 18.);
-        if report.backups.is_empty() {
-            note(ui, "No registration backups.")
+        heading(
+            ui,
+            format!(
+                "{}  ·  {} / {}",
+                tr("Registration backups"),
+                backups.len(),
+                report.backups.len()
+            ),
+            18.,
+        );
+        if backups.is_empty() {
+            note(
+                ui,
+                if report.backups.is_empty() {
+                    "No registration backups."
+                } else {
+                    "No matching items."
+                },
+            )
         }
-        for b in &report.backups {
-            card().inner_margin(12).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                raw_heading(ui, &b.name, 16.);
-                text(ui, &b.registration);
-                text(ui, &b.id);
-                if self.prefs.protected_id(&b.registration) {
-                    note(ui, "Locked")
-                } else if button(ui, "Review restore", false).clicked() {
-                    self.win.confirm = Some(Change::Restore(b.clone()))
-                }
+        for b in backups {
+            ui.push_id(&b.id, |ui| {
+                card().inner_margin(12).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    raw_heading(ui, &b.name, 16.);
+                    text(ui, &b.registration);
+                    text(ui, &b.id);
+                    if self.prefs.protected_id(&b.registration) {
+                        note(ui, "Locked")
+                    } else if button(ui, "Review restore", false).clicked() {
+                        self.win.confirm = Some(Change::Restore(b.clone()))
+                    }
+                })
             });
         }
     }

@@ -84,6 +84,7 @@ impl App {
                             &self.catalog.apps,
                             &self.prefs,
                             self.catalog.warnings.is_empty() && !self.catalog.apps.is_empty(),
+                            focus,
                         );
                     }
                     Page::Discover => {
@@ -161,7 +162,10 @@ impl App {
                 if self.target.trim().is_empty() {
                     return;
                 }
-                Job::Scan(self.scan_target())
+                let Some(app) = self.scan_target() else {
+                    return;
+                };
+                Job::Scan(app)
             }
         };
         self.start(ctx, job);

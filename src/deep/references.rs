@@ -238,7 +238,7 @@ pub(super) fn scan(progress: &Progress) -> Result<Report, String> {
     Ok(report)
 }
 
-pub(super) fn show(ui: &mut Ui, report: Option<&Report>) -> bool {
+pub(super) fn show(ui: &mut Ui, report: Option<&Report>, search: &mut String, focus: bool) -> bool {
     let mut start = false;
     card().inner_margin(14).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -254,6 +254,19 @@ pub(super) fn show(ui: &mut Ui, report: Option<&Report>) -> bool {
         return start;
     };
     ui.add_space(8.);
+    let query = if report.missing.is_empty() {
+        String::new()
+    } else {
+        super::result_query(ui, search, focus)
+    };
+    let matches: Vec<_> = report
+        .missing
+        .iter()
+        .filter(|(source, name, path)| {
+            super::matches_result(&query, name, path)
+                || crate::i18n::matches_label(source.label(), &query)
+        })
+        .collect();
     ui.horizontal_wrapped(|ui| {
         heading(
             ui,
@@ -262,7 +275,12 @@ pub(super) fn show(ui: &mut Ui, report: Option<&Report>) -> bool {
         );
         tag(
             ui,
-            &format!("{}  ·  {}", tr("Missing targets"), report.missing.len()),
+            &format!(
+                "{}  ·  {} / {}",
+                tr("Missing targets"),
+                matches.len(),
+                report.missing.len()
+            ),
             accent(),
         );
     });
@@ -274,6 +292,8 @@ pub(super) fn show(ui: &mut Ui, report: Option<&Report>) -> bool {
     }
     if report.missing.is_empty() {
         note(ui, "No missing targets found in the checked paths.");
+    } else if matches.is_empty() {
+        note(ui, "No matching items.");
     } else {
         note(
             ui,
@@ -281,7 +301,10 @@ pub(super) fn show(ui: &mut Ui, report: Option<&Report>) -> bool {
         );
     }
     for source in Source::ALL {
-        let found = report.missing.iter().filter(|(kind, _, _)| *kind == source);
+        let found = matches
+            .iter()
+            .copied()
+            .filter(|(kind, _, _)| *kind == source);
         let count = found.clone().count();
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
@@ -304,6 +327,54 @@ pub(super) fn show(ui: &mut Ui, report: Option<&Report>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtering_system_references_keeps_partial_markers_and_source_counts_visible() {
+        let report = Report {
+            missing: [
+                (
+                    Source::Service,
+                    "Local service".into(),
+                    r"C:\Apps\Éditeur\agent.exe".into(),
+                ),
+                (
+                    Source::Task,
+                    "Local task".into(),
+                    r"C:\Apps\Tasks\update.exe".into(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            partial: [Source::Task].into_iter().collect(),
+            checked: 9,
+            skipped: false,
+        };
+        let ctx = egui::Context::default();
+        crate::style::setup(&ctx);
+        for (needle, expected) in [
+            ("Services", true),
+            (r#""C:/apps/éditeur/agent.exe""#, true),
+            ("Unrelated", false),
+        ] {
+            let mut text = needle.to_string();
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!show(ui, Some(&report), &mut text, false));
+                });
+            });
+            let has = |s: &str| {
+                out.shapes.iter().any(
+                    |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == s),
+                )
+            };
+            assert!(has("Incomplete") && has("Paths checked  ·  9"));
+            assert_eq!(has("Local service"), expected);
+            assert!(!has("Local task"));
+            assert_eq!(has("No matching items."), !expected);
+            assert_eq!(report.missing.len(), 2);
+        }
+    }
+
     fn entry(source: Source, s: &str) -> Entry {
         Entry {
             source,

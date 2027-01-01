@@ -317,7 +317,7 @@ pub enum Job {
     RestoreKey(registry::Backup),
     Recovery,
     History,
-    ClearHistory,
+    ClearHistory(Option<Vec<history::Event>>),
 }
 
 type Listing = (Vec<Program>, Vec<String>);
@@ -380,7 +380,7 @@ impl Job {
                 | Self::Restore(_)
                 | Self::Purge(_)
                 | Self::RestoreKey(_)
-                | Self::ClearHistory
+                | Self::ClearHistory(_)
         )
     }
 
@@ -400,7 +400,7 @@ impl Job {
             Self::RestoreKey(_) => "Restoring the registry backup…",
             Self::Recovery => "Reading folders and registry backups…",
             Self::History => "Reading local cleanup history…",
-            Self::ClearHistory => "Clearing local cleanup history…",
+            Self::ClearHistory(_) => "Clearing local cleanup history…",
         }
     }
 
@@ -412,8 +412,8 @@ impl Job {
             Self::RecoveryTool(action) => Ok(Done::RecoveryTool(action.run())),
             Self::Extra(action) => action.run().map(|result| Done::Extra(Box::new(result))),
             Self::History => history::load().map(|events| Done::History(events, None)),
-            Self::ClearHistory => {
-                history::clear()?;
+            Self::ClearHistory(reviewed) => {
+                history::clear(reviewed.as_deref())?;
                 Ok(Done::History(
                     vec![],
                     Some("Cleanup history cleared. Recovery files were kept.".into()),

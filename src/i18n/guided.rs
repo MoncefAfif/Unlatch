@@ -4,6 +4,10 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "Locked only" => ["Solo bloqueadas","Nur gesperrte Apps","Applications verrouillées uniquement","المقفلة فقط"],
+        "No eligible Store apps found." => ["No se encontraron aplicaciones aptas de Store.","Keine geeigneten Store-Apps gefunden.","Aucune application du Store admissible.","لم يتم العثور على تطبيقات متجر مؤهلة."],
+        "Copy family ID" => ["Copiar ID de familia","Familien-ID kopieren","Copier l’ID de famille","نسخ معرّف العائلة"],
+        "Search entries and backups" => ["Buscar entradas y copias de seguridad","Einträge und Sicherungen durchsuchen","Rechercher des entrées et des sauvegardes","البحث في الإدخالات والنسخ الاحتياطية"],
         "Verify backups" => ["Verificar copias", "Sicherungen prüfen", "Vérifier les sauvegardes", "التحقق من النسخ الاحتياطية"],
         "Verifying backups…" => ["Verificando copias…", "Sicherungen werden geprüft…", "Vérification des sauvegardes…", "جار التحقق من النسخ الاحتياطية…"],
         "Metadata checked" => ["Metadatos comprobados", "Metadaten geprüft", "Métadonnées vérifiées", "تم فحص البيانات الوصفية"],

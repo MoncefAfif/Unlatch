@@ -54,11 +54,22 @@ pub(crate) fn utc(time: u64) -> String {
     )
 }
 
+pub(crate) fn history_query(text: &str) -> String {
+    let text = text.trim();
+    text.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(text)
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
 pub(crate) fn matches_history(event: &Event, query: &str) -> bool {
     query.is_empty()
-        || [&event.app, &event.action, &event.detail]
+        || [&event.app, &event.detail]
             .iter()
-            .any(|s| s.to_lowercase().contains(query))
+            .any(|s| s.to_lowercase().replace('/', "\\").contains(query))
+        || crate::i18n::matches_label(&event.action, query)
+        || crate::i18n::matches_label(if event.success { "Completed" } else { "Failed" }, query)
 }
 
 fn redacted_action(action: &str) -> &str {
@@ -81,13 +92,15 @@ fn redacted_action(action: &str) -> &str {
 
 impl Summary {
     pub fn build(&mut self, history: &[Event]) {
+        let app = self
+            .app
+            .as_deref()
+            .map(|s| crate::cleanup::app_folder(s).to_lowercase());
         let matching = history
             .iter()
             .filter(|e| {
-                self.app.as_ref().is_none_or(|name| {
-                    name.eq_ignore_ascii_case(&e.app)
-                        || crate::cleanup::app_folder(name).eq_ignore_ascii_case(&e.app)
-                })
+                app.as_ref()
+                    .is_none_or(|name| crate::cleanup::app_folder(&e.app).to_lowercase() == *name)
             })
             .collect::<Vec<_>>();
         let ok = matching.iter().filter(|e| e.success).count();
@@ -140,12 +153,19 @@ impl Summary {
             ),
         }
     }
-    pub fn history(events: &[Event], query: &str, include_private: bool) -> Self {
+    pub fn history(
+        events: &[Event],
+        query: &str,
+        status: Option<bool>,
+        include_private: bool,
+    ) -> Self {
         let mut s = Self::new(None);
         s.redacted = !include_private;
         let visible: Vec<_> = events
             .iter()
-            .filter(|event| matches_history(event, query))
+            .filter(|event| {
+                status.is_none_or(|ok| event.success == ok) && matches_history(event, query)
+            })
             .map(|e| {
                 if include_private {
                     e.clone()
@@ -160,10 +180,11 @@ impl Summary {
                 }
             })
             .collect();
-        let scope = if query.is_empty() {
-            "All retained actions"
-        } else {
-            "Filtered actions"
+        let scope = match status {
+            Some(true) => "Completed actions",
+            Some(false) => "Failed actions",
+            None if query.is_empty() => "All retained actions",
+            None => "Filtered actions",
         };
         let _ = writeln!(s.text, "{scope} · {} of {}", visible.len(), events.len());
         if !include_private {
@@ -356,7 +377,11 @@ impl App {
     }
     fn open_recovery(&mut self, ui: &Ui, filter: String) {
         self.page = Page::Recovery;
-        self.recovery_query = crate::cleanup::app_folder(&filter).to_owned();
+        self.recovery_query = if filter.is_empty() {
+            String::new()
+        } else {
+            format!("app:\"{}\"", crate::cleanup::app_folder(&filter))
+        };
         if !cfg!(feature = "preview") {
             self.refresh(ui.ctx());
         }
@@ -424,6 +449,30 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn history_search_recognizes_translated_labels_and_paths_without_using_translated_data() {
+        let event = Event {
+            app: "Éditeur Pro".into(),
+            action: "Restore folder".into(),
+            detail: r"C:\Data\file".into(),
+            success: false,
+            time: 42,
+        };
+        crate::i18n::select(crate::i18n::Language::French);
+        let label = tr("Restore folder").to_lowercase();
+        assert_ne!(label, "restore folder");
+        assert!(matches_history(&event, &label));
+        assert!(matches_history(&event, &tr("Failed").to_lowercase()));
+        assert!(matches_history(&event, "restore folder"));
+        assert!(matches_history(&event, &history_query(r#""C:/data/FILE""#)));
+        crate::i18n::select(crate::i18n::Language::English);
+        let mut s = Summary::new(Some("ÉDITEUR PRO".into()));
+        let mut from_install = event.clone();
+        from_install.app.push_str(" (x64)");
+        s.build(&[from_install, event]);
+        assert!(s.text.contains("2 failed"));
+    }
+
+    #[test]
     fn filtered_report_matches_whole_app_names_and_preserves_failures() {
         assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
         let mut s = Summary::new(Some("Pen".into()));
@@ -443,7 +492,11 @@ mod tests {
                 && s.text.contains("1 failed")
                 && !s.text.contains("Pen Plus")
         );
-        assert!(Summary::history(&data, "", false).text.contains("2 failed"));
+        assert!(
+            Summary::history(&data, "", None, false)
+                .text
+                .contains("2 failed")
+        );
     }
 }
 
@@ -465,7 +518,7 @@ fn history_export_matches_search_and_excludes_private_payloads() {
         success: false,
     };
     let rows = [first, other];
-    let filtered = Summary::history(&rows, "alice", false).text;
+    let filtered = Summary::history(&rows, "alice", None, false).text;
     assert!(
         filtered.contains("1 of 2")
             && filtered.contains("Restore folder")
@@ -476,9 +529,9 @@ fn history_export_matches_search_and_excludes_private_payloads() {
             && !filtered.to_lowercase().contains("alice")
             && !filtered.contains("Failure")
     );
-    let full = Summary::history(&rows, "", false).text;
+    let full = Summary::history(&rows, "", None, false).text;
     assert!(full.contains("2 of 2") && full.contains("1 failed") && !full.contains("Secret"));
-    let private = Summary::history(&rows, "alice", true).text;
+    let private = Summary::history(&rows, "alice", None, true).text;
     assert!(
         private.contains("Hidden app")
             && private.contains("Alice")

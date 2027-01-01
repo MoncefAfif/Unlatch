@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+fn leftover_scan_never_guesses_between_two_registrations_with_the_same_name() {
+    let mut h = Harness::new();
+    let mut first = h.app.catalog.apps[0].clone();
+    first.name = "Éditeur".into();
+    let mut other = first.clone();
+    other.id = "second".into();
+    other.publisher = "Other publisher".into();
+    h.app.set_apps(&h.ctx, vec![first.clone(), other.clone()]);
+    h.app.scan = None;
+    h.app.target = " édITEUR ".into();
+    h.app.page = Page::Leftovers;
+    h.app.refresh(&h.ctx);
+    assert!(
+        matches!(&h.app.dialog, Some(Dialog::ChooseScan(matches)) if matches == &[first.clone(),other.clone()])
+    );
+    assert!(h.app.task.is_none());
+    h.click_label("Cancel");
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
+    h.app.scan = Some(Report::paused(other.clone(), "Review".into()));
+    assert_eq!(h.app.scan_target(), Some(other));
+    h.app.scan = None;
+    h.app.set_apps(&h.ctx, vec![first.clone()]);
+    assert_eq!(h.app.scan_target(), Some(first));
+    h.app.target = "Removed editor".into();
+    assert!(h.app.scan_target().unwrap().id.is_empty());
+}
+
+#[test]
+fn history_filter_scopes_reports_and_clear_confirms_hidden_rows() {
+    let mut h = Harness::new();
+    h.app.page = Page::History;
+    h.app.history = [true, false]
+        .map(|success| history::Event {
+            app: "Éditeur Alpha".into(),
+            action: "Restore folder".into(),
+            detail: r"C:\Demo\My files".into(),
+            time: 42,
+            success,
+        })
+        .to_vec();
+    h.app.history_query = r#""c:/demo/my files""#.into();
+    h.click_label("Include all history");
+    h.click_label("Include names, paths and details");
+    h.click_label("Failed (1)");
+    assert_eq!(h.app.history_status, Some(false));
+    assert!(!h.app.history_private && !h.app.history_all);
+    h.click_label("Cleanup report");
+    let Some(Dialog::Summary(summary)) = h.app.dialog.take() else {
+        panic!("Missing summary");
+    };
+    assert!(summary.text.contains("Failed actions · 1 of 2"));
+    assert!(summary.text.contains("0 completed · 1 failed"));
+    assert!(!summary.text.contains("Éditeur") && !summary.text.contains("Demo"));
+    h.click_label("Include all history");
+    h.click_label("Cleanup report");
+    let Some(Dialog::Summary(summary)) = h.app.dialog.take() else {
+        panic!("Missing summary");
+    };
+    assert!(summary.text.contains("All retained actions · 2 of 2"));
+    assert_eq!(h.app.history_status, Some(false));
+    h.click_label("Clear history");
+    assert!(
+        h.label("This clears every action, including hidden results.")
+            .is_some()
+    );
+    h.click_label("Cancel");
+    assert_eq!(h.app.history.len(), 2);
+    h.deliver(true, Ok(Done::History(vec![], None)));
+    assert!(h.app.history_status.is_none() && h.app.history_query.is_empty());
+}
+
+#[test]
 fn refresh_drops_changed_and_missing_selections_without_replacing_commands() {
     let mut h = Harness::new();
     let original = h.app.catalog.apps[0].clone();
