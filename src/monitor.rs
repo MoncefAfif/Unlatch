@@ -21,7 +21,7 @@ use winreg::{RegKey, enums::*};
 mod export;
 pub(crate) use export::{Format, Preview};
 mod sessions;
-pub(crate) use sessions::{Selection, capture, clear, compare, load};
+pub(crate) use sessions::{Selection, capture, clear, compare, historical, load};
 
 const FILE: &str = "snapshot.dat";
 const LIMIT: usize = 4096;
@@ -273,6 +273,10 @@ pub(crate) struct Comparison {
     before: u64,
     after: Option<u64>,
     groups: Vec<Delta>,
+    // Keep timestamps only. Reload an exact revision for a different pair
+    // rather than keeping an entire decrypted archive resident in the UI.
+    readings: Vec<u64>,
+    span: (usize, usize),
 }
 impl Comparison {
     pub(crate) fn compared(&self) -> bool {
@@ -298,7 +302,39 @@ impl Comparison {
             before: before.taken,
             after: after.map(|s| s.taken),
             groups,
+            readings: Vec::new(),
+            span: (0, 0),
         }
+    }
+
+    pub(crate) fn choose_readings(&self, ui: &mut Ui) -> Option<(usize, usize)> {
+        if self.readings.len() < 3 {
+            return None;
+        }
+        let mut span = self.span;
+        let label = |i: usize| format!("#{}  ·  {}", i + 1, crate::guide::utc(self.readings[i]));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Before"));
+            egui::ComboBox::from_id_salt("before-reading")
+                .selected_text(label(span.0))
+                .width(230.)
+                .show_ui(ui, |ui| {
+                    for i in 0..self.readings.len() - 1 {
+                        ui.selectable_value(&mut span.0, i, label(i));
+                    }
+                });
+            span.1 = span.1.max(span.0 + 1);
+            ui.label(tr("After"));
+            egui::ComboBox::from_id_salt("after-reading")
+                .selected_text(label(span.1))
+                .width(230.)
+                .show_ui(ui, |ui| {
+                    for i in span.0 + 1..self.readings.len() {
+                        ui.selectable_value(&mut span.1, i, label(i));
+                    }
+                });
+        });
+        (span != self.span).then_some(span)
     }
 
     pub(crate) fn render(&self, ui: &mut Ui) {
@@ -347,7 +383,14 @@ impl Comparison {
                 continue;
             }
             CollapsingHeader::new(RichText::new(label).font(bold(15.)).color(accent()))
-                .id_salt(("changes", i, self.before, self.after))
+                .id_salt((
+                    "changes",
+                    i,
+                    self.before,
+                    self.after,
+                    &self.selected.name,
+                    self.span,
+                ))
                 .default_open(true)
                 .show(ui, |ui| {
                     for (kind, count, color) in [

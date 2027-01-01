@@ -52,6 +52,7 @@ pub(crate) struct Flow {
     pub active: String,
     pub summary: Option<String>,
     results: Vec<batch::Row>,
+    batch_store: batch::Store,
 }
 impl Flow {
     pub fn load(&mut self) -> Result<(), String> {
@@ -173,6 +174,7 @@ impl Flow {
     }
     pub(crate) fn begin(&mut self) -> Option<Program> {
         self.results = self.selected.iter().map(batch::Row::new).collect();
+        self.batch_store.begin();
         self.queue = self.selected.iter().cloned().collect();
         self.total = self.queue.len();
         self.cancelled = false;
@@ -276,6 +278,7 @@ impl App {
         }
         self.flow.before_current_launch = Some(old);
         if self.flow.running {
+            self.flow.record_start();
             // If the vendor process stops reporting its status there may
             // never be a final scan to replace a previous selection.
             self.scan_stale = self.scan.is_some();
@@ -406,6 +409,10 @@ impl App {
             ui,
             "Review every command. Wizards run one at a time. A restart, cancellation or incomplete removal stops the queue. Cleanup always needs separate approval.",
         );
+        note(
+            ui,
+            "The latest batch results are encrypted for this Windows account. Starting a new queue replaces them.",
+        );
         ui.checkbox(
             &mut self.flow.quiet,
             tr("Quiet MSI removal without restart"),
@@ -419,7 +426,7 @@ impl App {
         let ready = self.flow.ready(&self.prefs, &self.catalog.apps);
         let mut drop = None;
         ScrollArea::vertical()
-            .max_height((limit - 40.).max(90.))
+            .max_height((limit - 80.).max(90.))
             .show(ui, |ui| {
                 for (i, app) in self.flow.selected.iter().enumerate() {
                     ui.separator();

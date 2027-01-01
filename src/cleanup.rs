@@ -4,7 +4,9 @@
 
 use crate::inventory::Program;
 mod recovery;
+mod selective;
 pub(crate) use recovery::{RestorePreview, restore_aside, restore_preview};
+pub(crate) use selective::FileIndex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -314,6 +316,10 @@ fn safe_name(name: &str) -> bool {
     {
         return false;
     }
+    ordinary_stem(name)
+}
+
+fn ordinary_stem(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
@@ -885,7 +891,7 @@ impl Roots {
         data: &File,
         manifest: &File,
         deleting: bool,
-        preview: Option<&mut crate::recovery_tools::Preview>,
+        preview: Option<Observation<'_>>,
     ) -> io::Result<Tree> {
         let mut stored = self.read_manifest(slot, data, manifest)?;
         let tree = walk_tree(&slot.join("data"), deleting, true, preview, None)?;
@@ -1162,7 +1168,14 @@ fn inspect(
     }
     // Only missing candidate folders are expected. Once a folder has been
     // opened, a disappearing child means the scan did not finish.
-    let tree = walk_tree(path, false, false, Some(preview), discovery).map_err(|e| {
+    let tree = walk_tree(
+        path,
+        false,
+        false,
+        Some(Observation::Sample(preview)),
+        discovery,
+    )
+    .map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             io::Error::other("An item disappeared during inspection. Scan again.")
         } else {
@@ -1266,16 +1279,21 @@ fn hash_file(mut file: &File, len: u64, buffer: &mut [u8]) -> io::Result<[u8; 32
     Ok(digest.finalize().into())
 }
 
+enum Observation<'a> {
+    Sample(&'a mut crate::recovery_tools::Preview),
+    Files(&'a mut FileIndex),
+}
+
 fn walk_tree(
     path: &Path,
     deleting: bool,
     hashing: bool,
-    preview: Option<&mut crate::recovery_tools::Preview>,
+    preview: Option<Observation<'_>>,
     discovery: Option<&mut CacheDiscovery>,
 ) -> io::Result<Tree> {
     struct Walk<'a> {
         root: &'a Path,
-        preview: Option<&'a mut crate::recovery_tools::Preview>,
+        preview: Option<Observation<'a>>,
         discovery: Option<&'a mut CacheDiscovery>,
         remaining: usize,
         digest: Sha256,
@@ -1340,7 +1358,7 @@ fn walk_tree(
             }
             let info = handle_info(&file)?;
             // Discovery uses only metadata and never opens a displayed name.
-            if let Some(preview) = &mut walk.preview {
+            if let Some(Observation::Sample(preview)) = &mut walk.preview {
                 let relative = child.strip_prefix(walk.root).map_err(io::Error::other)?;
                 preview.observe(relative, meta.is_dir(), meta.len());
             }
@@ -1396,7 +1414,12 @@ fn walk_tree(
                     // Ordered, fixed-size hashes have an unambiguous boundary.
                     // The separately checked fingerprint binds names, IDs,
                     // relative tree shape, lengths and timestamps.
-                    walk.content.update(hash_file(&file, meta.len(), buffer)?);
+                    let digest = hash_file(&file, meta.len(), buffer)?;
+                    walk.content.update(digest);
+                    if let Some(Observation::Files(index)) = &mut walk.preview {
+                        let relative = child.strip_prefix(walk.root).map_err(io::Error::other)?;
+                        index.observe(relative, meta.len(), digest)?;
+                    }
                 }
                 meta.len()
             };
@@ -1933,6 +1956,101 @@ mod tests {
         assert!(roots.purge(&backup).is_err());
         assert_eq!(fs::read(slot.join("manifest.json")).unwrap(), manifest);
         assert_eq!(fs::read(found.path.join("settings/data")).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn selective_recovery_browses_all_files_and_keeps_the_backup_restorable() {
+        let (_temp, roots, app) = Fixture::new();
+        let home = roots.local.join(&app.name);
+        for i in 0..96 {
+            fs::write(home.join(format!("item-{i:02}")), b"other").unwrap();
+        }
+        fs::write(home.join("settings/привет.sav"), b"saved data").unwrap();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let index = roots.browse_files(backup.clone()).unwrap();
+        assert_eq!(index.rows().count(), 98);
+        let (i, _) = index
+            .rows()
+            .find(|(_, name)| *name == r"settings\привет.sav")
+            .unwrap();
+        let destination = index.destination(i).unwrap();
+        assert_eq!(index.file(i), Some((r"settings\привет.sav", 10)));
+        assert!(!destination.parent().unwrap().exists());
+        assert!(roots.recover_file(&index, 98).is_err());
+        roots.recover_file(&index, i).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"saved data");
+        assert_eq!(
+            fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+            1
+        );
+        assert!(!home.exists());
+        assert_eq!(verified_backups(&roots), vec![backup.clone()]);
+        roots.restore(&backup).unwrap();
+        assert_eq!(
+            fs::read(home.join("settings/привет.sav")).unwrap(),
+            b"saved data"
+        );
+    }
+
+    #[test]
+    fn selective_recovery_rejects_changed_files_or_a_new_destination_conflict() {
+        let (_temp, roots, app) = Fixture::new();
+        fs::write(roots.local.join(&app.name).join("sibling"), b"abc").unwrap();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let index = roots.browse_files(backup.clone()).unwrap();
+        let destination = index.destination(0).unwrap();
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&destination, b"keep").unwrap();
+        assert!(roots.recover_file(&index, 0).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"keep");
+        let index = roots.browse_files(backup.clone()).unwrap();
+        let (i, _) = index
+            .rows()
+            .find(|(_, name)| *name == r"settings\data")
+            .unwrap();
+        let path = roots.vault().join(&backup.id).join("data/sibling");
+        fs::write(&path, b"xyz").unwrap();
+        assert!(roots.recover_file(&index, i).is_err());
+        assert!(!index.destination(i).unwrap().parent().unwrap().exists());
+        assert_eq!(fs::read(&path).unwrap(), b"xyz");
+        let mut legacy = backup;
+        legacy.sealed_hash = None;
+        assert!(roots.browse_files(legacy).is_err());
+    }
+
+    #[test]
+    fn selective_recovery_jobs_only_write_after_confirmation_and_record_a_copy() {
+        use crate::recovery_tools::{Action, Outcome};
+        std::thread::spawn(|| {
+            let (temp, roots, app) = Fixture::new();
+            set_test_profile(temp.0.clone());
+            let backup = roots
+                .quarantine(&app, &scan_clean(&roots, &app)[0])
+                .unwrap();
+            let browse = Action::BrowseFiles(Box::new(backup.clone()));
+            assert!(!browse.writing());
+            let Outcome::FileList(Ok(index)) = browse.run() else {
+                panic!("Missing verified file list");
+            };
+            let destination = index.destination(0).unwrap();
+            assert!(!destination.exists());
+            let copy = Action::RecoverFile(index, 0);
+            assert!(copy.writing());
+            assert!(matches!(copy.run(), Outcome::Restored(_)));
+            let history = crate::history::load().unwrap();
+            assert_eq!(history.len(), 1);
+            assert!(history[0].success);
+            assert_eq!(history[0].action, "Recover a file");
+            assert_eq!(history[0].detail, destination.display().to_string());
+            assert_eq!(fs::read(&destination).unwrap(), b"abc");
+            assert_eq!(verified_backups(&roots), vec![backup]);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

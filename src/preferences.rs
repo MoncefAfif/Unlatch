@@ -158,6 +158,9 @@ impl App {
         if let Err(e) = self.flow.load_queue() {
             self.notice = Some(e);
         }
+        if let Err(e) = self.flow.load_results() {
+            self.notice = Some(e);
+        }
         self.extras.update_due = self.prefs.updates;
     }
     pub(crate) fn save_prefs(&mut self, previous: Prefs) {

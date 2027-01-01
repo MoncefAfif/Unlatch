@@ -457,6 +457,8 @@ pub(crate) enum Action {
     Dashboard,
     Verify,
     Preview(Box<cleanup::Backup>),
+    BrowseFiles(Box<cleanup::Backup>),
+    RecoverFile(Box<cleanup::FileIndex>, usize),
     RestoreAside(Box<cleanup::Backup>, PathBuf),
     Restore(Vec<Entry>),
 }
@@ -466,18 +468,23 @@ pub(crate) enum Outcome {
     DashboardFailed(String),
     Verified(Box<Recovery>),
     Previewed(Result<Box<cleanup::RestorePreview>, String>),
+    FileList(Result<Box<cleanup::FileIndex>, String>),
     Restored(Summary),
 }
 
 impl Action {
     pub(crate) fn writing(&self) -> bool {
-        matches!(self, Self::Restore(_) | Self::RestoreAside(..))
+        matches!(
+            self,
+            Self::Restore(_) | Self::RestoreAside(..) | Self::RecoverFile(..)
+        )
     }
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Dashboard => "Reading storage usage…",
             Self::Verify => "Verifying backups…",
-            Self::Preview(_) => "Checking backup contents and destination…",
+            Self::Preview(_) | Self::BrowseFiles(_) => "Checking backup contents and destination…",
+            Self::RecoverFile(..) => "Copying and verifying the file…",
             Self::RestoreAside(..) => "Restoring to a new folder…",
             Self::Restore(_) => "Restoring selected backups…",
         }
@@ -496,30 +503,29 @@ impl Action {
             Self::Preview(backup) => {
                 Outcome::Previewed(cleanup::restore_preview(*backup).map(Box::new))
             }
+            Self::BrowseFiles(backup) => {
+                Outcome::FileList(cleanup::FileIndex::browse(*backup).map(Box::new))
+            }
+            Self::RecoverFile(index, i) => {
+                let Some(path) = index.destination(i) else {
+                    return Outcome::Restored(Summary {
+                        failures: vec!["Choose a file again.".into()],
+                        ..Default::default()
+                    });
+                };
+                let result = index.recover(i);
+                let folder = path.parent().map(Path::to_owned);
+                recovery_report(&index.backup().app, "Recover a file", &path, folder, result)
+            }
             Self::RestoreAside(backup, path) => {
                 let result = cleanup::restore_aside(&backup, &path);
-                let detail = match &result {
-                    Ok(()) => path.display().to_string(),
-                    Err(e) => format!("{} — {e}", path.display()),
-                };
-                let mut report = Summary {
-                    log_failed: history::record(
-                        &backup.app,
-                        "Restore to new folder",
-                        &detail,
-                        result.is_ok(),
-                    )
-                    .is_err(),
-                    ..Default::default()
-                };
-                match result {
-                    Ok(()) => {
-                        report.successes = 1;
-                        report.alternate = Some(path);
-                    }
-                    Err(_) => report.failures.push(detail),
-                }
-                Outcome::Restored(report)
+                recovery_report(
+                    &backup.app,
+                    "Restore to new folder",
+                    &path,
+                    Some(path.clone()),
+                    result,
+                )
             }
             Self::Restore(entries) => {
                 Outcome::Restored(restore_each(&entries, Entry::restore, Entry::record))
@@ -528,9 +534,34 @@ impl Action {
     }
 }
 
+fn recovery_report(
+    app: &str,
+    action: &str,
+    path: &Path,
+    folder: Option<PathBuf>,
+    result: Result<(), String>,
+) -> Outcome {
+    let detail = match &result {
+        Ok(()) => path.display().to_string(),
+        Err(e) => format!("{} — {e}", path.display()),
+    };
+    let mut report = Summary {
+        log_failed: history::record(app, action, &detail, result.is_ok()).is_err(),
+        ..Default::default()
+    };
+    if result.is_ok() {
+        report.successes = 1;
+        report.alternate = folder;
+    } else {
+        report.failures.push(detail);
+    }
+    Outcome::Restored(report)
+}
+
 #[derive(Default)]
 pub(crate) struct Tools {
     disk: Option<Box<Disk>>,
+    picker: Option<Box<ui::FilePicker>>,
     restore: Option<Box<cleanup::RestorePreview>>,
     selection: Vec<Entry>,
     review: Option<Vec<Entry>>,

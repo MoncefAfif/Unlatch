@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // Independent ground truth: (registration display name, actual folder).
 // Using app_folder() or candidates() would repeat scanner errors in the oracle.
-const APPS: [(&str, &str); 12] = [
+const APPS: [(&str, &str); 30] = [
     ("Aster Sketch", "Aster Sketch"),
     ("Beryl Mixer (x64)", "Beryl Mixer"),
     ("Cedar Edit (x86)", "Cedar Edit"),
@@ -17,9 +17,109 @@ const APPS: [(&str, &str); 12] = [
     ("Jade & Ink", "Jade & Ink"),
     ("Kite_Draw", "Kite_Draw"),
     ("Lumen 2.1", "Lumen 2.1"),
+    ("Mallow Box", "Mallow Box"),
+    ("Nacre Video", "Nacre Video"),
+    ("Ocean Tuner", "Ocean Tuner"),
+    ("Plume.Recorder", "Plume.Recorder"),
+    ("Quartz Desk (x64)", "Quartz Desk"),
+    ("River.Media", "River.Media"),
+    ("Summer-Frame", "Summer-Frame"),
+    ("Tulip Office", "Tulip Office"),
+    ("Umber Arts", "Umber Arts"),
+    ("Violet Notes (x86)", "Violet Notes"),
+    ("Willow Chart", "Willow Chart"),
+    ("Xenon Reader", "Xenon Reader"),
+    ("Yarrow Mail", "Yarrow Mail"),
+    ("Zinnia Tunes", "Zinnia Tunes"),
+    ("Quartz Desk Plus 2", "Quartz Desk Plus 2"),
+    ("Étude Planner", "Étude Planner"),
+    ("Arctic_Piano", "Arctic_Piano"),
+    ("Nordic Tone (64-bit)", "Nordic Tone"),
 ];
 
 struct Profile(PathBuf);
+
+// Measure the volume, not the sum of manifest sizes. A concurrent write
+// elsewhere on that volume can move the result in either direction.
+#[test]
+#[ignore = "local disk benchmark, writes 60 MiB to a disposable profile"]
+fn observed_free_space() {
+    std::thread::spawn(|| {
+        use std::os::windows::ffi::OsStrExt;
+        fn available(root: &Path) -> u64 {
+            let path: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+            let mut bytes = 0;
+            // SAFETY: NUL-terminated directory and a writable count.
+            assert_ne!(
+                unsafe {
+                    windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                        path.as_ptr(),
+                        &mut bytes,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                },
+                0
+            );
+            bytes
+        }
+        let root = std::env::temp_dir().join(format!(
+            "ul-space-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let profile = Profile(root);
+        set_test_profile(profile.0.clone());
+        let roots = Roots::current().unwrap();
+        assert_eq!(roots.local, profile.0.join("Local"));
+        fs::create_dir(&roots.local).unwrap();
+        fs::create_dir(&roots.roaming).unwrap();
+        assert!(available(&profile.0) > 200 * 1024 * 1024);
+        let mut random = 0x8ca4_b053u32;
+        let mut payload = vec![0; 2 * 1024 * 1024];
+        let mut backups = Vec::new();
+        for (name, folder) in APPS {
+            for n in &mut payload {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                *n = random as u8;
+            }
+            let p = roots.local.join(folder);
+            fs::create_dir(&p).unwrap();
+            fs::write(p.join("payload.bin"), &payload).unwrap();
+            let app = Program {
+                name: name.into(),
+                ..Default::default()
+            };
+            let (found, warnings) = scan_with_warnings(&app).unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].path, p);
+            let backup = quarantine(&app, &found[0]).unwrap();
+            assert_eq!(backup.bytes, payload.len() as u64);
+            backups.push(backup);
+        }
+        let before = available(&profile.0);
+        for backup in &backups {
+            purge(backup).unwrap();
+        }
+        let after = available(&profile.0);
+        assert!(backups_with_warnings().unwrap().0.is_empty());
+        println!(
+            "UNLATCH_SPACE,apps={},payload_bytes={},observed_change_bytes={}",
+            backups.len(),
+            payload.len() * backups.len(),
+            i128::from(after) - i128::from(before)
+        );
+    })
+    .join()
+    .unwrap();
+}
 
 impl Drop for Profile {
     fn drop(&mut self) {

@@ -2,6 +2,92 @@ use super::Language;
 
 pub(super) fn message(key: &str, language: Language) -> Option<&'static str> {
     let labels = match key {
+        "Recover a file" => [
+            "Récupérer un fichier",
+            "استعادة ملف",
+            "Recuperar un archivo",
+            "Datei wiederherstellen",
+        ],
+        "Search by filename or path" => [
+            "Rechercher par nom de fichier ou chemin",
+            "البحث باسم الملف أو مساره",
+            "Buscar por nombre de archivo o ruta",
+            "Nach Dateiname oder Pfad suchen",
+        ],
+        "Files" => ["Fichiers", "الملفات", "Archivos", "Dateien"],
+        "Unsupported names skipped" => [
+            "Noms non pris en charge ignorés",
+            "تم تخطي الأسماء غير المدعومة",
+            "Nombres no admitidos omitidos",
+            "Nicht unterstützte Namen übersprungen",
+        ],
+        "No matching files." => [
+            "Aucun fichier correspondant.",
+            "لا توجد ملفات مطابقة.",
+            "No hay archivos coincidentes.",
+            "Keine passenden Dateien.",
+        ],
+        "Recover this file?" => [
+            "Récupérer ce fichier ?",
+            "هل تريد استعادة هذا الملف؟",
+            "¿Recuperar este archivo?",
+            "Diese Datei wiederherstellen?",
+        ],
+        "Copy to" => ["Copier vers", "نسخ إلى", "Copiar en", "Kopieren nach"],
+        "The entire backup stays in Recovery. No existing files will be replaced." => [
+            "La sauvegarde complète reste dans Récupération. Aucun fichier existant ne sera remplacé.",
+            "تبقى النسخة الاحتياطية كاملة في قسم الاستعادة. لن يتم استبدال أي ملف موجود.",
+            "La copia de seguridad completa permanece en Recuperación. No se reemplazará ningún archivo existente.",
+            "Die vollständige Sicherung bleibt in der Wiederherstellung. Vorhandene Dateien bleiben unverändert.",
+        ],
+        "Choose another file" => [
+            "Choisir un autre fichier",
+            "اختيار ملف آخر",
+            "Elegir otro archivo",
+            "Andere Datei auswählen",
+        ],
+        "Copy file" => [
+            "Copier le fichier",
+            "نسخ الملف",
+            "Copiar archivo",
+            "Datei kopieren",
+        ],
+        "Copying and verifying the file…" => [
+            "Copie et vérification du fichier…",
+            "جار نسخ الملف والتحقق منه…",
+            "Copiando y verificando el archivo…",
+            "Datei wird kopiert und geprüft…",
+        ],
+        "File recovery requires a backup with a saved checksum." => [
+            "La récupération d’un fichier nécessite une sauvegarde avec une somme de contrôle enregistrée.",
+            "تتطلب استعادة الملف نسخة احتياطية مع قيمة تحقق محفوظة.",
+            "Para recuperar un archivo se requiere una copia de seguridad con una suma de comprobación guardada.",
+            "Die Dateiwiederherstellung erfordert eine Sicherung mit gespeicherter Prüfsumme.",
+        ],
+        "The file list exceeds 32 MiB of path names. Review the whole folder instead." => [
+            "Les chemins de la liste dépassent 32 Mio. Examinez le dossier entier.",
+            "تجاوز حجم مسارات الملفات 32 ميبي بايت. راجع المجلد بأكمله.",
+            "Las rutas de la lista superan los 32 MiB. Revisa la carpeta completa.",
+            "Die Pfadnamen belegen mehr als 32 MiB. Prüfen Sie den gesamten Ordner.",
+        ],
+        "Choose a file again." => [
+            "Sélectionnez à nouveau un fichier.",
+            "اختر ملفًا مرة أخرى.",
+            "Vuelve a elegir un archivo.",
+            "Wählen Sie die Datei erneut aus.",
+        ],
+        "Invalid file recovery request." => [
+            "Demande de récupération de fichier non valide.",
+            "طلب استعادة الملف غير صالح.",
+            "Solicitud de recuperación de archivo no válida.",
+            "Ungültige Anforderung zur Dateiwiederherstellung.",
+        ],
+        "The copy failed verification. The backup is unchanged." => [
+            "La vérification de la copie a échoué. La sauvegarde est intacte.",
+            "فشل التحقق من الملف المنسوخ. لم تتغير النسخة الاحتياطية.",
+            "La verificación de la copia falló. La copia de seguridad sigue intacta.",
+            "Die Überprüfung der Kopie ist fehlgeschlagen. Die Sicherung bleibt unverändert.",
+        ],
         "Restore to new folder" => [
             "Restaurer dans un nouveau dossier",
             "استعادة إلى مجلد جديد",

@@ -28,7 +28,7 @@ pub(crate) struct Summary {
     redacted: bool,
 }
 
-fn utc(time: u64) -> String {
+pub(crate) fn utc(time: u64) -> String {
     use windows_sys::Win32::{
         Foundation::{FILETIME, SYSTEMTIME},
         System::Time::FileTimeToSystemTime,
@@ -65,6 +65,7 @@ fn redacted_action(action: &str) -> &str {
     match action {
         "Move to recovery"
         | "Restore folder"
+        | "Recover a file"
         | "Delete permanently"
         | "Back up and remove key"
         | "Restore key"

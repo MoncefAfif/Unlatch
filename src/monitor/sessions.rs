@@ -1,8 +1,9 @@
-//! Local, encrypted pairs. Names never become filenames. A selection carries
-//! the revision the user saw, including a saved "after" if one exists.
+//! Local encrypted timelines. Names never become filenames. A selection
+//! commits to the complete timeline, including readings outside the view.
 use super::*;
 const STORE: &str = "sessions.dat";
 const MAX: usize = 12;
+const RETAINED: usize = 8;
 const LEGACY: &str = "Earlier snapshot";
 const CHANGED: &str =
     "This session changed in another window. Reload sessions and review it again.";
@@ -19,11 +20,15 @@ impl Selection {
             revision,
         }
     }
-    pub(crate) fn label(&self) -> &str {
+    pub(crate) fn label(&self) -> String {
         Self::title(&self.name)
     }
-    pub(crate) fn title(name: &str) -> &str {
-        if name.is_empty() { LEGACY } else { name }
+    pub(crate) fn title(name: &str) -> String {
+        if name.is_empty() {
+            tr(LEGACY)
+        } else {
+            name.to_owned()
+        }
     }
 }
 
@@ -34,8 +39,30 @@ struct Pair {
     name: String,
     before: Snapshot,
     after: Option<Snapshot>,
+    // Older formats have just "before" and "after". Preserve both on
+    // migration. Evict only a previous follow-up, never the baseline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Snapshot>,
 }
 impl Pair {
+    fn view(&self, span: Option<(usize, usize)>) -> Result<Comparison, String> {
+        let readings: Vec<_> = std::iter::once(&self.before)
+            .chain(&self.earlier)
+            .chain(&self.after)
+            .collect();
+        let (from, to) = span.unwrap_or((0, readings.len() - 1));
+        if to >= readings.len() || (span.is_some() && from >= to) {
+            return Err(CHANGED.into());
+        }
+        let selection = self.selection()?;
+        let after = (to > from).then(|| readings[to]);
+        let mut view = Comparison::from_snapshots(readings[from], after, selection.revision);
+        view.selected = selection;
+        view.readings = readings.iter().map(|s| s.taken).collect();
+        view.span = (from, to);
+        Ok(view)
+    }
+
     fn selection(&self) -> Result<Selection, String> {
         let data = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         Ok(Selection {
@@ -72,6 +99,9 @@ impl Archive {
                     && valid_name(&p.name)
                     && p.before.valid()
                     && p.after.as_ref().is_none_or(Snapshot::valid)
+                    && p.earlier.len() < RETAINED
+                    && (p.earlier.is_empty() || p.after.is_some())
+                    && p.earlier.iter().all(Snapshot::valid)
                     && !book.pairs[..i]
                         .iter()
                         .any(|other| other.name.to_lowercase() == p.name.to_lowercase())
@@ -109,6 +139,7 @@ impl Archive {
                 name: name.clone(),
                 before,
                 after: None,
+                earlier: Vec::new(),
             },
         );
         Ok(name)
@@ -124,15 +155,47 @@ impl Archive {
         }
         Ok(i)
     }
+
+    fn append(&mut self, selected: &Selection, after: Snapshot) -> Result<(), String> {
+        let index = self.checked_index(selected)?;
+        self.sequence = self.sequence.checked_add(1).ok_or(CHANGED)?;
+        let pair = &mut self.pairs[index];
+        pair.revision = self.sequence;
+        if let Some(previous) = pair.after.replace(after) {
+            pair.earlier.push(previous);
+            if pair.earlier.len() >= RETAINED {
+                pair.earlier.remove(0);
+            }
+        }
+        Ok(())
+    }
+
+    fn choices(&self, legacy: bool) -> Vec<String> {
+        let mut choices: Vec<_> = self.pairs.iter().map(|p| p.name.clone()).collect();
+        if legacy {
+            choices.push(String::new());
+        }
+        choices
+    }
+
+    fn historical(
+        &self,
+        selected: &Selection,
+        from: usize,
+        to: usize,
+        legacy: bool,
+    ) -> Result<Comparison, String> {
+        let i = self.checked_index(selected)?;
+        let mut view = self.pairs[i].view(Some((from, to)))?;
+        view.choices = self.choices(legacy);
+        Ok(view)
+    }
     fn open(
         &self,
         preferred: Option<&str>,
         legacy: Option<(Snapshot, [u8; 32])>,
     ) -> Result<Option<Comparison>, String> {
-        let mut choices: Vec<_> = self.pairs.iter().map(|p| p.name.clone()).collect();
-        if legacy.is_some() {
-            choices.push(String::new());
-        }
+        let choices = self.choices(legacy.is_some());
         let Some(name) = preferred
             .filter(|n| choices.iter().any(|c| c == n))
             .or_else(|| choices.first().map(String::as_str))
@@ -144,11 +207,7 @@ impl Archive {
             Comparison::from_snapshots(&before, None, revision)
         } else {
             let pair = self.pairs.iter().find(|p| p.name == name).ok_or(CHANGED)?;
-            let selected = pair.selection()?;
-            let mut c =
-                Comparison::from_snapshots(&pair.before, pair.after.as_ref(), selected.revision);
-            c.selected = selected;
-            c
+            pair.view(None)?
         };
         comparison.choices = choices;
         Ok(Some(comparison))
@@ -186,6 +245,13 @@ fn read() -> Result<Archive, String> {
 pub(crate) fn load(preferred: Option<&str>) -> Result<Option<Comparison>, String> {
     read()?.open(preferred, Snapshot::load()?)
 }
+pub(crate) fn historical(
+    selected: Selection,
+    from: usize,
+    to: usize,
+) -> Result<Comparison, String> {
+    read()?.historical(&selected, from, to, Snapshot::load()?.is_some())
+}
 pub(crate) fn capture(name: String) -> Result<Option<Comparison>, String> {
     let before = Snapshot::read()?;
     update(|book| book.create(name, before).map(Some))
@@ -202,10 +268,7 @@ pub(crate) fn compare(selection: Selection) -> Result<Option<Comparison>, String
         return Ok(Some(c));
     }
     update(|book| {
-        let i = book.checked_index(&selection)?;
-        book.sequence = book.sequence.checked_add(1).ok_or(CHANGED)?;
-        book.pairs[i].revision = book.sequence;
-        book.pairs[i].after = Some(after);
+        book.append(&selection, after)?;
         Ok(Some(selection.name))
     })
 }
@@ -270,6 +333,61 @@ mod tests {
             5
         );
     }
+    #[test]
+    fn original_pair_upgrades_and_earlier_readings_are_selectable_after_restart() {
+        let mut original = Archive::default();
+        original.create("Editor".into(), sample(10)).unwrap();
+        let mut old_after = sample(20);
+        old_after.sources[0].insert("a", "Editor".into(), "1".into());
+        original.pairs[0].after = Some(old_after);
+        let raw = serde_json::to_vec(&original).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("earlier"));
+        let mut book = Archive::decode(Some(raw)).unwrap();
+        let old = book.open(None, None).unwrap().unwrap();
+        let mut update = sample(30);
+        update.sources[0].insert("a", "Editor".into(), "2".into());
+        book.append(&old.selected, update).unwrap();
+        assert!(book.historical(&old.selected, 0, 1, false).is_err());
+        assert!(book.append(&old.selected, sample(40)).is_err());
+        book.create("Browser".into(), sample(40)).unwrap();
+        let reopened = Archive::decode(Some(serde_json::to_vec(&book).unwrap())).unwrap();
+        let current = reopened.open(Some("Editor"), None).unwrap().unwrap();
+        assert_eq!(current.readings, [10, 20, 30]);
+        assert_eq!(current.span, (0, 2));
+        let initial = reopened.historical(&current.selected, 0, 1, false).unwrap();
+        assert_eq!(initial.groups[0].added, ["Editor  ·  1"]);
+        let revision = reopened.historical(&current.selected, 1, 2, true).unwrap();
+        assert_eq!(revision.choices, ["Browser", "Editor", ""]);
+        assert_eq!((revision.before, revision.after), (20, Some(30)));
+        assert_eq!(
+            revision.groups[0].changed,
+            [("Editor  ·  1".into(), "Editor  ·  2".into())]
+        );
+        for (a, b) in [(1, 1), (2, 1), (0, 3), (usize::MAX, usize::MAX)] {
+            assert!(reopened.historical(&current.selected, a, b, false).is_err());
+        }
+    }
+
+    #[test]
+    fn retention_preserves_baseline_and_refuses_invalid_history() {
+        let mut book = Archive::default();
+        book.create("Editor".into(), sample(1)).unwrap();
+        for reading in 2..=11 {
+            let choice = book.pairs[0].selection().unwrap();
+            book.append(&choice, sample(reading)).unwrap();
+        }
+        let view = book.open(None, None).unwrap().unwrap();
+        assert_eq!(view.readings, [1, 4, 5, 6, 7, 8, 9, 10, 11]);
+        book.pairs[0].earlier.push(sample(12));
+        assert!(Archive::decode(Some(serde_json::to_vec(&book).unwrap())).is_err());
+        book.pairs[0].earlier.pop();
+        book.pairs[0].earlier[2].format = 3;
+        assert!(Archive::decode(Some(serde_json::to_vec(&book).unwrap())).is_err());
+        book.pairs[0].earlier[2].format = 1;
+        book.pairs[0].after = None;
+        assert!(Archive::decode(Some(serde_json::to_vec(&book).unwrap())).is_err());
+    }
+
     #[test]
     fn identical_recreated_session_has_a_new_identity() {
         let mut book = Archive::default();

@@ -156,6 +156,7 @@ const SEAL_OVERHEAD: usize = 64 * 1024;
 fn state_limit(name: &str) -> io::Result<usize> {
     match name {
         "settings.dat" | "resume.dat" | "queue.dat" | "space.dat" => Ok(1024 * 1024),
+        "batch.dat" => Ok(4 * 1024 * 1024),
         "snapshot.dat" => Ok(10 * 1024 * 1024),
         "sessions.dat" => Ok(32 * 1024 * 1024),
         _ => Err(io::Error::other("Unknown state file.")),
@@ -283,7 +284,7 @@ pub(crate) fn update_local(
 ) -> io::Result<()> {
     if !matches!(
         name,
-        "space.dat" | "resume.dat" | "queue.dat" | "settings.dat" | "sessions.dat"
+        "space.dat" | "resume.dat" | "queue.dat" | "settings.dat" | "sessions.dat" | "batch.dat"
     ) {
         return Err(io::Error::other("Invalid state file."));
     }
@@ -410,6 +411,17 @@ mod tests {
             assert_eq!(read_state(dir, "resume.dat").unwrap().unwrap(), b"[]");
             assert!(!dir.join("resume.dat.tmp").exists());
             assert_eq!(state_limit("snapshot.dat").unwrap(), 10 * 1024 * 1024);
+            write_state(root, "batch.dat", b"uninstall results").unwrap();
+            assert_eq!(
+                read_state(dir, "batch.dat").unwrap().unwrap(),
+                b"uninstall results"
+            );
+            assert!(
+                !fs::read(dir.join("batch.dat"))
+                    .unwrap()
+                    .windows(b"uninstall results".len())
+                    .any(|chunk| chunk == b"uninstall results")
+            );
         });
     }
 

@@ -18,10 +18,13 @@ pub(crate) struct Navigator {
     query: String,
     focus: bool,
     pub top_count: usize,
+    cursor: usize,
+    pub storage_view: usize,
 }
 impl Navigator {
     pub fn start(&mut self) {
         self.query.clear();
+        self.cursor = 0;
         self.open = true;
         self.focus = true;
     }
@@ -73,55 +76,98 @@ impl App {
         }
         let mut target = None;
         let mut details = None;
-        let mut enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let (enter, up, down) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            )
+        });
         let resp = Modal::new(Id::new("commands"))
             .frame(card())
             .show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 80.).clamp(240., 470.));
                 heading(ui, "Find a command", 20.);
+                let search_id = ui.make_persistent_id("command-query");
+                if up || down {
+                    ui.memory_mut(|m| m.request_focus(search_id));
+                }
                 let field = ui.add(
                     TextEdit::singleline(&mut self.nav.query)
+                        .id(search_id)
                         .desired_width(f32::INFINITY)
                         .hint_text(tr("Search pages and apps")),
                 );
-                if std::mem::take(&mut self.nav.focus) {
+                // The first sizing pass can discard focus requested before
+                // TextEdit has registered. Reclaim it after vertical navigation.
+                if std::mem::replace(&mut self.nav.focus, up || down) || up || down {
                     field.request_focus();
                 }
                 let query = self.nav.query.trim().to_lowercase();
+                let pages: Vec<_> = PAGES
+                    .into_iter()
+                    .filter(|(_, name)| crate::i18n::matches_label(name, &query))
+                    .collect();
+                let apps: Vec<_> = self
+                    .catalog
+                    .apps
+                    .iter()
+                    .filter(|p| {
+                        !query.is_empty()
+                            && [&p.name, &p.publisher, &p.version]
+                                .into_iter()
+                                .any(|s| s.to_lowercase().contains(&query))
+                    })
+                    .take(25)
+                    .collect();
+                let count = pages.len() + apps.len();
+                let cursor = &mut self.nav.cursor;
+                if field.changed() || *cursor >= count {
+                    *cursor = 0;
+                }
+                if count > 0 {
+                    if down {
+                        *cursor = (*cursor + 1) % count;
+                    }
+                    if up {
+                        *cursor = (*cursor + count - 1) % count;
+                    }
+                }
                 ScrollArea::vertical()
+                    .id_salt("command-list")
                     .max_height((ctx.screen_rect().height() - 245.).max(90.))
                     .show(ui, |ui| {
-                        for (page, name) in PAGES {
-                            if !crate::i18n::matches_label(name, &query) {
-                                continue;
-                            }
-                            if ui.selectable_label(self.page == page, tr(name)).clicked()
-                                || std::mem::take(&mut enter)
-                            {
-                                target = Some(page)
-                            }
+                        if count == 0 {
+                            note(ui, "No matches. Try an app, publisher or page.");
+                            return;
                         }
-                        if !query.is_empty() {
-                            for app in self
-                                .catalog
-                                .apps
-                                .iter()
-                                .filter(|p| p.name.to_lowercase().contains(&query))
-                                .take(25)
-                            {
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        format!("{}   /   {}", tr("App details"), app.name),
-                                    )
-                                    .clicked()
-                                    || std::mem::take(&mut enter)
-                                {
-                                    details = Some(app.clone());
+                        for index in 0..count {
+                            let label = if let Some((_, name)) = pages.get(index) {
+                                tr(name)
+                            } else {
+                                let app = apps[index - pages.len()];
+                                format!(
+                                    "{}   /   {}   {}",
+                                    tr("App details"),
+                                    app.name,
+                                    app.version
+                                )
+                            };
+                            let selected = *cursor == index;
+                            let response = ui.selectable_label(selected, label);
+                            if selected && (field.changed() || up || down) {
+                                response.scroll_to_me(None);
+                            }
+                            if response.clicked() || (enter && selected) {
+                                if let Some((page, _)) = pages.get(index) {
+                                    target = Some(*page);
+                                } else {
+                                    details = Some(apps[index - pages.len()].clone());
                                 }
                             }
                         }
                     });
+                note(ui, "↑ ↓  Navigate     Enter  Open     Esc  Close");
                 note(
                     ui,
                     "Ctrl + F   Search     F5   Refresh     Ctrl + 1 / 2 / 3   Layout",
@@ -199,10 +245,6 @@ impl App {
     pub fn grid(&mut self, ui: &mut Ui) {
         let cols = ((ui.available_width() - 14.) / 230.).floor().max(1.) as usize;
         let c = &self.catalog;
-        if c.rows.is_empty() {
-            note(ui, "No apps match your search and filter.");
-            return;
-        }
         let mut scroll = ScrollArea::vertical()
             .id_salt("catalog grid")
             .auto_shrink([false, false]);

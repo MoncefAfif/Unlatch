@@ -2,6 +2,7 @@
 //! exact per-user directory and goes through the existing Recovery vault.
 mod engine;
 mod files;
+mod references;
 mod rules;
 
 use crate::{
@@ -49,6 +50,7 @@ impl Progress {
 enum ResultPage {
     Plan(Box<Plan>),
     Discovery(Discovery),
+    References(references::Report),
     Review(Box<Review>),
     Moved(String),
 }
@@ -67,6 +69,7 @@ enum Tab {
     Privacy,
     Map,
     Orphans,
+    References,
 }
 
 #[derive(Default)]
@@ -77,6 +80,7 @@ pub(crate) struct Deep {
     former: bool,
     plan: Option<Box<Plan>>,
     orphans: Option<Discovery>,
+    references: Option<references::Report>,
     review: Option<Box<Review>>,
     job: Option<Job>,
     message: Option<(bool, String)>,
@@ -93,9 +97,13 @@ impl Deep {
     pub(crate) fn invalidate(&mut self) {
         // Uninstallers and recovery jobs can affect multiple locations,
         // including the orphan list, even when a job only partly succeeds.
-        let had_results = self.plan.is_some() || self.orphans.is_some() || self.review.is_some();
+        let had_results = self.plan.is_some()
+            || self.orphans.is_some()
+            || self.review.is_some()
+            || self.references.is_some();
         self.reset();
         self.orphans = None;
+        self.references = None;
         self.selection = None;
         self.former = false;
         if had_results {
@@ -242,6 +250,7 @@ impl Deep {
         match result {
             Ok(ResultPage::Plan(plan)) => self.plan = Some(plan),
             Ok(ResultPage::Discovery(found)) => self.orphans = Some(found),
+            Ok(ResultPage::References(found)) => self.references = Some(found),
             Ok(ResultPage::Review(review)) => {
                 self.confirm = false;
                 self.review = Some(review);
@@ -249,6 +258,7 @@ impl Deep {
             Ok(ResultPage::Moved(text)) => {
                 self.reset();
                 self.orphans = None;
+                self.references = None;
                 self.message = Some((true, text));
             }
             Err(error) => self.message = Some((false, error)),
@@ -318,6 +328,7 @@ impl Deep {
                 (Tab::Privacy, "Privacy"),
                 (Tab::Map, "Dependencies"),
                 (Tab::Orphans, "Orphan scan"),
+                (Tab::References, "System references"),
             ] {
                 if ui.selectable_value(&mut self.tab, tab, tr(label)).changed() {
                     self.offset = 0;
@@ -331,6 +342,15 @@ impl Deep {
             ui.add_space(4.);
             if self.tab == Tab::Orphans {
                 self.discovery(ui, apps);
+                return;
+            }
+            if self.tab == Tab::References {
+                if references::show(ui, self.references.as_ref()) {
+                    self.references = None;
+                    self.start(ui.ctx(), "Checking system references", false, |progress| {
+                        references::scan(progress).map(ResultPage::References)
+                    });
+                }
                 return;
             }
             self.search(ui, apps);
@@ -356,7 +376,7 @@ impl Deep {
                         });
                     }
                 }
-                Tab::Orphans => {}
+                Tab::Orphans | Tab::References => {}
             }
         });
     }
@@ -872,7 +892,13 @@ mod tests {
             })),
             ..Default::default()
         };
-        for tab in [Tab::Preview, Tab::Privacy, Tab::Map, Tab::Orphans] {
+        for tab in [
+            Tab::Preview,
+            Tab::Privacy,
+            Tab::Map,
+            Tab::Orphans,
+            Tab::References,
+        ] {
             deep.tab = tab;
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

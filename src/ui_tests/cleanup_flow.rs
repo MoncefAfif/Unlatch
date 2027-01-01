@@ -159,6 +159,14 @@ fn batch_completion_opens_grouped_review_with_no_selection() {
     assert!(h.label("Batch cleanup review").is_some());
     assert_eq!(h.app.flow.pending.len(), 1);
     assert!(h.app.task.is_none());
+    h.click_label("Forget batch results");
+    h.click_label("Cancel");
+    assert!(h.label("Scan and review").is_some());
+    h.click_label("Forget batch results");
+    h.click_label("Confirm");
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
+    assert!(h.label("View batch results").is_none());
+    assert_eq!(h.app.flow.pending.len(), 1);
 }
 
 #[test]

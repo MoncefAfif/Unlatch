@@ -74,6 +74,7 @@ enum Dialog {
     Uninstall(Program),
     Move,
     Restore(Backup),
+    RecoverFile,
     Purge(Backup),
     RemoveKey(registry::Item),
     RestoreKey(registry::Backup),

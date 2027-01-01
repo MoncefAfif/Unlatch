@@ -7,7 +7,9 @@ mod batch;
 mod guided;
 mod messages;
 mod recovery;
+mod references;
 mod session;
+mod storage;
 mod upgrade;
 mod western;
 
@@ -70,6 +72,8 @@ fn localized(text: &str, language: Language) -> Option<String> {
         base.or_else(|| upgrade::message(s, language))
             .or_else(|| guided::message(s, language))
             .or_else(|| recovery::message(s, language))
+            .or_else(|| references::message(s, language))
+            .or_else(|| storage::message(s, language))
             .or_else(|| batch::message(s, language))
             .or_else(|| session::message(s, language))
     };

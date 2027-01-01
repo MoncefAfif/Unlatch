@@ -521,14 +521,21 @@ impl App {
                         age(backup.created)
                     ),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if button(ui, "Restore folder", false)
                         .on_hover_text(tr(
                             "Preview files and check the destination before restoring.",
                         ))
                         .clicked()
                     {
-                        preview = Some(Box::new(backup.clone()));
+                        preview = Some(crate::recovery_tools::Action::Preview(Box::new(
+                            backup.clone(),
+                        )));
+                    }
+                    if backup.has_checksum() && button(ui, "Recover a file", false).clicked() {
+                        preview = Some(crate::recovery_tools::Action::BrowseFiles(Box::new(
+                            backup.clone(),
+                        )));
                     }
                     if self.prefs.excludes_path(&backup.original) {
                         note(ui, "Protected by your settings");
@@ -583,11 +590,8 @@ impl App {
                 });
             });
         }
-        if let Some(backup) = preview {
-            self.start(
-                ui.ctx(),
-                Job::RecoveryTool(crate::recovery_tools::Action::Preview(backup)),
-            );
+        if let Some(action) = preview {
+            self.start(ui.ctx(), Job::RecoveryTool(action));
         }
     }
     pub(super) fn dialogs(&mut self, ctx: &Context) {
@@ -603,6 +607,8 @@ impl App {
             });
         if !dismiss && !modal.should_close() {
             self.dialog = Some(dialog);
+        } else if matches!(dialog, Dialog::RecoverFile) {
+            self.recovery_tools.clear_picker();
         } else if matches!(dialog, Dialog::Uninstall(_))
             && !self.task.as_ref().is_some_and(|task| task.wait.is_some())
         {
@@ -628,7 +634,7 @@ impl App {
                     if selection.name.is_empty() {
                         "This clears the saved comparison baseline. Your installed apps and files stay in place."
                     } else {
-                        "This removes the selected session and both readings. Your installed apps and files stay in place."
+                        "This removes the selected session and all its readings. Your installed apps and files stay in place."
                     },
                 );
                 ui.horizontal_wrapped(|ui| {
@@ -904,6 +910,7 @@ impl App {
             }
             Dialog::RestoreGroup => dismiss = self.confirm_group(ui),
             Dialog::Restore(backup) => dismiss = self.confirm_restore(ui, backup, limit),
+            Dialog::RecoverFile => dismiss = self.confirm_file(ui, limit),
             Dialog::Purge(backup) => {
                 heading(ui, "Delete this quarantine copy?", 22.);
                 // Keep the warning, acknowledgement and buttons visible even when

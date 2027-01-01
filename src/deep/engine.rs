@@ -1,5 +1,6 @@
 //! Discovery is metadata only. Neither evidence scores nor community hints
 //! authorize cleanup. Rebuild the independent move policy at review and commit.
+mod keys;
 use super::{
     Progress,
     files::{self, Area, CACHES, Stats},
@@ -19,7 +20,6 @@ use std::{
     sync::atomic::Ordering::Relaxed,
 };
 use windows_sys::Win32::UI::Shell::{CSIDL_APPDATA, CSIDL_LOCAL_APPDATA};
-use winreg::{RegKey, enums::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
@@ -146,7 +146,7 @@ fn overlap(path: &Path, other: &Program) -> bool {
     })
 }
 
-fn owners(app: &Program, path: &Path, apps: &[Program]) -> Vec<String> {
+pub(super) fn owners(app: &Program, path: &Path, apps: &[Program]) -> Vec<String> {
     let mut result = BTreeSet::new();
     for other in apps {
         if !app.id.is_empty() && app.id.eq_ignore_ascii_case(&other.id) {
@@ -443,49 +443,6 @@ impl Plan {
         }
         Ok(())
     }
-
-    fn registry(
-        &mut self,
-        name: &str,
-        nested: Option<&str>,
-        progress: &Progress,
-    ) -> Result<(), String> {
-        let key = nested.map_or_else(
-            || format!(r"Software\{name}"),
-            |publisher| format!(r"Software\{publisher}\{name}"),
-        );
-        for (hive, label, view) in [
-            (HKEY_CURRENT_USER, "HKCU", KEY_WOW64_64KEY),
-            (HKEY_LOCAL_MACHINE, "HKLM · 64", KEY_WOW64_64KEY),
-            (HKEY_LOCAL_MACHINE, "HKLM · 32", KEY_WOW64_32KEY),
-        ] {
-            progress.check()?;
-            progress.places.fetch_add(1, Relaxed);
-            // Existence only, without querying any registry values.
-            match RegKey::predef(hive).open_subkey_with_flags(&key, KEY_ENUMERATE_SUB_KEYS | view) {
-                Ok(_) => self.rows.push(Row {
-                    path: format!(r"{label}\{key}").into(),
-                    reason: if nested.is_some() {
-                        "Nested publisher and app key"
-                    } else {
-                        "Exact Software key name"
-                    },
-                    confidence: if nested.is_some() {
-                        "Likely"
-                    } else {
-                        "Possible"
-                    },
-                    owners: vec![],
-                    stats: Stats::default(),
-                    access: Access::View,
-                    subcache: false,
-                }),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(_) => self.skipped += 1,
-            }
-        }
-        Ok(())
-    }
 }
 
 // Only the post-uninstall flow may interpret a former registration as absent.
@@ -566,10 +523,6 @@ pub(super) fn scan(app: Program, former: bool, progress: &Progress) -> Result<Pl
                 )?;
             }
         }
-        plan.registry(n, None, progress)?;
-        if let Some(publisher) = publisher.as_deref() {
-            plan.registry(n, Some(publisher), progress)?;
-        }
     }
     if let Some((publisher, folder)) = browser(&name) {
         for (area, root) in &roots {
@@ -583,8 +536,8 @@ pub(super) fn scan(app: Program, former: bool, progress: &Progress) -> Result<Pl
                 )?;
             }
         }
-        plan.registry(folder, Some(publisher), progress)?;
     }
+    keys::scan(&mut plan, &names, &apps, progress)?;
     if apps.contains(&plan.app)
         && let Some(path) = registered_path(&roots, &plan.app.location)
     {

@@ -57,6 +57,7 @@ pub(crate) enum Action {
     Report(crate::guide::Summary),
     SaveReport(PathBuf, String),
     SnapshotLoad(Option<String>),
+    SnapshotReadings(monitor::Selection, usize, usize),
     SnapshotSave(String),
     SnapshotDiff(monitor::Selection),
     SnapshotClear(monitor::Selection),
@@ -66,6 +67,7 @@ pub(crate) enum Action {
 }
 pub(crate) enum Outcome {
     Snapshot(Option<monitor::Comparison>),
+    Captured(Option<monitor::Comparison>),
     Preview(monitor::Preview),
     SavedComparison,
     SavedTimeline,
@@ -78,7 +80,7 @@ impl Action {
         match self {
             Self::Report(_) => "Preparing cleanup report…",
             Self::SaveReport(..) => "Saving cleanup report…",
-            Self::SnapshotLoad(_) => "Opening saved snapshot…",
+            Self::SnapshotLoad(_) | Self::SnapshotReadings(..) => "Opening saved snapshot…",
             Self::SnapshotSave(_) => "Capturing installation snapshot…",
             Self::SnapshotDiff(_) => "Comparing local snapshots…",
             Self::SnapshotClear(_) => "Clearing saved snapshot…",
@@ -110,7 +112,10 @@ impl Action {
                 return Ok(Outcome::SavedReport);
             }
             Self::SnapshotLoad(name) => monitor::load(name.as_deref())?,
-            Self::SnapshotSave(name) => monitor::capture(name)?,
+            Self::SnapshotReadings(selection, from, to) => {
+                Some(monitor::historical(selection, from, to)?)
+            }
+            Self::SnapshotSave(name) => return monitor::capture(name).map(Outcome::Captured),
             Self::SnapshotDiff(selected) => monitor::compare(selected)?,
             Self::PreviewComparison(snapshot, format, names) => {
                 return snapshot.preview(format, names).map(Outcome::Preview);
@@ -137,6 +142,10 @@ impl App {
             Outcome::Report(s) => self.dialog = Some(Dialog::Summary(s)),
             Outcome::SavedReport => self.notice = Some("Cleanup report saved.".into()),
             Outcome::Snapshot(s) => self.extras.accept_snapshot(s),
+            Outcome::Captured(s) => {
+                self.extras.session_name.clear();
+                self.extras.accept_snapshot(s);
+            }
             Outcome::Preview(preview) => self.dialog = Some(Dialog::ExportComparison(preview)),
             Outcome::SavedComparison => self.notice = Some("Comparison saved.".into()),
             Outcome::SavedTimeline => self.notice = Some("Timeline saved.".into()),
@@ -263,7 +272,7 @@ impl App {
                     if self.extras.snapshot.as_ref().is_some_and(|s|s.selected.name.is_empty()) {
                         note(ui,"Compare again with F5. Preview the export before saving a new file.");
                     } else {
-                        note(ui,"Compare now replaces this session’s After reading. F5 reloads saved sessions.");
+                        note(ui,"Compare now adds a reading. Each session keeps the baseline and the last 8 readings. F5 returns to the latest comparison.");
                     }
                 } else {
                     heading(ui,"Before installing",18.);
@@ -291,12 +300,15 @@ impl App {
                         }
                         if button(ui,"Clear snapshot",false).clicked(){self.dialog=Some(Dialog::ClearSnapshot(snapshot.selected.clone()))}
                     });
+                    if let Some((from, to)) = snapshot.choose_readings(ui) {
+                        self.start(ui.ctx(), Job::Extra(Action::SnapshotReadings(snapshot.selected.clone(), from, to)));
+                    }
                 }
                 ui.horizontal_wrapped(|ui|{
                     ui.add_enabled_ui(loaded,|ui|{
-                        ui.add(egui::TextEdit::singleline(&mut self.extras.session_name).char_limit(48).desired_width(185.).hint_text(tr("New session name")));
+                        ui.add(egui::TextEdit::singleline(&mut self.extras.session_name).char_limit(48).desired_width(200.).hint_text(tr("App or session name")));
                         if button(ui,"Capture snapshot",self.extras.snapshot.is_none()).clicked(){
-                            let name=std::mem::take(&mut self.extras.session_name);
+                            let name=self.extras.session_name.clone();
                             self.start(ui.ctx(),Job::Extra(Action::SnapshotSave(name)));
                         }
                     });

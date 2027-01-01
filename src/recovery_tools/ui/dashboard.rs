@@ -42,7 +42,7 @@ fn largest(ui: &mut Ui, apps: &[Program], count: &mut usize, selected: &mut Opti
                 note(ui, "Select a bar for details");
             });
             let Some(first) = ranked.first() else {
-                note(ui, "Unknown");
+                note(ui, "No installed apps reported a size.");
                 return;
             };
             for (i, app) in ranked.iter().take(*count).enumerate() {
@@ -59,7 +59,11 @@ fn largest(ui: &mut Ui, apps: &[Program], count: &mut usize, selected: &mut Opti
                     FontId::proportional(14.),
                     ink(),
                 );
-                let response = press(ui, row, ("largest", i)).on_hover_text(&app.name);
+                let response = press(ui, row, ("largest", i))
+                    .on_hover_text(format!("{}  ·  {}", app.name, app.publisher));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &app.name)
+                });
                 let ratio = app.size_kb as f32 / first.size_kb as f32;
                 let len = ui
                     .ctx()
@@ -86,6 +90,152 @@ fn largest(ui: &mut Ui, apps: &[Program], count: &mut usize, selected: &mut Opti
                 );
             }
         });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Slice {
+    label: String,
+    bytes: u64,
+    caches: u64,
+}
+
+fn recovery_sizes(items: &[cleanup::Backup]) -> Vec<Slice> {
+    let mut sizes = BTreeMap::<String, Slice>::new();
+    for b in items {
+        let label = cleanup::app_folder(&b.app);
+        let entry = sizes.entry(label.to_lowercase()).or_insert_with(|| Slice {
+            label: label.to_owned(),
+            bytes: 0,
+            caches: 0,
+        });
+        entry.bytes = entry.bytes.saturating_add(b.bytes);
+    }
+    sizes.into_values().collect()
+}
+
+fn scan_sizes(items: &[cleanup::Finding]) -> Vec<Slice> {
+    // The parent already includes its direct caches. A cache is a segment,
+    // never additional disk usage or a promise of reclaimable space.
+    items
+        .iter()
+        .map(|f| Slice {
+            label: f.path.to_string_lossy().into_owned(),
+            bytes: f.bytes,
+            caches: f
+                .caches
+                .iter()
+                .fold(0u64, |n, c| n.saturating_add(c.bytes))
+                .min(f.bytes),
+        })
+        .collect()
+}
+
+fn breakdown(ui: &mut Ui, mut rows: Vec<Slice>, scan: bool) -> Option<String> {
+    let mut pick = None;
+    rows.sort_by_key(|v| std::cmp::Reverse(v.bytes));
+    let sum = rows.iter().fold(0u64, |n, r| n.saturating_add(r.bytes));
+    let largest = rows.first().map_or(0, |v| v.bytes).max(1) as f32;
+    card()
+        .inner_margin(Margin::symmetric(18, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                heading(
+                    ui,
+                    if scan {
+                        "Scanned folders"
+                    } else {
+                        "Recovery by app"
+                    },
+                    17.,
+                );
+                ui.label(
+                    RichText::new(human_bytes(sum))
+                        .font(bold(17.))
+                        .color(accent()),
+                );
+                if scan {
+                    ui.colored_label(green(), tr("Included caches"));
+                }
+            });
+            if rows.is_empty() {
+                note(
+                    ui,
+                    if scan {
+                        "No folder matches in this scan."
+                    } else {
+                        "No quarantined folders."
+                    },
+                );
+                return;
+            }
+            note(
+                ui,
+                if scan {
+                    "Select a row to review the scan. Green shows caches inside each folder."
+                } else {
+                    "Select an app to review its backups. Folder sizes exclude registry backups."
+                },
+            );
+            ScrollArea::vertical()
+                .id_salt(("breakdown", scan))
+                .max_height(238.)
+                .show_rows(ui, 30., rows.len(), |ui, range| {
+                    for i in range {
+                        let slice = &rows[i];
+                        let row = row_rect(ui, 30.);
+                        let width = row.width();
+                        let w = width * 0.39;
+                        let response = press(ui, row, ("usage", scan, i));
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                ui.is_enabled(),
+                                &slice.label,
+                            )
+                        });
+                        if response.hovered() || response.has_focus() {
+                            ui.painter().rect_filled(row, 5, pale());
+                        }
+                        let detail = if scan {
+                            format!(
+                                "{}\n{}  ·  {}",
+                                slice.label,
+                                tr("Included caches"),
+                                human_bytes(slice.caches)
+                            )
+                        } else {
+                            slice.label.clone()
+                        };
+                        if response.on_hover_text(detail).clicked() {
+                            pick = Some(slice.label.clone());
+                        }
+                        text_line(
+                            ui.painter(),
+                            inset(row, 4., w - 10.),
+                            &slice.label,
+                            FontId::proportional(14.),
+                            ink(),
+                        );
+                        let mut bar = inset(row, w, (width - w - 124.).max(2.));
+                        bar = bar.shrink2(vec2(0., 10.));
+                        track(ui, bar, slice.bytes as f32 / largest, accent());
+                        if slice.caches > 0 {
+                            bar.set_width(bar.width() * slice.caches as f32 / largest);
+                            ui.painter().rect_filled(bar, 5, green());
+                        }
+                        let pct = 100. * slice.bytes as f64 / sum.max(1) as f64;
+                        ui.painter().text(
+                            row.right_center() - vec2(4., 0.),
+                            Align2::RIGHT_CENTER,
+                            format!("{}   {pct:.0}%", human_bytes(slice.bytes)),
+                            bold(13.),
+                            ink(),
+                        );
+                    }
+                });
+        });
+    pick
 }
 
 impl App {
@@ -125,7 +275,8 @@ impl App {
                 )
             },
         );
-        let mut review = false;
+        let mut review = None;
+        let mut see_scan = false;
         let mut selected = None;
         ScrollArea::vertical().id_salt("dashboard").show(ui,|ui|{
             if !self.catalog.warnings.is_empty() {
@@ -169,22 +320,76 @@ impl App {
                 }
                 reminder(ui,&disk.items,self.prefs.reminder_days);
                 ui.horizontal_wrapped(|ui|{
-                    review=button(ui,"Review backups",false).clicked();
+                    if button(ui,"Review backups",false).clicked() {review=Some(String::new());}
                     note(ui,format!("{}  ·  {}",tr("Registry backups"),disk.items.registry.len()));
                 });
             });
             ui.add_space(4.);
-            largest(ui,apps,&mut self.nav.top_count,&mut selected);
+            ui.horizontal_wrapped(|ui| {
+                for (i,name) in ["Installed apps","Recovery by app","Last leftover scan"].iter().enumerate() {
+                    ui.selectable_value(&mut self.nav.storage_view, i, tr(name));
+                }
+            });
+            match self.nav.storage_view {
+                1 => if let Some(name) = breakdown(ui,recovery_sizes(folders),false) {review=Some(name);},
+                2 if self.scan_stale => {
+                    note(ui,"Refresh the leftover scan to update these sizes.");
+                    see_scan = button(ui,"Leftover scan",false).clicked();
+                },
+                2 => {
+                    if let Some(report)=&self.scan {
+                        ui.label(RichText::new(&report.app.name).strong());
+                        if report.blocked.is_some() || !report.warnings.is_empty() {
+                            note(ui, "Some disk measurements are unavailable.");
+                        }
+                        see_scan = breakdown(ui,scan_sizes(&report.found),true).is_some();
+                    } else {
+                        note(ui,"Run a leftover scan to see folder sizes here.");
+                    }
+                    see_scan |= button(ui,"Leftover scan",false).clicked();
+                },
+                _ => largest(ui,apps,&mut self.nav.top_count,&mut selected),
+            }
         });
         if let Some(p) = selected {
             self.dialog = Some(crate::Dialog::Details(p));
         }
-        if review {
-            self.recovery_query.clear();
+        if see_scan {
+            self.page = Page::Leftovers;
+            if self.scan_stale && !cfg!(feature = "preview") {
+                self.refresh_on_navigation(ctx);
+            }
+        }
+        if let Some(query) = review {
+            self.recovery_query = query;
             self.page = Page::Recovery;
             if !cfg!(feature = "preview") {
                 self.start(ctx, Job::Recovery);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disk_groups_backups_without_summing_nested_caches_twice() {
+        let mut a = cleanup::sample_backup();
+        a.bytes = 512;
+        let mut b = a.clone();
+        b.app = "ALPINE STUDIO (x64)".into();
+        b.bytes = 256;
+        let parts = recovery_sizes(&[a, b]);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].label, "Alpine Studio");
+        assert_eq!(parts[0].bytes, 768);
+        let mut parent = cleanup::sample_finding();
+        parent.bytes = 512;
+        let mut cache = parent.clone();
+        cache.bytes = 128;
+        parent.caches.push(cache);
+        let rows = scan_sizes(&[parent]);
+        assert_eq!((rows[0].bytes, rows[0].caches), (512, 128));
     }
 }

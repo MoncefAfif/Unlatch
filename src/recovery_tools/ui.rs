@@ -10,6 +10,8 @@ use egui::{
 use std::collections::BTreeMap;
 
 mod dashboard;
+mod files;
+pub(super) use files::FilePicker;
 
 fn reminder(ui: &mut Ui, items: &Recovery, days: u32) {
     let (count, bytes) = older(items, days, now());
@@ -417,6 +419,14 @@ impl App {
                 self.dialog = Some(Dialog::Error(error));
             }
             Outcome::Verified(items) => self.recovery_items = *items,
+            Outcome::FileList(Ok(files)) => {
+                self.recovery_tools.picker = Some(Box::new(FilePicker::new(files)));
+                self.dialog = Some(Dialog::RecoverFile);
+            }
+            Outcome::FileList(Err(error)) => {
+                self.recovery_tools.clear_picker();
+                self.dialog = Some(Dialog::Error(error));
+            }
             Outcome::Previewed(Ok(preview)) => {
                 self.dialog = Some(Dialog::Restore(preview.backup.clone()));
                 self.recovery_tools.restore = Some(preview);

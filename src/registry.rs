@@ -128,7 +128,7 @@ impl Snapshot {
 
 // HKCU and HKLM Software both contain shared OS and publisher namespaces.
 // Do not accept subpaths, aliases, bidi controls or known shared names.
-fn eligible(name: &str) -> bool {
+pub(crate) fn eligible(name: &str) -> bool {
     const SHARED: &[&str] = &[
         "classes",
         "policies",

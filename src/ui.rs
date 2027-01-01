@@ -546,6 +546,37 @@ impl App {
             self.reset_scroll = true;
         }
         ui.add_space(9.);
+        if c.rows.is_empty() {
+            card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.add_space(16.);
+                    heading(
+                        ui,
+                        if !c.warnings.is_empty() {
+                            "No matches in the available entries."
+                        } else if c.apps.is_empty() {
+                            "No desktop apps found"
+                        } else {
+                            "No apps match your search and filter."
+                        },
+                        16.,
+                    );
+                    if c.scope != Scope::All || !c.search.is_empty() {
+                        if button(ui, "Clear search and filters", false).clicked() {
+                            c.search.clear();
+                            c.scope = Scope::All;
+                            c.filter();
+                            self.reset_scroll = true;
+                        }
+                    } else {
+                        note(ui, "Press F5 to read installed apps again.");
+                    }
+                    ui.add_space(16.);
+                });
+            });
+            return;
+        }
         if self.nav.view == crate::navigator::View::Grid && !self.flow.selecting {
             self.grid(ui);
             return;
@@ -606,22 +637,6 @@ impl App {
         }
         ui.painter()
             .hline(bar.x_range().shrink(1.), bar.bottom(), (1., edge()));
-        if c.rows.is_empty() {
-            ui.painter().text(
-                body.center(),
-                Align2::CENTER_CENTER,
-                if !c.warnings.is_empty() {
-                    tr("No matches in the available entries.")
-                } else if c.apps.is_empty() {
-                    tr("No desktop apps found")
-                } else {
-                    tr("No apps match your search and filter.")
-                },
-                bold(16.),
-                muted(),
-            );
-            return;
-        }
         let area = Rect::from_min_max(bar.left_bottom() + vec2(1., 1.), body.max - vec2(1., 6.));
         let mut inner = ui.new_child(UiBuilder::new().max_rect(area));
         inner.spacing_mut().item_spacing.y = 0.;

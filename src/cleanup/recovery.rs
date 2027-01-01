@@ -41,7 +41,7 @@ impl Roots {
         self.local.join("Unlatch").join("Restored").join(id)
     }
 
-    fn check_destination(&self, path: &Path) -> io::Result<()> {
+    pub(super) fn check_destination(&self, path: &Path) -> io::Result<()> {
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("Missing destination parent."))?;
@@ -81,7 +81,14 @@ impl Roots {
         let data = directory(&slot.join("data"), false)?;
         let manifest = read_only_handle(&slot.join("manifest.json"))?;
         let mut files = Preview::default();
-        self.preflight(&slot, &backup, &data, &manifest, false, Some(&mut files))?;
+        self.preflight(
+            &slot,
+            &backup,
+            &data,
+            &manifest,
+            false,
+            Some(Observation::Sample(&mut files)),
+        )?;
         let conflict = self
             .check_destination(&backup.original)
             .err()

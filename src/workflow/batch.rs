@@ -1,10 +1,11 @@
-//! Last batch, in memory only. The cards are historical observations. Their
+//! Last batch, encrypted locally. The cards are historical observations. Their
 //! only action can request a fresh, read-only scan for one exact identity.
 use super::{App, Dialog, Done, Flow, Job, Pending, Prefs, Program, RichText, ScrollArea, Ui};
-use crate::{Report, cleanup::FolderMode, model::human_bytes, style::*};
+use crate::{Report, cleanup::FolderMode, history, model::human_bytes, style::*};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq, Debug, Serialize, Deserialize)]
 enum Outcome {
     Skipped,
     Completed,
@@ -12,6 +13,8 @@ enum Outcome {
     Failed(String),
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Row {
     target: Pending,
     outcome: Outcome,
@@ -20,12 +23,96 @@ pub(super) struct Row {
 
 // Avoid retaining full file previews, launch commands or registry items for
 // hundreds of programs. These paths can never be submitted for a move.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Snapshot {
     parents: usize,
     folders: Vec<(PathBuf, u64, bool)>,
     keys: Vec<(String, String)>,
     warnings: Vec<String>,
     blocked: Option<String>,
+}
+
+const FILE: &str = "batch.dat";
+const INVALID: &str = "Invalid saved batch results.";
+const CHANGED: &str = "Batch results changed in another window. Reopen Unlatch.";
+
+// A saved result has no launch command, quiet-mode flag, queued job or
+// permission to move a folder. Retain a generation even after clearing it so
+// an older window cannot silently resurrect a forgotten batch.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record<R> {
+    generation: u64,
+    started: u64,
+    rows: R,
+}
+
+impl Record<Vec<Row>> {
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let record: Self = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if record.generation == 0
+            || record.rows.is_empty() != (record.started == 0)
+            || record.rows.iter().any(|row| {
+                row.target.id.trim().is_empty()
+                    || row.target.name.trim().is_empty()
+                    || (!row.can_review() && row.scan.is_some())
+            })
+        {
+            return Err(INVALID.into());
+        }
+        Ok(record)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Store {
+    generation: u64,
+    started: u64,
+    error: Option<String>,
+    confirming: bool,
+}
+
+impl Store {
+    pub(super) fn begin(&mut self) {
+        self.started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .max(1);
+        self.confirming = false;
+    }
+
+    fn encode(&self, rows: &[Row], disk: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        let generation = disk
+            .map(Record::decode)
+            .transpose()?
+            .map_or(0, |r| r.generation);
+        if generation != self.generation {
+            return Err(CHANGED.into());
+        }
+        let record = Record {
+            generation: generation.checked_add(1).ok_or(CHANGED)?,
+            started: if rows.is_empty() { 0 } else { self.started },
+            rows,
+        };
+        serde_json::to_vec(&record).map_err(|e| e.to_string())
+    }
+
+    fn save(&mut self, rows: &[Row]) -> bool {
+        if !cfg!(any(test, feature = "preview"))
+            && let Err(error) = history::update_local(FILE, |disk| {
+                self.encode(rows, disk.as_deref())
+                    .map_err(std::io::Error::other)
+            })
+        {
+            self.error = Some(error.to_string());
+            return false;
+        }
+        self.generation += 1;
+        self.error = None;
+        true
+    }
 }
 
 impl Snapshot {
@@ -152,6 +239,31 @@ impl Row {
 }
 
 impl Flow {
+    pub(crate) fn load_results(&mut self) -> Result<(), String> {
+        if let Some(bytes) = history::read_local(FILE).map_err(|e| e.to_string())? {
+            self.accept_results(Record::decode(&bytes)?);
+        }
+        Ok(())
+    }
+
+    fn accept_results(&mut self, record: Record<Vec<Row>>) {
+        self.batch_store = Store {
+            generation: record.generation,
+            started: record.started,
+            ..Default::default()
+        };
+        self.results = record.rows;
+    }
+
+    pub(super) fn record_start(&mut self) {
+        // Until the vendor wizard returns, an interrupted launch must
+        // remain uncertain on disk. Never restart it on the user's behalf.
+        if let Some(row) = self.results.get_mut(self.index.saturating_sub(1)) {
+            row.outcome = Outcome::Review(None);
+            self.batch_store.save(&self.results);
+        }
+    }
+
     pub(super) fn record_scan(&mut self, report: &Report, inventory: Option<&[String]>) {
         if self.results.is_empty() {
             return;
@@ -170,6 +282,10 @@ impl Flow {
             && row.target == target
         {
             row.scan = Some(Snapshot::from_scan(report, inventory));
+            // A batch launch persists its scan and final outcome together.
+            if !self.running {
+                self.batch_store.save(&self.results);
+            }
         }
     }
 
@@ -182,6 +298,7 @@ impl Flow {
                 _ if removed => Outcome::Completed,
                 _ => Outcome::Review(None),
             };
+            self.batch_store.save(&self.results);
         }
     }
 }
@@ -203,6 +320,7 @@ impl App {
             && !self.flow.results.is_empty()
             && ui.small_button(tr("View batch results")).clicked()
         {
+            self.flow.batch_store.confirming = false;
             self.dialog = Some(Dialog::BatchResults);
         }
     }
@@ -210,6 +328,14 @@ impl App {
     pub(crate) fn batch_results(&mut self, ui: &mut Ui, limit: f32) -> bool {
         let results = &self.flow.results;
         heading(ui, "Batch cleanup review", 21.);
+        let store = &mut self.flow.batch_store;
+        if let Some(error) = &store.error {
+            ui.colored_label(danger(), tr("Could not save batch results."));
+            ui.label(tr(error));
+        }
+        if store.started != 0 {
+            note(ui, crate::guide::utc(store.started));
+        }
         let completed = results
             .iter()
             .filter(|r| r.outcome == Outcome::Completed)
@@ -230,7 +356,7 @@ impl App {
         let mut review = None;
         ScrollArea::vertical()
             .id_salt("batch results")
-            .max_height(limit)
+            .max_height((limit - 54.).max(90.))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for row in results {
@@ -247,7 +373,27 @@ impl App {
             self.start(ui.ctx(), Job::Scan(app));
             return true;
         }
-        button(ui, "Close", false).clicked()
+        if store.confirming {
+            note(ui, "Pending scans and backups will be kept.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, "Close", false).clicked() {
+                return true;
+            }
+            if store.confirming {
+                if button(ui, "Cancel", false).clicked() {
+                    store.confirming = false;
+                }
+                if button(ui, "Confirm", true).clicked() && store.save(&[]) {
+                    self.flow.results.clear();
+                    return true;
+                }
+            } else if ui.small_button(tr("Forget batch results")).clicked() {
+                store.confirming = true;
+            }
+            false
+        })
+        .inner
     }
 }
 
@@ -283,6 +429,76 @@ mod tests {
             Some((vec![], vec![])),
             None,
         ))
+    }
+
+    #[test]
+    fn stored_results_reopen_for_review_without_commands_or_active_jobs() {
+        let original = app("A");
+        let mut row = Row::new(&original);
+        row.outcome = Outcome::Completed;
+        let Ok(Done::Scanned(report, _, _)) = scanned("A") else {
+            unreachable!()
+        };
+        row.scan = Some(Snapshot::from_scan(&report, None));
+        let store = Store {
+            started: 123,
+            ..Default::default()
+        };
+        let rows = [row, Row::new(&app("B"))];
+        let raw = store.encode(&rows, None).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(!text.contains("command") && !text.contains("quiet"));
+        let mut flow = Flow::default();
+        flow.accept_results(Record::decode(&raw).unwrap());
+        assert!(!flow.running && !flow.quiet && flow.queue.is_empty());
+        assert!(flow.selected.is_empty() && flow.pending.is_empty());
+        assert_eq!(flow.batch_store.started, 123);
+        assert!(flow.results[0].review_target().unwrap().command.is_empty());
+        assert_eq!(flow.results[0].scan.as_ref().unwrap().folders.len(), 2);
+        assert_eq!(flow.results[0].scan.as_ref().unwrap().keys.len(), 1);
+        assert!(flow.results[1].review_target().is_none());
+        let mut value: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        value["rows"][0]["target"]["command"] = "ignored".into();
+        assert!(Record::decode(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+
+    #[test]
+    fn forgotten_results_are_not_resurrected_by_an_older_window() {
+        let store = Store {
+            started: 123,
+            ..Default::default()
+        };
+        let rows = [Row::new(&app("A"))];
+        let raw = store.encode(&rows, None).unwrap();
+        assert!(store.encode(&rows, Some(&raw)).is_err());
+        let store = Store {
+            generation: 1,
+            ..store
+        };
+        let cleared = store.encode(&[], Some(&raw)).unwrap();
+        let saved = Record::decode(&cleared).unwrap();
+        assert!(saved.rows.is_empty() && saved.started == 0);
+        assert_eq!(saved.generation, 2);
+        assert!(store.encode(&rows, Some(&cleared)).is_err());
+        assert!(store.encode(&rows, Some(b"invalid")).is_err());
+        assert!(Record::decode(br#"{"generation":1,"started":1,"rows":[]}"#).is_err());
+    }
+
+    #[test]
+    fn power_loss_during_launch_leaves_only_that_app_needing_review() {
+        let mut f = Flow {
+            selected: vec![app("A"), app("B")],
+            ..Default::default()
+        };
+        f.begin().unwrap();
+        f.record_start();
+        assert_eq!(f.results[0].outcome, Outcome::Review(None));
+        assert_eq!(f.results[1].outcome, Outcome::Skipped);
+        f.record_launch(&scanned("A"), true);
+        f.next(true).unwrap();
+        f.record_start();
+        assert_eq!(f.results[0].outcome, Outcome::Completed);
+        assert_eq!(f.results[1].outcome, Outcome::Review(None));
     }
 
     #[test]
