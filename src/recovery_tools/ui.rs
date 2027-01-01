@@ -70,6 +70,21 @@ pub(crate) fn integrity_label(backup: &cleanup::Backup, content_checked: bool) -
 }
 
 impl Tools {
+    pub(crate) fn backup_filters(&mut self, ui: &mut Ui, visible: &mut Visible<'_>) {
+        let folders = visible.folders.len();
+        let keys = visible.registry.len();
+        ui.horizontal_wrapped(|ui| {
+            for (kind, label, count) in [
+                (BackupKind::All, "All backups", folders + keys),
+                (BackupKind::Folders, "Folders", folders),
+                (BackupKind::Registry, "Registry", keys),
+            ] {
+                ui.selectable_value(&mut self.kind, kind, format!("{} ({count})", tr(label)));
+            }
+        });
+        visible.restrict(self.kind);
+    }
+
     pub(crate) fn preview(&self, ui: &mut Ui, entry: &cleanup::Finding) {
         self.file_list(ui, &entry.preview, &entry.path, false)
     }
@@ -206,7 +221,7 @@ impl Tools {
             .show(ui,|ui|{
                 note(ui,"Select one backup per destination. Existing files and registry keys are never overwritten.");
                 if visible.filtered || !self.selection.is_empty() {
-                    note(ui, "Changing the search clears hidden selections.");
+                    note(ui, "Changing filters clears hidden selections.");
                 }
                 let entries=visible.folders.iter().copied().cloned().map(Entry::Folder)
                     .chain(visible.registry.iter().copied().cloned().map(Entry::Key));
@@ -350,9 +365,8 @@ impl App {
         .inner
     }
 
-    pub(crate) fn backup_integrity(&mut self, ui: &mut Ui) {
-        let items = &self.recovery_items;
-        let verify = ui.horizontal_wrapped(|ui| {
+    pub(crate) fn backup_integrity(ui: &mut Ui, items: &Recovery) -> bool {
+        ui.horizontal_wrapped(|ui| {
             let clicked = ui.add_enabled_ui(!cfg!(feature = "preview"), |ui| {
                 button(ui, "Verify backups", false).clicked()
             }).inner;
@@ -375,10 +389,7 @@ impl App {
                 note(ui, "Check all saved folder checksums and encrypted registry backups without restoring anything.");
             }
             clicked
-        }).inner;
-        if verify {
-            self.start(ui.ctx(), Job::RecoveryTool(Action::Verify));
-        }
+        }).inner
     }
 
     pub(crate) fn dispatch_recovery_tool(&mut self, ctx: &Context) {
@@ -396,10 +407,15 @@ impl App {
         let Some(entries) = &self.recovery_tools.review else {
             return true;
         };
-        let visible = Visible::new(&self.recovery_items, &self.recovery_query, false);
+        let mut visible = Visible::new(&self.recovery_items, &self.recovery_query, false);
+        visible.restrict(self.recovery_tools.kind);
         if !valid_set(entries) || !entries.iter().all(|e| visible.contains(e)) {
             note(ui, "Invalid recovery selection. Review the backups again.");
-            return button(ui, "Cancel", false).clicked();
+            if button(ui, "Cancel", false).clicked() {
+                self.recovery_tools.review = None;
+                return true;
+            }
+            return false;
         }
         heading(ui, "Restore selected items?", 22.);
         raw_heading(

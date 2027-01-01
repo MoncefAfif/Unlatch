@@ -147,11 +147,88 @@ impl Coverage {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Scope {
+    #[default]
+    All,
+    Changes,
+    Status,
+    AfterGap,
+}
+
+// Classify only known prefixes. A filename or diagnostic containing an
+// action word is never used as a label in a redacted report.
+fn event_kind(line: &str) -> (&'static str, bool) {
+    let after_gap = line.starts_with("After gap · ");
+    let text = line.strip_prefix("After gap · ").unwrap_or(line);
+    let kind = [
+        "Created",
+        "Removed",
+        "Modified",
+        "Renamed from",
+        "Renamed to",
+        "Changed",
+        "Added",
+        "Registry activity",
+    ]
+    .into_iter()
+    .find(|kind| {
+        text.strip_prefix(kind)
+            .is_some_and(|suffix| suffix.starts_with("   "))
+    })
+    .unwrap_or("Status");
+    (kind, after_gap)
+}
+
+struct Filter {
+    scope: Scope,
+    words: Vec<String>,
+}
+impl Filter {
+    fn new(scope: Scope, text: &str) -> Self {
+        let mut words = vec![];
+        let text = text.to_lowercase().replace('/', "\\");
+        for (i, part) in text.split('"').enumerate() {
+            if i % 2 == 0 {
+                words.extend(part.split_whitespace().map(str::to_owned));
+            } else if !part.trim().is_empty() {
+                words.push(part.to_owned());
+            }
+        }
+        Self { scope, words }
+    }
+    fn active(&self) -> bool {
+        self.scope != Scope::All || !self.words.is_empty()
+    }
+    fn includes(&self, line: &str) -> bool {
+        if !self.active() {
+            return true;
+        }
+        let (kind, gap) = event_kind(line);
+        let in_scope = match self.scope {
+            Scope::All => true,
+            Scope::Changes => kind != "Status",
+            Scope::Status => kind == "Status",
+            Scope::AfterGap => gap,
+        };
+        if !in_scope || self.words.is_empty() {
+            return in_scope;
+        }
+        let lower = line.to_lowercase().replace('/', "\\");
+        self.words.iter().all(|term| {
+            lower.contains(term)
+                || crate::i18n::matches_label(kind, term)
+                || gap && crate::i18n::matches_label("After gap", term)
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     path: String,
     branch: String,
     filter: String,
+    scope: Scope,
     rows: Rows,
     coverage: Arc<Mutex<Coverage>>,
     stop: Option<Arc<AtomicBool>>,
@@ -571,6 +648,17 @@ fn watch_registry(branch: String, log: Log) {
     }
 }
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn sample_timeline(&mut self) {
+        self.started = Some(Instant::now());
+        *self.rows.lock().unwrap() = VecDeque::from([
+            (0, "Registry timeline ready".to_owned()),
+            (2, "Added   Private Editor".to_owned()),
+            (3, "After gap · Removed   Other Tool".to_owned()),
+        ]);
+        self.coverage.lock().unwrap().gaps = 1;
+    }
+
     fn end(&mut self) {
         if let Some(stop) = self.stop.take() {
             stop.store(true, Ordering::Release);
@@ -579,6 +667,7 @@ impl Session {
     fn start(&mut self) {
         self.end();
         self.filter.clear();
+        self.scope = Scope::All;
         let stop = Arc::new(AtomicBool::new(false));
         self.rows = Rows::default();
         self.coverage = Default::default();
@@ -606,7 +695,7 @@ impl Session {
     pub(crate) fn healthy(&self) -> bool {
         self.running() && self.coverage().healthy()
     }
-    pub fn show(&mut self, ui: &mut Ui) -> Option<Result<Preview, String>> {
+    pub fn show(&mut self, ui: &mut Ui, focus: bool) -> Option<Result<Preview, String>> {
         let mut preview = None;
         if !self.initialized {
             self.initialized = true;
@@ -630,21 +719,11 @@ impl Session {
                     ui.add_enabled_ui(!cfg!(feature="preview") && !self.path.is_empty() && branch_valid(&self.branch),|ui|{
                         if button(ui,"Start recording",true).clicked(){self.start();}
                     });
-                    if self.started.is_some() && button(ui,"Clear timeline",false).clicked(){self.rows=Rows::default();self.started=None;self.filter.clear();}
+                    if self.started.is_some() && button(ui,"Clear timeline",false).clicked(){self.rows=Rows::default();self.started=None;self.filter.clear();self.scope=Scope::All;}
                 }
             });
             if self.started.is_some() {
                 self.coverage().show(ui,self.running());
-                if !self.running() {
-                    ui.horizontal_wrapped(|ui|{
-                        for (label,format) in [("Timeline CSV",Format::Csv),("Timeline JSON",Format::Json)] {
-                            if button(ui,label,false).clicked() {
-                                preview=Some(self.preview(format,false));
-                            }
-                        }
-                        note(ui,"Exports all retained events.");
-                    });
-                }
             }
             note(ui,"Live file events in one folder. Every second, compare apps and immediate subkeys under HKCU and HKLM. Other programs can contribute changes.");
             ui.add_enabled_ui(!self.running(),|ui|{
@@ -656,15 +735,83 @@ impl Session {
             if !branch_valid(&self.branch){ui.colored_label(danger(),r"Enter a branch under Software\…");}
             note(ui,"Only the latest 2,048 events are kept in memory. Starting a session clears the previous timeline.");
             if self.started.is_some(){
-                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(tr("Filter events")));
-                let query=self.filter.to_lowercase();
-                let mut lines=vec![];
-                if let Ok(rows)=self.rows.lock(){
-                    lines.extend(rows.iter().rev().filter(|(_,s)|s.to_lowercase().contains(&query)).map(|(t,s)|format!("+{t:04}s    {s}")));
+                preview = self.events(ui, focus);
+            }
+        });
+        preview
+    }
+    fn events(&mut self, ui: &mut Ui, focus: bool) -> Option<Result<Preview, String>> {
+        let bar = row_rect(ui, 38.);
+        let field = search_input(ui, bar, &mut self.filter, "Filter events", focus);
+        if focus {
+            field.scroll_to_me(Some(egui::Align::Center));
+        }
+        let mut changed = field.changed();
+        ui.horizontal_wrapped(|ui| {
+            for (scope, label) in [
+                (Scope::All, "All events"),
+                (Scope::Changes, "Changes only"),
+                (Scope::Status, "Status"),
+                (Scope::AfterGap, "After gap"),
+            ] {
+                changed |= ui
+                    .selectable_value(&mut self.scope, scope, tr(label))
+                    .changed();
+            }
+        });
+        let filter = Filter::new(self.scope, &self.filter);
+        // Release the capture lock before rendering controls or building
+        // a preview. A preview takes its own lock on a stopped log.
+        let (lines, total) = {
+            let Ok(rows) = self.rows.lock() else {
+                ui.colored_label(danger(), tr("Timeline unavailable."));
+                return None;
+            };
+            let lines = rows
+                .iter()
+                .rev()
+                .filter(|(_, line)| filter.includes(line))
+                .cloned()
+                .collect::<Vec<_>>();
+            (lines, rows.len())
+        };
+        let mut preview = None;
+        ui.horizontal_wrapped(|ui| {
+            note(
+                ui,
+                format!("{}  ·  {} / {}", tr("Events"), lines.len(), total),
+            );
+            if !self.running() {
+                for (label, format) in [
+                    ("Timeline CSV", Format::Csv),
+                    ("Timeline JSON", Format::Json),
+                ] {
+                    if button(ui, label, false).clicked() {
+                        preview = Some(self.preview(format, false));
+                    }
                 }
-                ScrollArea::vertical().max_height(210.).id_salt("events").show_rows(ui,19.,lines.len(),|ui,range|{
-                    for line in &lines[range]{ui.add(egui::Label::new(line).truncate()).on_hover_text(line);}
-                });
+                note(
+                    ui,
+                    if filter.active() {
+                        "Exports matching events and full coverage counts."
+                    } else {
+                        "Exports all retained events."
+                    },
+                );
+            }
+        });
+        if lines.is_empty() && filter.active() {
+            note(ui, "No matching events");
+        }
+        let mut scroll = ScrollArea::vertical().max_height(210.).id_salt("events");
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show_rows(ui, 19., lines.len(), |ui, range| {
+            for (t, s) in &lines[range] {
+                let line = format!("+{t:04}s    {s}");
+                ui.add(egui::Label::new(&line).truncate())
+                    .on_hover_text(line);
             }
         });
         preview

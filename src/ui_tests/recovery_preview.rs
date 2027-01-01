@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn recovery_filters_follow_search_and_hide_irrelevant_actions() {
+    let mut h = Harness::new();
+    h.app.page = Page::Recovery;
+    h.app.recovery_items = model::Recovery {
+        folders: vec![cleanup::sample_backup()],
+        registry: vec![registry::example()],
+        ..Default::default()
+    };
+    h.click_label("Registry (1)");
+    assert!(h.label("Restore key").is_some());
+    assert!(h.label("Newest first").is_none());
+    assert!(h.label("Restore folder").is_none());
+    assert!(h.label("Delete permanently").is_none());
+    h.click_label("Folders (1)");
+    assert!(h.label("Restore key").is_none());
+    assert!(h.label("Restore folder").is_some());
+    h.app.recovery_query = "HKCU".into();
+    assert!(h.label("Folders (0)").is_some());
+    assert!(h.label("All backups (1)").is_some());
+    assert!(h.label("Restore folder").is_none());
+    h.click_label("All backups (1)");
+    assert!(h.label("Restore key").is_some());
+    assert!(h.app.task.is_none() && h.app.dialog.is_none());
+}
+
+#[test]
+fn recovery_type_filter_invalidates_hidden_review_even_before_confirmation() {
+    let mut h = Harness::new();
+    h.app.page = Page::Recovery;
+    let backup = cleanup::sample_backup();
+    let name = backup.original.display().to_string();
+    h.app.recovery_items = model::Recovery {
+        folders: vec![backup],
+        registry: vec![registry::example()],
+        ..Default::default()
+    };
+    h.click_label("Restore by app");
+    h.click_label(&name);
+    h.click_label("Review selection");
+    h.app.dispatch_recovery_tool(&h.ctx);
+    assert!(matches!(h.app.dialog, Some(Dialog::RestoreGroup)));
+    h.app.recovery_tools.kind = recovery_tools::BackupKind::Registry;
+    assert!(h.label("Restore selected").is_none());
+    assert!(
+        h.label("Invalid recovery selection. Review the backups again.")
+            .is_some()
+    );
+    h.click_label("Cancel");
+    h.click_label("All backups (2)");
+    assert!(h.label("Review selection").is_none());
+    assert!(h.app.task.is_none() && h.app.dialog.is_none());
+}
+
+#[test]
 fn selective_recovery_previews_one_destination_and_cancel_writes_nothing() {
     let mut h = Harness::new();
     h.app.page = Page::Recovery;

@@ -3,6 +3,12 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "Filters" => ["Filtros","Filter","Filtres","عوامل التصفية"],
+        "1 GB or larger" => ["1 GB o más","Mindestens 1 GB","1 Go ou plus","1 غيغابايت أو أكثر"],
+        "Unknown size" => ["Tamaño desconocido","Größe unbekannt","Taille inconnue","حجم غير معروف"],
+        "Missing version" => ["Sin versión","Version fehlt","Version manquante","الإصدار مفقود"],
+        "Missing install path" => ["Sin ruta de instalación","Installationspfad fehlt","Chemin d’installation manquant","مسار التثبيت مفقود"],
+        "Missing install date" => ["Sin fecha de instalación","Installationsdatum fehlt","Date d’installation manquante","تاريخ التثبيت مفقود"],
         "All actions" => ["Todas las acciones","Alle Aktionen","Toutes les actions","كل الإجراءات"],
         "Report rows" => ["Filas del informe","Berichtszeilen","Lignes du rapport","صفوف التقرير"],
         "This clears every action, including hidden results." => ["Se borrarán todas las acciones, incluidos los resultados ocultos.","Alle Aktionen werden gelöscht, auch ausgeblendete Ergebnisse.","Toutes les actions seront effacées, y compris les résultats masqués.","سيؤدي هذا إلى مسح جميع الإجراءات بما فيها النتائج المخفية."],

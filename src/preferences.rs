@@ -3,6 +3,8 @@ use crate::{App, Dialog, Program, history, i18n::Language, style::Theme};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::PathBuf};
 
+const MAX_LOCKS: usize = 10_000;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Prefs {
@@ -68,7 +70,7 @@ impl Prefs {
                 .exclusions
                 .iter()
                 .any(|s| !crate::exclusions::valid(s))
-            || prefs.locked.len() > 10000
+            || prefs.locked.len() > MAX_LOCKS
             || prefs.reminder_days > 3650
         {
             return Err("Invalid settings.".into());
@@ -183,17 +185,36 @@ impl App {
         let previous = self.prefs.clone();
         let key = id.to_lowercase();
         if !self.prefs.locked.remove(&key) {
+            if self.prefs.locked.len() >= MAX_LOCKS {
+                self.dialog = Some(Dialog::Error(
+                    "Unlock an app before protecting another.".into(),
+                ));
+                return;
+            }
             self.prefs.locked.insert(key);
-            self.flow
-                .selected
-                .retain(|p| !id.eq_ignore_ascii_case(&p.id));
         }
-        self.save_prefs(previous)
+        self.save_prefs(previous);
+        // A failed save restores the old preferences. Keep the original queue
+        // in that case, and use the same Unicode comparison as protected_id.
+        if !self.prefs.failed && self.prefs.protected_id(id) {
+            self.flow.selected.retain(|p| !self.prefs.protected(p));
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "preview"))]
+    #[test]
+    fn protection_limit_never_writes_a_lock_list_too_long_to_reload() {
+        let mut app = App::new(&egui::Context::default());
+        app.task = None;
+        app.prefs.locked = (0..MAX_LOCKS).map(|i| format!("item-{i}")).collect();
+        app.toggle_lock("another");
+        assert_eq!(app.prefs.locked.len(), MAX_LOCKS);
+        assert!(matches!(app.dialog, Some(Dialog::Error(_))));
+        assert!(!app.prefs.protected_id("another"));
+    }
     #[test]
     fn a_portable_copy_cannot_override_local_locks_or_network_choice() {
         let p = Prefs::default();

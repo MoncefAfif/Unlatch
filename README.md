@@ -7,20 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.12.2 (1/70 flagged)](https://img.shields.io/badge/VirusTotal-v0.12.2%201%2F70%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/db9f8f02b1e4608973e7e617feab51100212200ec6ee0d66552445c1bb9013ae/detection)
+[![VirusTotal for v0.12.3 (pending)](https://img.shields.io/badge/VirusTotal-v0.12.3%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/c92652b5eff41bc042bd1b02e2b6b4e305b312486be508530d8c7330acf89138/detection)
 
-> [!WARNING]
-> On 2027-01-01 UTC, **1 of 70 reporting engines** flagged this file (1 malicious, 0 suspicious).
->
-> Engines reporting a finding include `Microsoft`. Keep any antivirus block in place and review the linked report.
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.12.2 download in PowerShell</summary>
+<summary>Verify the v0.12.3 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-db9f8f02b1e4608973e7e617feab51100212200ec6ee0d66552445c1bb9013ae
+c92652b5eff41bc042bd1b02e2b6b4e305b312486be508530d8c7330acf89138
 ```
 
 </details>
@@ -33,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.12.2](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.2) | 2027-01-01 | [1/70 flagged](https://www.virustotal.com/gui/file/db9f8f02b1e4608973e7e617feab51100212200ec6ee0d66552445c1bb9013ae/detection) |
 | [v0.12.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.1) | 2027-01-01 | [1/70 flagged](https://www.virustotal.com/gui/file/9aa937db93fbee4f630e5259f55eefe4d0d8049174ea7048a4f2abc281f95b20/detection) |
 | [v0.12.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.0) | 2027-01-01 | [1/68 flagged](https://www.virustotal.com/gui/file/b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f/detection) |
 | [v0.11.2](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.11.2) | 2026-12-31 | [0/67 flagged](https://www.virustotal.com/gui/file/08094b7e019f0cf702a4e8f6f7433265b07f7b2762ddb7c6b2462524d3fad014/detection) |
@@ -55,6 +54,23 @@ These are dated snapshots. Open a report for its current results.
 
 *Screenshots use fictional apps and sample paths.*
 
+## What's new in 0.12.3
+
+**See what you’re about to move.** Select folders in a leftover scan to see their combined size and how many may contain personal files. **Keep my data** counts eligible caches once. Moving files into Recovery keeps them on disk.
+
+| Where | What changed |
+| --- | --- |
+| Installed apps | Open **Filters** to find large apps or missing details. Combine `scope:user` with `missing:publisher` to narrow the list. |
+| Leftover scan | Preview a cleanup report with names, paths and details hidden by default. Copy and save use the same preview. |
+| Recovery | Search across backups, then switch between **Folders** and **Registry**. Hidden selections drop out of the restore list. |
+| Install monitor | Press **Ctrl+F** to find a phrase or filter by event type. CSV and JSON exports follow the filter and retain coverage warnings. |
+| Settings | Paste quoted Explorer paths and Registry Editor keys into permanent exclusions. Search the list and confirm each removal. |
+
+[Walkthrough](docs/0.12.3.md) · [Release notes](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.3)
+
+<details>
+<summary>Earlier releases from 0.9.0 to 0.12.2</summary>
+
 ## What's new in 0.12.2
 
 **Find a failed cleanup and see exactly what happened.** Open **History**, choose **Failed** and paste an app name or path. **Cleanup report** previews just those matches. It hides app names, paths and details by default.
@@ -68,9 +84,6 @@ These are dated snapshots. Open a report for its current results.
 | Windows tools | Copy and search Store family IDs, filter locked apps, and search broken registrations and their backups. Refresh keeps your place in restore point review. |
 
 [Search and recovery walkthrough](docs/0.12.2.md) · [Release notes](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.2)
-
-<details>
-<summary>Earlier releases from 0.9.0 to 0.12.1</summary>
 
 ## What's new in 0.12.1
 
@@ -425,7 +438,7 @@ Tests exercise command parsing, a harmless launch of the test executable, read-o
 
 `cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.12.2 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.12.3 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
 
 ## Community and support
 

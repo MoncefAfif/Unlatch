@@ -3,6 +3,24 @@ use crate::{preferences::Prefs, style::*};
 use std::path::Path;
 
 const MAX: usize = 500;
+
+// Explorer copies quoted paths. Registry Editor includes the local Computer
+// prefix. Keep the strict parser for saved rules and internal cleanup targets.
+fn pasted(input: &str) -> String {
+    let text = input.trim();
+    let text = text
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(text);
+    let name = text.replace('/', "\\").to_lowercase();
+    if let Some(registry) = name.strip_prefix("computer\\")
+        && (registry.starts_with("hkey_current_user\\")
+            || registry.starts_with("hkey_local_machine\\"))
+    {
+        return registry.to_owned();
+    }
+    name
+}
 fn canonical(input: &str) -> Option<String> {
     let name = input.trim().replace('/', "\\").to_lowercase();
     let name = name.trim_end_matches('\\');
@@ -68,6 +86,9 @@ impl Prefs {
     }
     pub(crate) fn protect_path(&mut self, input: &str) -> Result<bool, &'static str> {
         let key=canonical(input).ok_or("Enter a full local path or a registry key under HKCU or HKLM. Wildcards are unsupported.")?;
+        if self.exclusions.contains(&key) {
+            return Ok(false);
+        }
         if self.exclusions.len() >= MAX {
             return Err("Remove an exclusion before adding another.");
         }
@@ -92,29 +113,79 @@ pub(crate) fn check(protected: bool) -> Result<(), String> {
 pub(crate) struct Editor {
     input: String,
     status: Option<&'static str>,
+    query: String,
+    removing: Option<String>,
 }
 impl Editor {
+    fn matches(&self, prefs: &Prefs) -> Vec<String> {
+        let query = pasted(&self.query);
+        let query = canonical(&query).unwrap_or(query);
+        prefs
+            .exclusions
+            .iter()
+            .filter(|key| key.contains(&query))
+            .cloned()
+            .collect()
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, prefs: &mut Prefs) -> bool {
         let mut changed = false;
-        ui.collapsing(format!("{} ({})",tr("Permanent exclusions"),prefs.exclusions.len()),|ui|{
+        egui::CollapsingHeader::new(format!("{} ({})",tr("Permanent exclusions"),prefs.exclusions.len()))
+            .id_salt("permanent-exclusions").show(ui,|ui|{
             note(ui,"Protect folders or registry keys from Unlatch cleanup, including operations on a parent folder or key. Registry exclusions cover both views. Vendor uninstallers are independent.");
-            ui.add(egui::TextEdit::singleline(&mut self.input).char_limit(4096).desired_width(f32::INFINITY).hint_text(r"C:\Games\Saves    /    HKCU\Software\Example"));
+            if ui.add(egui::TextEdit::singleline(&mut self.input).desired_width(f32::INFINITY).hint_text(r"C:\Games\Saves    /    HKCU\Software\Example")).changed() {
+                self.status = None;
+                self.removing = None;
+            }
             ui.horizontal_wrapped(|ui|{
                 if ui.button(tr("Add exclusion")).clicked(){
-                    match prefs.protect_path(&self.input){
-                        Ok(added)=>{changed=added; self.status=if added{None}else{Some("Already protected.")};self.input.clear();}
+                    self.removing = None;
+                    match prefs.protect_path(&pasted(&self.input)){
+                        Ok(added)=>{
+                            changed=added;
+                            self.status=if added{None}else{Some("Already protected.")};
+                            self.input.clear();
+                            self.query.clear();
+                        }
                         Err(err)=>self.status=Some(err)
                     }
                 }
                 if let Some(s)=self.status{ui.colored_label(danger(),tr(s));}
             });
-            let mut remove=None;
-            for key in &prefs.exclusions{
-                ui.horizontal_wrapped(|ui|{
-                    if ui.small_button(tr("Remove exclusion")).clicked(){remove=Some(key.clone())}
-                    ui.add(egui::Label::new(key).wrap().selectable(true));
-                });
+            if prefs.exclusions.is_empty() {return;}
+            let mut reset = ui.add(egui::TextEdit::singleline(&mut self.query)
+                .desired_width(f32::INFINITY).hint_text(tr("Search exclusions"))).changed();
+            if !self.query.is_empty() && ui.small_button(tr("Clear search")).clicked() {
+                self.query.clear();
+                reset = true;
             }
+            if reset {self.removing = None;}
+            let matches = self.matches(prefs);
+            note(ui,format!("{}  ·  {} / {}",tr("Results"),matches.len(),prefs.exclusions.len()));
+            let mut list=egui::ScrollArea::vertical().max_height(210.).id_salt("saved-exclusions");
+            if reset || changed {list = list.vertical_scroll_offset(0.);}
+            let mut remove=None;
+            list.show(ui,|ui| {
+                for key in &matches {
+                    ui.push_id(key,|ui| {
+                        ui.separator();
+                        ui.add(egui::Label::new(key).wrap().selectable(true));
+                        if self.removing.as_ref() == Some(key) {
+                            ui.colored_label(danger(),tr("Remove protection for this path?"));
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.small_button(tr("Cancel")).clicked() {self.removing=None;}
+                                if ui.small_button(tr("Confirm")).clicked(){
+                                    remove=Some(key.clone());
+                                    self.removing=None;
+                                    self.status=None;
+                                }
+                            });
+                        } else if ui.small_button(tr("Remove exclusion")).clicked() {
+                            self.removing=Some(key.clone());
+                        }
+                    });
+                }
+            });
             if let Some(key)=remove{changed|=prefs.exclusions.remove(&key);}
         });
         changed
@@ -124,6 +195,44 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pasted_paths_keep_boundaries_and_registry_views() {
+        let mut p = Prefs::default();
+        for query in [
+            r#""C:\Games\Éditeur Plus""#,
+            r"Computer\HKEY_CURRENT_USER\SOFTWARE\WOW6432Node\Demo",
+        ] {
+            assert!(p.protect_path(&pasted(query)).unwrap());
+            let editor = Editor {
+                query: query.into(),
+                ..Default::default()
+            };
+            assert_eq!(editor.matches(&p).len(), 1);
+        }
+        assert!(p.excludes(r"C:\Games\éditeur Plus\Saves"));
+        assert!(p.excludes(r"HKCU\Software\Demo"));
+        assert!(!p.excludes(r"C:\Games\Éditeur Plus Two"));
+        for bad in [
+            r"Computer\C:\Temp",
+            r"Computer\HKLM\Other",
+            r#""C:\Temp"#,
+            r"\\server\folder",
+            r"Computer\HKEY_CURRENT_USER\..\bad",
+        ] {
+            assert!(p.protect_path(&pasted(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(p.exclusions.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_at_exclusion_limit_is_still_reported_as_protected() {
+        let mut p = Prefs::default();
+        for i in 0..MAX {
+            p.protect_path(&format!(r"C:\Test\{i}")).unwrap();
+        }
+        assert!(!p.protect_path(r"c:\test\0").unwrap());
+        assert!(p.protect_path(r"C:\Other").is_err());
+    }
     #[test]
     fn protects_subtrees_and_whole_parent_moves_but_not_siblings() {
         let mut p = Prefs::default();

@@ -230,6 +230,9 @@ impl App {
             ));
             return;
         }
+        if matches!(job, Job::Recovery) {
+            self.recovery_tools.reset_filter();
+        }
         if matches!(job, Job::Scan(_)) {
             // A failed refresh cannot leave the previous cleanup choices usable.
             self.scan_stale = self.scan.is_some();

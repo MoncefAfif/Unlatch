@@ -75,7 +75,7 @@ impl App {
                     Page::History => self.activity(ui, focus),
                     Page::Dashboard => self.dashboard(ui, ctx, focus),
                     Page::Windows => self.windows_page(ctx, ui, focus),
-                    Page::Monitor => self.monitor_page(ui),
+                    Page::Monitor => self.monitor_page(ui, focus),
                     Page::Settings => self.settings_page(ui),
                     Page::Deep => {
                         self.guided_preview(ui);
@@ -568,6 +568,10 @@ impl App {
                         16.,
                     );
                     if c.scope != Scope::All || !c.search.is_empty() {
+                        if quick_filters(ui, &mut c.search) {
+                            c.filter();
+                            self.reset_scroll = true;
+                        }
                         if button(ui, "Clear search and filters", false).clicked() {
                             c.search.clear();
                             c.scope = Scope::All;
@@ -598,6 +602,10 @@ impl App {
                         c.sort_by(order);
                         self.reset_scroll = true;
                     }
+                }
+                if quick_filters(ui, &mut c.search) {
+                    c.filter();
+                    self.reset_scroll = true;
                 }
             });
             ui.add_space(5.);
@@ -653,6 +661,15 @@ impl App {
                     );
                 }
             }
+        }
+        let mut menu = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inset(bar, to_action + 8., 125.))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        if quick_filters(&mut menu, &mut c.search) {
+            c.filter();
+            self.reset_scroll = true;
         }
         if let Some(order) = sort {
             c.sort_by(order);
@@ -852,4 +869,56 @@ impl App {
             self.toggle_lock(&id)
         }
     }
+}
+
+/// Keep shortcuts in the visible query, so the same search works when copied
+/// into the command palette. Scope, current sort and quoted terms survive.
+fn quick_filters(ui: &mut Ui, search: &mut String) -> bool {
+    let mut changed = false;
+    ui.menu_button(tr("Filters"), |ui| {
+        for (label, token) in [
+            ("1 GB or larger", "size:>=1GB"),
+            ("Unknown size", "size:unknown"),
+            ("Unknown publisher", "missing:publisher"),
+            ("Missing version", "missing:version"),
+            ("Missing install path", "missing:path"),
+            ("Missing install date", "missing:date"),
+        ] {
+            let (enabled, next) = filter_query(search, token);
+            let can_update =
+                next.chars().count() <= 200 && search.matches('"').count().is_multiple_of(2);
+            let response = ui
+                .add_enabled(can_update, SelectableLabel::new(enabled, tr(label)))
+                .on_hover_text(token);
+            if response.clicked() {
+                *search = next;
+                changed = true;
+                ui.close_menu();
+                break;
+            }
+        }
+    });
+    changed
+}
+
+fn filter_query(text: &str, token: &'static str) -> (bool, String) {
+    let mut enabled = false;
+    let mut words: Vec<_> = crate::model::AppSearch::words(text)
+        .filter(|word| {
+            let same = word.eq_ignore_ascii_case(token);
+            enabled |= same;
+            !same
+        })
+        .collect();
+    if !enabled {
+        if token.starts_with("size:") {
+            words.retain(|s| {
+                !s.eq_ignore_ascii_case("size:unknown")
+                    && !s.eq_ignore_ascii_case("size:>=1GB")
+                    && !s.eq_ignore_ascii_case("missing:size")
+            });
+        }
+        words.push(token);
+    }
+    (enabled, words.join(" "))
 }

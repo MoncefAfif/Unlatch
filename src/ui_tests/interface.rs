@@ -1,6 +1,73 @@
 use super::*;
 
 #[test]
+fn filter_shortcuts_keep_scope_and_quoted_phrases_in_each_layout() {
+    for view in [
+        navigator::View::List,
+        navigator::View::Compact,
+        navigator::View::Grid,
+    ] {
+        let mut h = Harness::new();
+        let mut small = h.app.catalog.apps[0].clone();
+        small.name = "Demo Tool".into();
+        small.per_user = true;
+        let large = Program {
+            id: "large".into(),
+            size_kb: 1024 * 1024,
+            ..small.clone()
+        };
+        let system = Program {
+            id: "machine".into(),
+            per_user: false,
+            ..large.clone()
+        };
+        h.app.set_apps(&h.ctx, vec![small, large, system]);
+        h.app.nav.view = view;
+        h.app.catalog.scope = model::Scope::Personal;
+        h.app.catalog.search = r#"name:"Demo Tool""#.into();
+        h.app.catalog.filter();
+        h.click_label("Filters");
+        h.click_label("1 GB or larger");
+        assert_eq!(h.app.catalog.rows, [1]);
+        h.click_label("Filters");
+        h.click_label("Unknown size");
+        assert_eq!(h.app.catalog.rows, [0]);
+        h.click_label("Filters");
+        h.click_label("Unknown size");
+        assert_eq!(h.app.catalog.search, r#"name:"Demo Tool""#);
+        assert_eq!(h.app.catalog.rows, [0, 1]);
+        assert!(h.app.dialog.is_none() && h.app.task.is_none());
+    }
+}
+
+#[test]
+fn palette_empty_quotes_do_not_open_the_first_app() {
+    let mut h = Harness::new();
+    h.app.nav.start();
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("\"\"".into())]);
+    h.key(egui::Key::Enter);
+    assert!(h.app.nav.open && h.app.dialog.is_none() && h.app.task.is_none());
+    assert!(
+        h.label("No matches. Try an app, publisher or page.")
+            .is_some()
+    );
+}
+
+#[test]
+fn palette_enter_follows_tab_focus_instead_of_the_older_highlight() {
+    let mut h = Harness::new();
+    h.app.nav.start();
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.key(egui::Key::Tab);
+    h.key(egui::Key::Tab);
+    h.key(egui::Key::Enter);
+    assert!(h.app.page == Page::Leftovers && !h.app.nav.open);
+}
+
+#[test]
 fn leftover_scan_never_guesses_between_two_registrations_with_the_same_name() {
     let mut h = Harness::new();
     let mut first = h.app.catalog.apps[0].clone();

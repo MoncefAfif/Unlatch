@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn timeline_search_and_filter_are_kept_when_toggling_preview_privacy() {
+    let mut h = Harness::new();
+    h.app.page = Page::Monitor;
+    h.screen = Rect::from_min_size(Pos2::ZERO, vec2(1200., 1050.));
+    h.app.live.sample_timeline();
+    h.frame(vec![]);
+    for pressed in [true, false] {
+        h.frame(vec![Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        }]);
+    }
+    h.frame(vec![Event::Text("editor".into())]);
+    assert!(h.label("Events  ·  1 / 3").is_some());
+    h.click_label("After gap");
+    assert!(h.label("No matching events").is_some());
+    h.click_label("Changes only");
+    assert!(h.label("+0002s    Added   Private Editor").is_some());
+    assert!(
+        h.label("+0003s    After gap · Removed   Other Tool")
+            .is_none()
+    );
+    h.click_label("Timeline JSON");
+    assert!(matches!(&h.app.dialog,Some(Dialog::ExportComparison(p)) if p.timeline && !p.names));
+    for _ in 0..14 {
+        h.frame(vec![]);
+    }
+    h.click_label("Include event details and paths");
+    assert!(matches!(&h.app.dialog,Some(Dialog::ExportComparison(p)) if p.timeline && p.names));
+    h.key(egui::Key::Escape);
+    assert!(h.label("Events  ·  1 / 3").is_some());
+    h.click_label("Timeline CSV");
+    assert!(matches!(&h.app.dialog,Some(Dialog::ExportComparison(p)) if p.timeline && !p.names));
+}
+
+#[test]
 fn named_session_reload_and_clear_use_the_reviewed_selection() {
     let mut h = Harness::new();
     h.app.page = Page::Monitor;

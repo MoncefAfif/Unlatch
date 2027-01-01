@@ -328,10 +328,12 @@ pub fn inset(rect: Rect, x: f32, w: f32) -> Rect {
 
 pub fn search_hint() -> String {
     format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         tr("Combine words or use quotes for a phrase."),
         r#"name:"Visual Studio"   publisher:Microsoft   version:17   path:Tools"#,
-        "size:>=1GB   size:<500MB   size:unknown"
+        "size:>=1GB   size:<500MB   size:unknown",
+        "scope:user   scope:system",
+        "missing:publisher   missing:version   missing:path   missing:date"
     )
 }
 

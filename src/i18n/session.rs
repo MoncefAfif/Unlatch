@@ -5,6 +5,15 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key:&str, lang:Language)->Option<&'static str>{
     let words=match key {
+        "All events" => ["Todos los eventos","Alle Ereignisse","Tous les événements","كل الأحداث"],
+        "Changes only" => ["Solo cambios","Nur Änderungen","Modifications seules","التغييرات فقط"],
+        "Status" => ["Estado","Status","État","الحالة"],
+        "After gap" => ["Tras una interrupción","Nach einer Lücke","Après interruption","بعد انقطاع"],
+        "Registry activity" => ["Actividad del registro","Registrierungsaktivität","Activité du registre","نشاط السجل"],
+        "Events" => ["Eventos","Ereignisse","Événements","الأحداث"],
+        "No matching events" => ["No hay eventos coincidentes","Keine passenden Ereignisse","Aucun événement correspondant","لا توجد أحداث مطابقة"],
+        "Timeline unavailable." => ["Cronología no disponible.","Verlauf nicht verfügbar.","Chronologie indisponible.","المخطط الزمني غير متاح."],
+        "Exports matching events and full coverage counts." => ["Se exportan los eventos coincidentes y los totales de cobertura.","Exportiert passende Ereignisse und die Gesamtzahlen der Erfassung.","Exporte les événements correspondants et les totaux de couverture.","يصدّر الأحداث المطابقة وإجمالي أعداد التغطية."],
         "All changes" => ["Todos los cambios","Alle Änderungen","Tous les changements","جميع التغييرات"],
         "No matching changes" => ["No hay cambios coincidentes","Keine passenden Änderungen","Aucun changement correspondant","لا توجد تغييرات مطابقة"],
         "Exports include only matching changes. Source totals stay unfiltered." => ["Solo se exportan los cambios coincidentes. Los totales de cada origen no se filtran.","Nur passende Änderungen werden exportiert. Die Gesamtzahlen je Quelle bleiben ungefiltert.","Seuls les changements correspondants sont exportés. Les totaux par source restent inchangés.","يقتصر التصدير على التغييرات المطابقة. تبقى إجماليات كل مصدر دون تصفية."],

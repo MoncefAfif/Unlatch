@@ -401,7 +401,8 @@ fn read_only_scan_disables_both_cleanup_actions() {
         blocked: Some("Inventory unavailable".into()),
     });
     h.app.selected = vec![true];
-    h.click_label("Move to recovery (1)");
+    h.click_label("Move to recovery (0)");
+    assert_eq!(h.app.selected, [false]);
     assert!(h.app.dialog.is_none());
     h.click_label("Review key");
     assert!(h.app.dialog.is_none() && h.app.task.is_none());

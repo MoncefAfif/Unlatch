@@ -435,6 +435,7 @@ impl App {
             }
         }
         if let Some(query) = review {
+            self.recovery_tools.reset_filter();
             self.recovery_query = query;
             self.page = Page::Recovery;
             if !cfg!(feature = "preview") {

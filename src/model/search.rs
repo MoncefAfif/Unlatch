@@ -7,14 +7,23 @@ use std::cmp::Ordering;
 enum Term {
     Any(String),
     Field(usize, String),
+    PerUser(bool),
+    Missing(usize),
     UnknownSize,
     Size(Ordering, bool, u64),
 }
 
 impl Term {
     fn parse(word: String) -> Self {
-        if word == "size:unknown" {
-            return Self::UnknownSize;
+        match word.as_str() {
+            "scope:user" => return Self::PerUser(true),
+            "scope:system" => return Self::PerUser(false),
+            "missing:publisher" => return Self::Missing(1),
+            "missing:version" => return Self::Missing(2),
+            "missing:path" => return Self::Missing(3),
+            "missing:date" => return Self::Missing(4),
+            "size:unknown" | "missing:size" => return Self::UnknownSize,
+            _ => {}
         }
         if let Some(value) = word.strip_prefix("size:")
             && let Some(term) = Self::size(value)
@@ -68,24 +77,29 @@ pub(crate) struct AppSearch {
 }
 
 impl AppSearch {
-    pub(crate) fn new(text: &str) -> Self {
-        let phrase = text.trim().to_lowercase().replace('/', "\\");
-        let mut terms = Vec::new();
+    // Preserve the user's original spelling and quoted phrases when toggling
+    // a shortcut. A field-like word inside a quoted name is literal text.
+    pub(crate) fn words(text: &str) -> impl Iterator<Item = &str> {
         let mut quoted = false;
-        let mut word = String::new();
-        for ch in phrase.chars() {
+        text.split(move |ch: char| {
             if ch == '"' {
                 quoted = !quoted;
-            } else if !quoted && ch.is_whitespace() {
-                if !word.is_empty() {
-                    terms.push(Term::parse(std::mem::take(&mut word)));
-                }
-            } else {
-                word.push(ch);
             }
-        }
-        if !word.is_empty() {
-            terms.push(Term::parse(word));
+            !quoted && ch.is_whitespace()
+        })
+        .filter(|s| !s.is_empty())
+    }
+
+    pub(crate) fn new(text: &str) -> Self {
+        let phrase = text.trim().to_lowercase().replace('/', "\\");
+        let mut terms: Vec<_> = Self::words(&phrase)
+            .map(|word| word.replace('"', ""))
+            .filter(|word| !word.is_empty())
+            .map(Term::parse)
+            .collect();
+        // Quoting without entering a term must not select every app.
+        if terms.is_empty() && !phrase.is_empty() {
+            terms.push(Term::Any(phrase));
         }
         let phrase = terms
             .iter()
@@ -121,6 +135,9 @@ impl AppSearch {
         let matched = self.terms.iter().all(|term| match term {
             Term::Any(word) => (0..4).any(|i| contains(i, word)),
             Term::Field(i, word) => contains(*i, word),
+            Term::PerUser(per_user) => app.per_user == *per_user,
+            Term::Missing(4) => app.installed.trim().is_empty(),
+            Term::Missing(i) => fields[*i].trim().is_empty(),
             Term::UnknownSize => app.size_kb == 0,
             Term::Size(order, inclusive, kb) => {
                 app.size_kb != 0
@@ -179,6 +196,37 @@ mod tests {
             AppSearch::new(r#"name:"CAFÉ STUDIO" size:>=1GB publisher:north"#).rank(&app),
             Some(0)
         );
+    }
+
+    #[test]
+    fn scope_and_missing_fields_combine_with_terms_and_size() {
+        let mut app = fixture();
+        app.publisher = "  ".into();
+        for query in [
+            "scope:SYSTEM size:>=1GB missing:publisher",
+            "missing:date studio",
+        ] {
+            assert!(AppSearch::new(query).rank(&app).is_some(), "{query}");
+        }
+        for query in [
+            "scope:user",
+            "missing:version",
+            "missing:path",
+            "missing:size",
+            r#""""#,
+        ] {
+            assert!(AppSearch::new(query).rank(&app).is_none(), "{query}");
+        }
+        let user = Program {
+            per_user: true,
+            ..Default::default()
+        };
+        assert!(
+            AppSearch::new("scope:user missing:path missing:version missing:size")
+                .rank(&user)
+                .is_some()
+        );
+        assert!(AppSearch::new("scope:system").rank(&user).is_none());
     }
 
     #[test]

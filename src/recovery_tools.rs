@@ -325,6 +325,14 @@ pub(crate) enum Entry {
     Key(registry::Backup),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum BackupKind {
+    #[default]
+    All,
+    Folders,
+    Registry,
+}
+
 /// Both recovery views and their selections operate on this same filtered list.
 pub(crate) struct Visible<'a> {
     pub folders: Vec<&'a cleanup::Backup>,
@@ -380,6 +388,15 @@ impl<'a> Visible<'a> {
             registry,
             filtered: !q.is_empty(),
         }
+    }
+
+    pub(crate) fn restrict(&mut self, kind: BackupKind) {
+        match kind {
+            BackupKind::All => return,
+            BackupKind::Folders => self.registry.clear(),
+            BackupKind::Registry => self.folders.clear(),
+        }
+        self.filtered = true;
     }
 
     fn contains(&self, entry: &Entry) -> bool {
@@ -592,6 +609,7 @@ fn recovery_report(
 
 #[derive(Default)]
 pub(crate) struct Tools {
+    pub(crate) kind: BackupKind,
     disk: Option<Box<Disk>>,
     picker: Option<Box<ui::FilePicker>>,
     restore: Option<Box<cleanup::RestorePreview>>,
@@ -599,6 +617,15 @@ pub(crate) struct Tools {
     review: Option<Vec<Entry>>,
     requested: bool,
     summary: Option<Summary>,
+}
+
+impl Tools {
+    pub(crate) fn reset_filter(&mut self) {
+        self.kind = BackupKind::All;
+        self.selection.clear();
+        self.requested = false;
+        self.review = None;
+    }
 }
 
 #[cfg(test)]

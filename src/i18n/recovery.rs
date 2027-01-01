@@ -2,6 +2,19 @@ use super::Language;
 
 pub(super) fn message(key: &str, language: Language) -> Option<&'static str> {
     let labels = match key {
+        "All backups" => [
+            "Toutes les sauvegardes",
+            "كل النسخ الاحتياطية",
+            "Todas las copias",
+            "Alle Sicherungen",
+        ],
+        "Folders" => ["Dossiers", "المجلدات", "Carpetas", "Ordner"],
+        "Changing filters clears hidden selections." => [
+            "Changer les filtres désélectionne les éléments masqués.",
+            "يؤدي تغيير عوامل التصفية إلى إلغاء تحديد العناصر المخفية.",
+            "Cambiar los filtros desmarca los elementos ocultos.",
+            "Beim Filtern wird die Auswahl ausgeblendeter Einträge aufgehoben.",
+        ],
         "Recover a file" => [
             "Récupérer un fichier",
             "استعادة ملف",

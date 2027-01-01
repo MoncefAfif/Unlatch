@@ -25,6 +25,7 @@ impl Baseline {
 pub(crate) struct Summary {
     pub app: Option<String>,
     pub text: String,
+    private_text: Option<String>,
     redacted: bool,
 }
 
@@ -103,8 +104,19 @@ impl Summary {
                     .is_none_or(|name| crate::cleanup::app_folder(&e.app).to_lowercase() == *name)
             })
             .collect::<Vec<_>>();
+        self.append_history(&matching);
+    }
+
+    fn append_history(&mut self, matching: &[&Event]) {
+        let by_app = self.app.is_some();
+        Self::write_history(&mut self.text, matching, by_app, self.redacted);
+        if let Some(private) = &mut self.private_text {
+            Self::write_history(private, matching, by_app, false);
+        }
+    }
+
+    fn write_history(out: &mut String, matching: &[&Event], by_app: bool, redacted: bool) {
         let ok = matching.iter().filter(|e| e.success).count();
-        let out = &mut self.text;
         let _ = writeln!(
             out,
             "\nCleanup history · {} completed · {} failed",
@@ -115,7 +127,7 @@ impl Summary {
             out,
             "Retained local history, newest first (up to 200 actions across apps)."
         );
-        if self.app.is_some() {
+        if by_app {
             let _ = writeln!(
                 out,
                 "Matched by app name. Earlier installs can appear here."
@@ -128,9 +140,17 @@ impl Summary {
                 "\n[{}] {} · {} · {}\n{}",
                 utc(event.time),
                 result,
-                event.app,
-                event.action,
-                event.detail
+                if redacted { "[hidden]" } else { &event.app },
+                if redacted {
+                    redacted_action(&event.action)
+                } else {
+                    &event.action
+                },
+                if redacted {
+                    "[details hidden]"
+                } else {
+                    &event.detail
+                }
             );
         }
         let _ = writeln!(
@@ -142,6 +162,7 @@ impl Summary {
     fn new(app: Option<String>) -> Self {
         Self {
             app,
+            private_text: None,
             redacted: false,
             text: format!(
                 "Unlatch {} · Cleanup report\nGenerated {}\n",
@@ -166,19 +187,6 @@ impl Summary {
             .filter(|event| {
                 status.is_none_or(|ok| event.success == ok) && matches_history(event, query)
             })
-            .map(|e| {
-                if include_private {
-                    e.clone()
-                } else {
-                    Event {
-                        time: e.time,
-                        success: e.success,
-                        app: "[hidden]".into(),
-                        action: redacted_action(&e.action).into(),
-                        detail: "[details hidden]".into(),
-                    }
-                }
-            })
             .collect();
         let scope = match status {
             Some(true) => "Completed actions",
@@ -191,18 +199,38 @@ impl Summary {
             s.text
                 .push_str("Redacted export · app names, paths and details hidden\n");
         }
-        s.build(&visible);
+        s.append_history(&visible);
         s
+    }
+    fn displayed(&self) -> &str {
+        if self.redacted {
+            &self.text
+        } else {
+            self.private_text.as_deref().unwrap_or(&self.text)
+        }
     }
     fn scan(report: &Report, app: &App) -> Self {
         let mut s = Self::new(Some(report.app.name.clone()));
-        let out = &mut s.text;
+        s.redacted = true;
+        let plan = report.folder_plan(app.folder_mode, &app.prefs, &app.selected);
+        let mut private = s.text.clone();
+        let out = &mut private;
+        // Build the shareable report from known labels and counts. Never try
+        // to find and replace private strings inside arbitrary error messages.
+        s.text
+            .push_str("\nLatest leftover scan · app names, paths and details hidden\n");
         let _ = writeln!(out, "\n{} · Latest leftover scan", report.app.name);
         if let Some(b) = app
             .baseline
             .as_ref()
             .filter(|b| b.confirmed && b.app == report.app)
         {
+            let _ = writeln!(
+                s.text,
+                "Pre-uninstall Deep scan estimate · {} locations · {}",
+                b.locations,
+                human_bytes(b.bytes)
+            );
             let _ = writeln!(
                 out,
                 "Pre-uninstall Deep scan estimate · {} locations · {}\nThe leftover scan below checks a smaller set of locations.",
@@ -214,17 +242,37 @@ impl Summary {
             }
         }
         if let Some(reason) = &report.blocked {
+            s.text.push_str("Review only\n");
             let _ = writeln!(out, "Review only · {reason}");
         }
-        let _ = writeln!(
-            out,
-            "{} remaining folders · {} registry matches · {} warnings",
-            report.found.len(),
-            report.registry.len(),
-            report.warnings.len()
-        );
+        let mode = if app.folder_mode == crate::cleanup::FolderMode::KeepData {
+            "Keep my data"
+        } else {
+            "Whole folders"
+        };
+        for target in [&mut s.text, &mut *out] {
+            let _ = writeln!(
+                target,
+                "{} remaining folders · {} registry matches · {} warnings",
+                report.found.len(),
+                report.registry.len(),
+                report.warnings.len()
+            );
+            let _ = writeln!(
+                target,
+                "{mode} · selected {} of {} eligible · {} · {} with personal file hints",
+                plan.selected.len(),
+                plan.eligible,
+                human_bytes(plan.selected_bytes),
+                plan.personal
+            );
+            let _ = writeln!(
+                target,
+                "Eligible for recovery · {} · moving files frees no space",
+                human_bytes(plan.eligible_bytes)
+            );
+        }
         let locked = app.prefs.protected(&report.app);
-        let mut movable = 0_u64;
         for (f, eligible) in report.folder_rows(app.folder_mode) {
             let label = if locked || app.prefs.excludes_path(&f.path) {
                 "Protected by settings"
@@ -234,39 +282,41 @@ impl Summary {
                 "Kept · possible personal data"
             } else if !eligible {
                 "Parent kept · includes cache sizes"
+            } else if app.folder_mode == crate::cleanup::FolderMode::KeepData {
+                "Eligible cache"
+            } else if f.preview.personal_data() {
+                "Eligible whole folder · possible personal data"
             } else {
-                movable = movable.saturating_add(f.bytes);
-                if app.folder_mode == crate::cleanup::FolderMode::KeepData {
-                    "Eligible cache"
-                } else if f.preview.personal_data() {
-                    "Eligible whole folder · possible personal data"
-                } else {
-                    "Eligible whole folder"
-                }
+                "Eligible whole folder"
             };
+            let marker = if plan.selected.iter().any(|entry| std::ptr::eq(*entry, f)) {
+                "Selected · "
+            } else {
+                ""
+            };
+            let _ = writeln!(s.text, "{marker}{label} · {}", human_bytes(f.bytes));
             let _ = writeln!(
                 out,
-                "{label} · {} · {}",
+                "{marker}{label} · {} · {}",
                 human_bytes(f.bytes),
                 f.path.display()
             );
         }
-        let _ = writeln!(
-            out,
-            "Eligible for recovery · {} · moving files frees no space",
-            human_bytes(movable)
-        );
         for k in &report.registry {
             let label = if locked || app.prefs.excludes(&k.exclusion_key()) {
                 "Protected"
+            } else if report.blocked.is_some() {
+                "Review only"
             } else {
                 "Registry"
             };
+            let _ = writeln!(s.text, "Registry key · {label}");
             let _ = writeln!(out, "{label} · {}", k.path());
         }
         for w in &report.warnings {
             let _ = writeln!(out, "Warning · {w}");
         }
+        s.private_text = Some(private);
         s
     }
 }
@@ -377,6 +427,7 @@ impl App {
     }
     fn open_recovery(&mut self, ui: &Ui, filter: String) {
         self.page = Page::Recovery;
+        self.recovery_tools.reset_filter();
         self.recovery_query = if filter.is_empty() {
             String::new()
         } else {
@@ -386,8 +437,17 @@ impl App {
             self.refresh(ui.ctx());
         }
     }
-    pub(crate) fn summary_dialog(&mut self, ui: &mut Ui, limit: f32, s: &Summary) -> bool {
+    pub(crate) fn summary_dialog(&mut self, ui: &mut Ui, limit: f32, s: &mut Summary) -> bool {
         heading(ui, "Cleanup report", 21.);
+        if s.private_text.is_some() {
+            let mut detailed = !s.redacted;
+            if ui
+                .checkbox(&mut detailed, tr("Include names, paths and details"))
+                .changed()
+            {
+                s.redacted = !detailed;
+            }
+        }
         if s.redacted {
             note(
                 ui,
@@ -399,11 +459,13 @@ impl App {
                 "Contains local paths and app names. Review before sharing.",
             );
         }
+        let displayed = s.displayed();
         ScrollArea::vertical()
-            .max_height((limit - 70.).max(90.))
+            .id_salt(("cleanup-report", s.redacted))
+            .max_height((limit - 84.).max(68.))
             .show(ui, |ui| {
                 ui.add(
-                    egui::Label::new(egui::RichText::new(&s.text).monospace())
+                    egui::Label::new(egui::RichText::new(displayed).monospace())
                         .wrap()
                         .selectable(true),
                 );
@@ -412,7 +474,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             close = button(ui, "Close", false).clicked();
             if button(ui, "Copy report", false).clicked() {
-                ui.ctx().copy_text(s.text.clone());
+                ui.ctx().copy_text(displayed.to_owned());
             }
             if ui
                 .add_enabled(
@@ -425,7 +487,7 @@ impl App {
                     Ok(Some(path)) => {
                         self.start(
                             ui.ctx(),
-                            Job::Extra(extras::Action::SaveReport(path, s.text.clone())),
+                            Job::Extra(extras::Action::SaveReport(path, displayed.to_owned())),
                         );
                         close = true;
                     }
@@ -448,6 +510,57 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scan_report_keeps_private_fields_out_of_the_default_preview_and_export() {
+        let mut app = App::new(&egui::Context::default());
+        app.task = None;
+        let report = Report {
+            app: Program {
+                name: "Secret App".into(),
+                ..Default::default()
+            },
+            found: vec![crate::cleanup::sample_finding()],
+            registry: vec![crate::registry::example().item],
+            warnings: vec!["Private warning".into()],
+            blocked: Some("Private blocker".into()),
+        };
+        let mut summary = Summary::scan(&report, &app);
+        summary.build(&[Event {
+            app: "Secret App".into(),
+            time: 0,
+            success: false,
+            action: "Secret action".into(),
+            detail: "Private detail".into(),
+        }]);
+        let path = report.found[0].path.display().to_string();
+        let sensitive = [
+            "Secret App",
+            "Private warning",
+            "Private blocker",
+            "Private detail",
+            "Secret action",
+            "Alpine Studio",
+            path.as_str(),
+        ];
+        assert!(summary.displayed().contains("Other action"));
+        assert!(summary.displayed().contains("1 failed"));
+        assert!(summary.displayed().contains("Review only"));
+        assert!(
+            sensitive
+                .iter()
+                .all(|field| !summary.displayed().contains(field))
+        );
+        summary.redacted = false;
+        for field in sensitive {
+            assert!(summary.displayed().contains(field), "Missing {field}");
+        }
+        summary.redacted = true;
+        assert!(
+            sensitive
+                .iter()
+                .all(|field| !summary.displayed().contains(field))
+        );
+    }
     #[test]
     fn history_search_recognizes_translated_labels_and_paths_without_using_translated_data() {
         let event = Event {
@@ -566,7 +679,9 @@ fn eligible_cache_in_report() {
     );
     let summary = Summary::scan(&r, &app);
     assert!(
-        summary.text.contains("Eligible cache") && summary.text.contains(&want),
+        summary.text.contains("Eligible cache")
+            && !summary.text.contains(&want)
+            && summary.private_text.as_ref().unwrap().contains(&want),
         "Eligible child cache missing from report"
     );
 }

@@ -137,7 +137,43 @@ pub struct Report {
     pub blocked: Option<String>,
 }
 
+/// Totals reflect only items that can pass the current review. Nested caches
+/// and their parent are never candidates in the same mode.
+#[derive(Default)]
+pub(crate) struct FolderPlan<'a> {
+    pub eligible: usize,
+    pub eligible_bytes: u64,
+    pub selected: Vec<&'a Finding>,
+    pub selected_bytes: u64,
+    pub personal: usize,
+}
+
 impl Report {
+    pub(crate) fn folder_plan(
+        &self,
+        mode: cleanup::FolderMode,
+        prefs: &crate::preferences::Prefs,
+        checked: &[bool],
+    ) -> FolderPlan<'_> {
+        let mut plan = FolderPlan::default();
+        if self.blocked.is_some() || prefs.protected(&self.app) {
+            return plan;
+        }
+        for (i, (entry, eligible)) in self.folder_rows(mode).enumerate() {
+            if !eligible || prefs.excludes_path(&entry.path) {
+                continue;
+            }
+            plan.eligible += 1;
+            plan.eligible_bytes = plan.eligible_bytes.saturating_add(entry.bytes);
+            if checked.get(i) == Some(&true) {
+                plan.selected.push(entry);
+                plan.selected_bytes = plan.selected_bytes.saturating_add(entry.bytes);
+                plan.personal += usize::from(entry.preview.personal_data());
+            }
+        }
+        plan
+    }
+
     /// Keep the parent visible for its paths and personal file hints. Never
     /// offer a parent and one of its children in the same move.
     pub(crate) fn folder_rows(
@@ -556,6 +592,49 @@ fn after_uninstall(app: Program, status: inventory::LaunchStatus) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_totals_count_only_movable_selections_without_double_counting_caches() {
+        use crate::cleanup::FolderMode::{KeepData, Whole};
+        let mut parent = crate::cleanup::sample_finding();
+        let parent_bytes = parent.bytes;
+        let mut cache = parent.clone();
+        cache.path.push("Cache");
+        cache.preview = Default::default();
+        cache.bytes = 42;
+        let mut personal = parent.clone();
+        personal.path.push("Data");
+        parent.caches = vec![cache, personal];
+        let mut r = Report {
+            app: Program::default(),
+            found: vec![parent],
+            registry: vec![],
+            warnings: vec![],
+            blocked: None,
+        };
+        let mut prefs = crate::preferences::Prefs::default();
+        let all = [true; 3];
+        let p = r.folder_plan(KeepData, &prefs, &all);
+        assert_eq!(
+            (p.eligible, p.eligible_bytes, p.selected_bytes, p.personal),
+            (1, 42, 42, 0)
+        );
+        assert_eq!(r.folder_plan(KeepData, &prefs, &[true]).selected_bytes, 0);
+        let p = r.folder_plan(Whole, &prefs, &all);
+        assert_eq!(
+            (p.eligible, p.eligible_bytes, p.selected_bytes, p.personal),
+            (1, parent_bytes, parent_bytes, 1)
+        );
+        r.blocked = Some("Review only".into());
+        assert!(r.folder_plan(Whole, &prefs, &all).selected.is_empty());
+        r.blocked = None;
+        prefs
+            .protect_path(r.found[0].caches[0].path.to_str().unwrap())
+            .unwrap();
+        for mode in [KeepData, Whole] {
+            let p = r.folder_plan(mode, &prefs, &all);
+            assert_eq!((p.eligible, p.selected_bytes), (0, 0));
+        }
+    }
 
     fn program(name: &str, kb: u64, personal: bool) -> Program {
         Program {

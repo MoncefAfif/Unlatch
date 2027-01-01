@@ -23,32 +23,23 @@ struct Report<'a> {
     registry: &'static str,
     subscriptions: usize,
     apps: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filtered_out: Option<usize>,
     events: Vec<Event<'a>>,
 }
 
 impl<'a> Report<'a> {
-    fn from_rows(rows: &'a VecDeque<(u64, String)>, coverage: Coverage, names: bool) -> Self {
-        let events = rows
+    fn from_rows(
+        rows: &'a VecDeque<(u64, String)>,
+        coverage: Coverage,
+        names: bool,
+        filter: &Filter,
+    ) -> Self {
+        let events: Vec<_> = rows
             .iter()
+            .filter(|(_, line)| filter.includes(line))
             .map(|(elapsed_s, line)| {
-                let after_gap = line.starts_with("After gap · ");
-                let text = line.strip_prefix("After gap · ").unwrap_or(line);
-                let kind = [
-                    "Created",
-                    "Removed",
-                    "Modified",
-                    "Renamed from",
-                    "Renamed to",
-                    "Changed",
-                    "Added",
-                    "Registry activity",
-                ]
-                .into_iter()
-                .find(|kind| {
-                    text.strip_prefix(kind)
-                        .is_some_and(|suffix| suffix.starts_with("   "))
-                })
-                .unwrap_or("Status");
+                let (kind, after_gap) = event_kind(line);
                 Event {
                     elapsed_s: *elapsed_s,
                     kind,
@@ -65,6 +56,7 @@ impl<'a> Report<'a> {
             registry: coverage.registry.label(),
             subscriptions: coverage.subscriptions,
             apps: coverage.apps.label(),
+            filtered_out: filter.active().then_some(rows.len() - events.len()),
             events,
         }
     }
@@ -73,9 +65,9 @@ impl<'a> Report<'a> {
             return serde_json::to_string_pretty(self).map_err(|e| e.to_string());
         }
         let mut csv = String::from(
-            "\u{feff}names_redacted,missed_or_partial_readings,dropped_events,folder,registry,subscriptions,apps,elapsed_s,kind,after_gap,details\r\n",
+            "\u{feff}names_redacted,missed_or_partial_readings,dropped_events,folder,registry,subscriptions,apps,",
         );
-        let prefix = format!(
+        let mut prefix = format!(
             "{},{},{},{},{},{},{}",
             self.names_redacted,
             self.missed_or_partial_readings,
@@ -85,6 +77,11 @@ impl<'a> Report<'a> {
             self.subscriptions,
             self.apps
         );
+        if let Some(count) = self.filtered_out {
+            csv.push_str("filtered_out,");
+            write!(prefix, ",{count}").unwrap();
+        }
+        csv.push_str("elapsed_s,kind,after_gap,details\r\n");
         if self.events.is_empty() {
             write!(csv, "{prefix},,,,\r\n").unwrap();
         }
@@ -113,7 +110,8 @@ impl Session {
             .coverage
             .lock()
             .map_err(|_| "Recording summary unavailable.")?;
-        let report = Report::from_rows(&rows, coverage, names);
+        let filter = Filter::new(self.scope, &self.filter);
+        let report = Report::from_rows(&rows, coverage, names, &filter);
         Ok(Preview::new(format, names, true, report.render(format)?))
     }
 }
@@ -134,17 +132,19 @@ mod tests {
             (7, "After gap · Added   Private".to_owned()),
             (9, "=Private,\"data\"".to_owned()),
         ]);
-        let report = Report::from_rows(&rows, coverage, false);
+        let all = Filter::new(Scope::All, "");
+        let report = Report::from_rows(&rows, coverage, false, &all);
         for format in [Format::Csv, Format::Json] {
             let redacted = report.render(format).unwrap();
             assert!(!redacted.contains("Private"));
-            let with_names = Report::from_rows(&rows, coverage, true)
+            assert!(!redacted.contains("filtered_out"));
+            let with_names = Report::from_rows(&rows, coverage, true, &all)
                 .render(format)
                 .unwrap();
             assert!(with_names.contains("Private"));
         }
         assert!(
-            Report::from_rows(&rows, coverage, true)
+            Report::from_rows(&rows, coverage, true, &all)
                 .render(Format::Csv)
                 .unwrap()
                 .contains("\"'=Private,\"\"data\"\"\"")
@@ -157,10 +157,60 @@ mod tests {
         assert_eq!(data["events"][1]["kind"], "Added");
         assert_eq!(data["events"][1]["after_gap"], true);
         assert!(data["events"][1].get("details").is_none());
-        let empty = Report::from_rows(&VecDeque::new(), coverage, false)
+        let empty = Report::from_rows(&VecDeque::new(), coverage, false, &all)
             .render(Format::Csv)
             .unwrap();
         assert!(empty.contains("true,2,17,"));
+    }
+
+    #[test]
+    fn filtered_timeline_preserves_coverage_without_revealing_hidden_events_or_query() {
+        let coverage = Coverage {
+            gaps: 2,
+            dropped: 3,
+            folder: Source::Incomplete,
+            ..Default::default()
+        };
+        let rows = VecDeque::from([
+            (0, "Watching folder and descendants".to_owned()),
+            (1, r"Created   Demo Folder\Private.txt".to_owned()),
+            (2, r"After gap · Added   Demo Folder\Private.txt".to_owned()),
+            (3, "After gap · Added   Hidden".to_owned()),
+        ]);
+        let search = Filter::new(Scope::AfterGap, r#""DEMO Folder/" private"#);
+        for names in [true, false] {
+            let report = Report::from_rows(&rows, coverage, names, &search);
+            assert_eq!(report.filtered_out, Some(3));
+            assert_eq!(report.events.len(), 1);
+            assert!(report.events[0].after_gap);
+            assert_eq!(report.events[0].elapsed_s, 2);
+            for format in [Format::Csv, Format::Json] {
+                let text = report.render(format).unwrap();
+                assert!(text.contains("filtered_out") && text.contains("Incomplete"));
+                assert_eq!(text.contains("Private.txt"), names);
+                assert!(
+                    !text.contains("DEMO") && !text.contains("Hidden") && !text.contains("Created")
+                );
+            }
+        }
+        let empty = Report::from_rows(&rows, coverage, true, &Filter::new(Scope::All, "no-match"));
+        assert!(empty.events.is_empty());
+        let csv = empty.render(Format::Csv).unwrap();
+        assert_eq!(csv.lines().count(), 2);
+        assert!(csv.contains("false,2,3,Incomplete,Starting,0,Starting,4,,,,"));
+        assert!(!csv.contains("no-match"));
+    }
+
+    #[test]
+    fn event_filter_matches_localized_actions_but_never_classifies_words_inside_a_filename() {
+        crate::i18n::select(crate::i18n::Language::French);
+        let query = Filter::new(Scope::Changes, "créé ÉDITEUR");
+        assert!(query.includes("Created   Éditeur"));
+        assert!(!query.includes("Status   Created   Éditeur"));
+        let status = Filter::new(Scope::Status, "");
+        assert!(status.includes("Watching folder and descendants"));
+        assert!(!status.includes("Removed   Status"));
+        crate::i18n::select(crate::i18n::Language::English);
     }
 
     #[test]

@@ -78,9 +78,8 @@ impl App {
         let mut target = None;
         let mut details = None;
         let mut all_matches = false;
-        let (enter, up, down) = ctx.input_mut(|i| {
+        let (up, down) = ctx.input_mut(|i| {
             (
-                i.consume_key(Modifiers::NONE, Key::Enter),
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
             )
@@ -94,6 +93,10 @@ impl App {
                 if up || down {
                     ui.memory_mut(|m| m.request_focus(search_id));
                 }
+                // Tab can focus a different result or the Close button.
+                // Only translate Enter to a list selection in the search box.
+                let enter = ui.memory(|m| m.has_focus(search_id))
+                    && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
                 let field = ui.add(
                     TextEdit::singleline(&mut self.nav.query)
                         .id(search_id)
@@ -162,7 +165,11 @@ impl App {
                                 )
                             };
                             let selected = *cursor == index;
-                            let response = ui.selectable_label(selected, label);
+                            let response =
+                                ui.selectable_label(selected && field.has_focus(), label);
+                            if response.has_focus() {
+                                *cursor = index;
+                            }
                             if selected && (field.changed() || up || down) {
                                 response.scroll_to_me(None);
                             }
@@ -190,8 +197,9 @@ impl App {
                     self.nav.open = false;
                 }
             });
-        if resp.should_close() {
+        if resp.should_close() || !self.nav.open {
             self.nav.open = false;
+            return;
         }
         if all_matches {
             self.catalog.show_matches(&self.nav.query);

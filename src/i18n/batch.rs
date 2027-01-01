@@ -3,6 +3,11 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "Eligible size" => ["Tamaño apto","Verschiebbare Größe","Taille admissible","الحجم المؤهل"],
+        "Selected folders with personal file hints" => ["Carpetas seleccionadas con indicios de archivos personales","Ausgewählte Ordner mit Hinweisen auf persönliche Dateien","Dossiers sélectionnés pouvant contenir des fichiers personnels","مجلدات محددة قد تحتوي على ملفات شخصية"],
+        "Search exclusions" => ["Buscar exclusiones","Ausnahmen suchen","Rechercher des exclusions","البحث في الاستثناءات"],
+        "Remove protection for this path?" => ["¿Quitar la protección de esta ruta?","Schutz für diesen Pfad entfernen?","Retirer la protection de ce chemin ?","هل تريد إزالة الحماية عن هذا المسار؟"],
+        "Unlock an app before protecting another." => ["Desbloquea una aplicación antes de proteger otra.","Eine App entsperren, bevor eine weitere geschützt wird.","Déverrouillez une application avant d’en protéger une autre.","ألغ قفل تطبيق قبل حماية تطبيق آخر."],
         "Could not forget batch results." => ["No se pudieron borrar los resultados del lote.", "Stapelergebnisse konnten nicht gelöscht werden.", "Impossible d’effacer les résultats du lot.", "تعذر مسح نتائج الدفعة."],
         "Retry saving results" => ["Volver a guardar los resultados", "Ergebnisse erneut speichern", "Réessayer d’enregistrer les résultats", "إعادة محاولة حفظ النتائج"],
         "Search by app, publisher or ID" => ["Buscar por aplicación, editor o ID", "Nach App, Herausgeber oder ID suchen", "Rechercher par application, éditeur ou ID", "البحث بالتطبيق أو الناشر أو المعرّف"],

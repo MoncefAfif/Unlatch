@@ -199,7 +199,7 @@ impl App {
                         ui.separator();
                         let protected = self.prefs.excludes_path(&entry.path)
                             || self.prefs.protected(&report.app);
-                        if protected || !eligible {
+                        if protected || !eligible || report.blocked.is_some() {
                             self.selected[i] = false;
                         }
                         ui.horizontal(|ui| {
@@ -248,12 +248,26 @@ impl App {
                     if !rows.iter().any(|(_, eligible)| *eligible) {
                         return;
                     }
-                    let n = self.selected.iter().filter(|v| **v).count();
+                    let plan = report.folder_plan(self.folder_mode, &self.prefs, &self.selected);
+                    let n = plan.selected.len();
                     ui.add_space(4.);
-                    ui.add_enabled_ui(n > 0 && report.blocked.is_none(), |ui| {
-                        if button(ui, &format!("Move to recovery ({n})"), true).clicked() {
-                            self.dialog = Some(Dialog::Move);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!("{}  ·  {n} / {}  ·  {}", tr("Selected"), plan.eligible, human_bytes(plan.selected_bytes)));
+                        note(ui, format!("{}  ·  {}", tr("Eligible size"), human_bytes(plan.eligible_bytes)));
+                        if n > 0 && ui.small_button(tr("Clear selection")).clicked() {
+                            self.selected.fill(false);
                         }
+                    });
+                    if plan.personal > 0 {
+                        ui.colored_label(danger(), format!("{}  ·  {}", tr("Selected folders with personal file hints"),plan.personal));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled_ui(n > 0 && self.selected.iter().any(|v| *v), |ui| {
+                            if button(ui, &format!("Move to recovery ({n})"), true).clicked() {
+                                self.dialog = Some(Dialog::Move);
+                            }
+                        });
+                        note(ui, "Moving folders into Recovery does not free disk space.");
                     });
                 }
             });
@@ -444,197 +458,215 @@ impl App {
     }
 
     pub(super) fn recovery(&mut self, ui: &mut Ui, focus: bool) {
+        use crate::recovery_tools::{BackupKind, Visible};
+
         let bar = row_rect(ui, 42.);
-        search_input(
+        let previous = self.recovery_tools.kind;
+        let mut changed = search_input(
             ui,
-            inset(bar, 0., bar.width() - 160.),
+            if previous == BackupKind::Registry {
+                bar
+            } else {
+                inset(bar, 0., bar.width() - 160.)
+            },
             &mut self.recovery_query,
             "Search by app or path",
             focus,
-        );
-        let rect = inset(bar, bar.width() - 146., 146.);
-        let r = press(ui, rect, "folder order").on_hover_text(tr("Toggle folder sort order"));
-        outlined(ui.painter(), rect, r.hovered() || r.has_focus());
-        ui.painter().text(
-            rect.center() - vec2(9., 0.),
-            Align2::CENTER_CENTER,
-            if self.largest_first {
-                tr("Largest first")
-            } else {
-                tr("Newest first")
-            },
-            bold(14.),
-            ink(),
-        );
-        icon(
-            ui.painter(),
-            rect.right_center() - vec2(20., 0.),
-            "\u{e8cb}",
-            14.,
-            accent(),
-        );
-        if r.clicked() {
-            self.largest_first = !self.largest_first;
-        }
-        ui.add_space(10.);
-        ScrollArea::vertical()
-            .id_salt("recovery list")
-            .show(ui, |ui| self.recovery_list(ui));
-    }
-    fn recovery_list(&mut self, ui: &mut Ui) {
-        let width = ui.available_width();
-        self.backup_integrity(ui);
-        let items = &self.recovery_items;
-        let visible =
-            crate::recovery_tools::Visible::new(items, &self.recovery_query, self.largest_first);
-        self.recovery_tools
-            .groups(ui, items, &visible, self.prefs.reminder_days);
-        let crate::recovery_tools::Visible {
-            folders,
-            registry,
-            filtered,
-        } = visible;
-        let bytes = folders.iter().fold(0u64, |n, f| n.saturating_add(f.bytes));
-        ui.horizontal_wrapped(|ui| {
-            heading(
-                ui,
-                format!("Quarantined folders  ·  {}", folders.len()),
-                19.,
-            );
-            if bytes > 0 {
-                note(ui, human_bytes(bytes));
-            }
-            if (!items.folders.is_empty() || items.folder_warning)
-                && !cfg!(feature = "preview")
-                && button(ui, "Open storage", false).clicked()
-                && let Err(e) = crate::cleanup::show_storage()
-            {
-                self.dialog = Some(Dialog::Error(e));
-            }
-        });
-        if !items.warnings.is_empty() {
-            card().fill(warning_fill()).show(ui, |ui| {
-                ui.set_width(width - 42.);
-                heading(ui, "Some backups need attention", 16.);
-                note(
-                    ui,
-                    "Backups that failed checks are excluded. They may still take up space.",
-                );
-                for warning in &items.warnings {
-                    ui.add(
-                        Label::new(RichText::new(tr(warning)).color(danger()))
-                            .wrap()
-                            .selectable(true),
-                    );
-                }
-            });
-        }
-        if folders.is_empty() {
-            note(
-                ui,
-                if filtered {
-                    "No folders match this search."
-                } else if items.warnings.is_empty() {
-                    "Folders you move after a scan will appear here."
+        )
+        .changed();
+        if previous != BackupKind::Registry {
+            let rect = inset(bar, bar.width() - 146., 146.);
+            let r = press(ui, rect, "folder order").on_hover_text(tr("Toggle folder sort order"));
+            outlined(ui.painter(), rect, r.hovered() || r.has_focus());
+            ui.painter().text(
+                rect.center() - vec2(9., 0.),
+                Align2::CENTER_CENTER,
+                if self.largest_first {
+                    tr("Largest first")
                 } else {
-                    "No folders passed the current checks."
+                    tr("Newest first")
                 },
+                bold(14.),
+                ink(),
             );
+            icon(
+                ui.painter(),
+                rect.right_center() - vec2(20., 0.),
+                "\u{e8cb}",
+                14.,
+                accent(),
+            );
+            if r.clicked() {
+                self.largest_first = !self.largest_first;
+                changed = true;
+            }
+        }
+        let items = &self.recovery_items;
+        let mut visible = Visible::new(items, &self.recovery_query, self.largest_first);
+        self.recovery_tools.backup_filters(ui, &mut visible);
+        let kind = self.recovery_tools.kind;
+        let mut scroll = ScrollArea::vertical().id_salt("recovery list");
+        if changed || kind != previous {
+            scroll = scroll.vertical_scroll_offset(0.);
         }
         let mut preview = None;
-        for backup in folders {
-            card().show(ui, |ui| {
-                ui.set_width(width - 42.);
-                raw_heading(ui, &backup.app, 17.);
-                ui.add(
-                    Label::new(backup.original.display().to_string())
-                        .wrap()
-                        .selectable(true),
-                );
-                note(
-                    ui,
-                    format!(
-                        "{}    ·    {}    ·    Moved {}",
-                        human_bytes(backup.bytes),
-                        crate::recovery_tools::integrity_label(backup, items.content_checked),
-                        age(backup.created)
-                    ),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if button(ui, "Restore folder", false)
-                        .on_hover_text(tr(
-                            "Preview files and check the destination before restoring.",
-                        ))
-                        .clicked()
-                    {
-                        preview = Some(crate::recovery_tools::Action::Preview(Box::new(
-                            backup.clone(),
-                        )));
-                    }
-                    if backup.has_checksum() && button(ui, "Recover a file", false).clicked() {
-                        preview = Some(crate::recovery_tools::Action::BrowseFiles(Box::new(
-                            backup.clone(),
-                        )));
-                    }
-                    if self.prefs.excludes_path(&backup.original) {
-                        note(ui, "Protected by your settings");
-                    } else if danger_button(ui, "Delete permanently", false).clicked() {
-                        self.acknowledged = false;
-                        self.dialog = Some(Dialog::Purge(backup.clone()));
+        scroll.show(ui, |ui| {
+            let width = ui.available_width();
+            if Self::backup_integrity(ui, items) {
+                preview = Some(crate::recovery_tools::Action::Verify);
+            }
+            self.recovery_tools
+                .groups(ui, items, &visible, self.prefs.reminder_days);
+            let crate::recovery_tools::Visible {
+                folders,
+                registry,
+                filtered,
+            } = visible;
+            if !items.warnings.is_empty() {
+                card().fill(warning_fill()).show(ui, |ui| {
+                    ui.set_width(width - 42.);
+                    heading(ui, "Some backups need attention", 16.);
+                    note(
+                        ui,
+                        "Backups that failed checks are excluded. They may still take up space.",
+                    );
+                    for warning in &items.warnings {
+                        ui.add(
+                            Label::new(RichText::new(tr(warning)).color(danger()))
+                                .wrap()
+                                .selectable(true),
+                        );
                     }
                 });
-            });
-        }
-        ui.add_space(10.);
-        ui.horizontal_wrapped(|ui| {
-            heading(ui, format!("Registry backups  ·  {}", registry.len()), 19.);
-            if (!items.registry.is_empty() || items.registry_warning)
-                && !cfg!(feature = "preview")
-                && button(ui, "Open registry backups", false).clicked()
-                && let Err(e) = crate::registry::show_storage()
-            {
-                self.dialog = Some(Dialog::Error(e));
             }
-        });
-        note(
-            ui,
-            "Encrypted for this Windows account. Restoring a key keeps the backup and never replaces an existing key.",
-        );
-        if registry.is_empty() && filtered {
-            note(ui, "No registry backups match this search.");
-        }
-        for backup in registry {
-            card().show(ui, |ui| {
-                ui.set_width(width - 42.);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(width - 205.);
+            if kind != BackupKind::Registry {
+                let bytes = folders.iter().fold(0u64, |n, f| n.saturating_add(f.bytes));
+                ui.horizontal_wrapped(|ui| {
+                    heading(
+                        ui,
+                        format!("Quarantined folders  ·  {}", folders.len()),
+                        19.,
+                    );
+                    if bytes > 0 {
+                        note(ui, human_bytes(bytes));
+                    }
+                    if (!items.folders.is_empty() || items.folder_warning)
+                        && !cfg!(feature = "preview")
+                        && button(ui, "Open storage", false).clicked()
+                        && let Err(e) = crate::cleanup::show_storage()
+                    {
+                        self.dialog = Some(Dialog::Error(e));
+                    }
+                });
+                if folders.is_empty() {
+                    note(
+                        ui,
+                        if filtered {
+                            "No folders match this search."
+                        } else if items.warnings.is_empty() {
+                            "Folders you move after a scan will appear here."
+                        } else {
+                            "No folders passed the current checks."
+                        },
+                    );
+                }
+                for backup in folders {
+                    card().show(ui, |ui| {
+                        ui.set_width(width - 42.);
+                        raw_heading(ui, &backup.app, 17.);
                         ui.add(
-                            Label::new(RichText::new(backup.item.path()).font(bold(15.)))
+                            Label::new(backup.original.display().to_string())
                                 .wrap()
                                 .selectable(true),
                         );
                         note(
                             ui,
                             format!(
-                                "{}    ·    Saved {}",
-                                backup.item.summary(),
+                                "{}    ·    {}    ·    Moved {}",
+                                human_bytes(backup.bytes),
+                                crate::recovery_tools::integrity_label(backup, items.content_checked),
                                 age(backup.created)
                             ),
                         );
+                        ui.horizontal_wrapped(|ui| {
+                            if button(ui, "Restore folder", false)
+                                .on_hover_text(tr(
+                                    "Preview files and check the destination before restoring.",
+                                ))
+                                .clicked()
+                            {
+                                preview = Some(crate::recovery_tools::Action::Preview(Box::new(
+                                    backup.clone(),
+                                )));
+                            }
+                            if backup.has_checksum() && button(ui, "Recover a file", false).clicked() {
+                                preview = Some(crate::recovery_tools::Action::BrowseFiles(Box::new(
+                                    backup.clone(),
+                                )));
+                            }
+                            if self.prefs.excludes_path(&backup.original) {
+                                note(ui, "Protected by your settings");
+                            } else if danger_button(ui, "Delete permanently", false).clicked() {
+                                self.acknowledged = false;
+                                self.dialog = Some(Dialog::Purge(backup.clone()));
+                            }
+                        });
                     });
-                    if button(ui, "Restore key", false).clicked() {
-                        self.dialog = Some(Dialog::RestoreKey(backup.clone()));
+                }
+            }
+            if kind != BackupKind::Folders {
+                ui.add_space(10.);
+                ui.horizontal_wrapped(|ui| {
+                    heading(ui, format!("Registry backups  ·  {}", registry.len()), 19.);
+                    if (!items.registry.is_empty() || items.registry_warning)
+                        && !cfg!(feature = "preview")
+                        && button(ui, "Open registry backups", false).clicked()
+                        && let Err(e) = crate::registry::show_storage()
+                    {
+                        self.dialog = Some(Dialog::Error(e));
                     }
                 });
-            });
-        }
+                note(
+                    ui,
+                    "Encrypted for this Windows account. Restoring a key keeps the backup and never replaces an existing key.",
+                );
+                if registry.is_empty() && filtered {
+                    note(ui, "No registry backups match this search.");
+                }
+                for backup in registry {
+                    card().show(ui, |ui| {
+                        ui.set_width(width - 42.);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(width - 205.);
+                                ui.add(
+                                    Label::new(RichText::new(backup.item.path()).font(bold(15.)))
+                                        .wrap()
+                                        .selectable(true),
+                                );
+                                note(
+                                    ui,
+                                    format!(
+                                        "{}    ·    Saved {}",
+                                        backup.item.summary(),
+                                        age(backup.created)
+                                    ),
+                                );
+                            });
+                            if button(ui, "Restore key", false).clicked() {
+                                self.dialog = Some(Dialog::RestoreKey(backup.clone()));
+                            }
+                        });
+                    });
+                }
+            }
+        });
         if let Some(action) = preview {
             self.start(ui.ctx(), Job::RecoveryTool(action));
         }
     }
     pub(super) fn dialogs(&mut self, ctx: &Context) {
-        let Some(dialog) = self.dialog.take() else {
+        let Some(mut dialog) = self.dialog.take() else {
             return;
         };
         let mut dismiss = false;
@@ -642,7 +674,7 @@ impl App {
             .frame(card().inner_margin(24))
             .backdrop_color(Color32::from_black_alpha(95))
             .show(ctx, |ui| {
-                dismiss = self.draw_dialog(ui, &dialog);
+                dismiss = self.draw_dialog(ui, &mut dialog);
             });
         if !dismiss && !modal.should_close() {
             self.dialog = Some(dialog);
@@ -656,11 +688,12 @@ impl App {
         }
     }
 
-    fn draw_dialog(&mut self, ui: &mut Ui, dialog: &Dialog) -> bool {
+    fn draw_dialog(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let mut dismiss = false;
         let ctx = &ui.ctx().clone();
         ui.set_width(470.);
         let limit = (ctx.screen_rect().height() - 250.).clamp(150., 420.);
+        let uninstall = matches!(dialog, Dialog::Uninstall(_));
         match dialog {
             Dialog::ChooseScan(apps) => {
                 heading(ui, "Leftover scan", 21.);
@@ -735,7 +768,7 @@ impl App {
                 ScrollArea::vertical()
                     .max_height((limit - 46.).max(115.))
                     .show(ui, |ui| {
-                        ui.monospace(body);
+                        ui.monospace(body.as_str());
                         for (title, field) in
                             ["Steps to reproduce", "Expected result", "Actual result"]
                                 .into_iter()
@@ -764,7 +797,6 @@ impl App {
             }
             Dialog::Details(app) | Dialog::Uninstall(app) => {
                 let protected = self.prefs.protected(app);
-                let uninstall = matches!(&dialog, Dialog::Uninstall(_));
                 let cmd = inventory::preview(app);
                 heading(
                     ui,
@@ -939,17 +971,18 @@ impl App {
                     && report.blocked.is_none()
                 {
                     let app = report.app.clone();
-                    let selected: Vec<_> = report
-                        .folder_rows(self.folder_mode)
-                        .zip(&self.selected)
-                        .filter(|((f, eligible), v)| {
-                            **v && *eligible && !self.prefs.excludes_path(&f.path)
-                        })
-                        .map(|((f, _), _)| f.clone())
-                        .collect();
-                    if selected.is_empty() || self.prefs.protected(&app) {
+                    let plan = report.folder_plan(self.folder_mode, &self.prefs, &self.selected);
+                    if plan.selected.is_empty()
+                        || plan.selected.len() != self.selected.iter().filter(|&&v| v).count()
+                    {
                         return true;
                     }
+                    ui.strong(format!(
+                        "{}  ·  {}  ·  {}",
+                        tr("Selected"),
+                        plan.selected.len(),
+                        human_bytes(plan.selected_bytes)
+                    ));
                     if self.folder_mode == FolderMode::KeepData {
                         note(
                             ui,
@@ -959,10 +992,13 @@ impl App {
                         ui.colored_label(danger(), tr("Whole folders can include saves, profiles and settings. Check each path."));
                     }
                     ScrollArea::vertical()
-                        .max_height((limit - 64.).max(68.))
+                        .max_height((limit - 90.).max(54.))
                         .show(ui, |ui| {
-                            for entry in &selected {
+                            for entry in &plan.selected {
                                 ui.add(Label::new(entry.path.display().to_string()).wrap());
+                                if entry.preview.personal_data() {
+                                    ui.colored_label(danger(), tr("Possible personal data"));
+                                }
                                 note(
                                     ui,
                                     format!("{} · {}", tr(&entry.reason), human_bytes(entry.bytes)),
@@ -970,15 +1006,19 @@ impl App {
                             }
                         });
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        if button(ui, "Cancel", false).clicked() {
-                            dismiss = true;
-                        }
-                        if button(ui, "Move to recovery", true).clicked() {
-                            dismiss = true;
-                            self.start(ctx, Job::Move(app, selected, self.folder_mode));
-                        }
-                    });
+                    let submit = ui
+                        .horizontal(|ui| {
+                            if button(ui, "Cancel", false).clicked() {
+                                dismiss = true;
+                            }
+                            button(ui, "Move to recovery", true).clicked()
+                        })
+                        .inner;
+                    if submit {
+                        dismiss = true;
+                        let selected = plan.selected.into_iter().cloned().collect();
+                        self.start(ctx, Job::Move(app, selected, self.folder_mode));
+                    }
                 } else {
                     dismiss = true;
                 }

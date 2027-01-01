@@ -281,13 +281,13 @@ impl App {
         .inner
     }
 
-    pub(crate) fn monitor_page(&mut self, ui: &mut Ui) {
+    pub(crate) fn monitor_page(&mut self, ui: &mut Ui, focus: bool) {
         #[cfg(all(feature = "preview", not(test)))]
         if !self.extras.loaded {
             self.extras.accept_snapshot(Some(monitor::sample()));
         }
         ScrollArea::vertical().id_salt("snapshot").show(ui,|ui|{
-            if let Some(result)=self.live.show(ui) {
+            if let Some(result)=self.live.show(ui, focus) {
                 self.dialog=Some(match result {Ok(p)=>Dialog::ExportComparison(p),Err(e)=>Dialog::Error(e)});
             }
             ui.add_space(8.);
