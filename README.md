@@ -7,10 +7,12 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.12.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.12.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f/detection)
+[![VirusTotal for v0.12.0 (1/68 flagged)](https://img.shields.io/badge/VirusTotal-v0.12.0%201%2F68%20flagged-B45309?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f/detection)
 
-> [!NOTE]
-> The VirusTotal scan is pending. No verdict is available yet.
+> [!WARNING]
+> On 2027-01-01 UTC, **1 of 68 reporting engines** flagged this file (1 malicious, 0 suspicious).
+>
+> Engines reporting a finding include `Microsoft`. Keep any antivirus block in place and review the linked report.
 
 <details>
 <summary>Verify the v0.12.0 download in PowerShell</summary>
