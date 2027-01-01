@@ -287,7 +287,7 @@ impl App {
             self.extras.accept_snapshot(Some(monitor::sample()));
         }
         ScrollArea::vertical().id_salt("snapshot").show(ui,|ui|{
-            if let Some(result)=self.live.show(ui, focus) {
+            if let Some(result)=self.live.show(ui, focus, &self.catalog.apps) {
                 self.dialog=Some(match result {Ok(p)=>Dialog::ExportComparison(p),Err(e)=>Dialog::Error(e)});
             }
             ui.add_space(8.);
@@ -405,6 +405,7 @@ impl App {
                 ui.set_width(ui.available_width()-2.);
                 heading(ui,"Appearance",18.);
                 changed|=preferences(ui,&mut self.prefs.theme,&mut self.prefs.language);
+                self.library.controls(ui);
                 if self.prefs.portable{note(ui,"Theme and language follow this portable copy.")}
                 else{
                     ui.horizontal_wrapped(|ui|{

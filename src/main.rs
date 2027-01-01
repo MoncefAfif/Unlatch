@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod advice;
 mod cleanup;
 mod cli;
 mod deep;
@@ -13,6 +14,7 @@ mod i18n;
 mod icon_cache;
 mod icons;
 mod inventory;
+mod library;
 mod live;
 #[cfg(test)]
 mod metrics;
@@ -82,6 +84,7 @@ enum Dialog {
     ClearHistory,
     RestoreGroup,
     Batch,
+    BatchPlan(Box<workflow::QueuePlan>),
     BatchResults,
     Diagnostic(String),
     Summary(guide::Summary),
@@ -112,6 +115,8 @@ struct Task {
 struct App {
     page: Page,
     deep: deep::Deep,
+    space: deep::space::Analyzer,
+    library: library::Library,
     baseline: Option<guide::Baseline>,
     discovery: discovery::Discovery,
     live: live::Session,
@@ -159,6 +164,8 @@ impl App {
             logo,
             page: Page::default(),
             deep: Default::default(),
+            space: Default::default(),
+            library: Default::default(),
             baseline: None,
             discovery: Default::default(),
             live: Default::default(),
@@ -209,12 +216,15 @@ impl App {
             app.set_apps(ctx, samples);
             app.recovery_items.folders.push(cleanup::sample_backup());
             app.recovery_items.registry.push(registry::example());
+            app.recovery_items.folders[0].session = Some(1);
+            app.recovery_items.registry[0].session = Some(1);
             app.history = preview::history();
         }
         if !cfg!(feature = "preview") {
             app.start(ctx, Job::Refresh);
             if !cfg!(test) {
                 app.load_workspace();
+                app.library.load();
             }
         }
         app
@@ -265,9 +275,11 @@ impl App {
         let label = job.label();
         self.extras.last_operation = label;
         self.extras.auxiliary = matches!(job, Job::Extra(_));
+        let cleanup_session = self.recovery_tools.session_for(&job);
         let (tx, result) = mpsc::channel();
         let repaint = ctx.clone();
         thread::spawn(move || {
+            crate::recovery_tools::set_session(cleanup_session);
             let outcome = std::panic::catch_unwind(|| job.run(&stop)).unwrap_or_else(|_| {
                 Err(
                     "The background operation stopped unexpectedly. Refresh to check its status."
@@ -290,6 +302,7 @@ impl App {
     fn set_apps(&mut self, _ctx: &Context, apps: Vec<Program>) {
         if self.catalog.apps != apps {
             self.deep.invalidate();
+            self.space.clear();
         }
         // Never substitute a new registration or command into a reviewed
         // selection. The active queue owns its order and validates each launch.
@@ -327,6 +340,7 @@ impl App {
         let kind = task.kind;
         if uninstalling || (writing && kind != TaskKind::ClearHistory && !self.extras.auxiliary) {
             self.deep.invalidate();
+            self.space.clear();
         }
         let failed_job = task.label;
         self.task = None;

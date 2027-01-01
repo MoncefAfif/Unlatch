@@ -7,15 +7,18 @@
 [**Download for Windows x64**](https://github.com/MoncefAfif/Unlatch/releases/latest/download/Unlatch.exe) · [Release notes and checksum](https://github.com/MoncefAfif/Unlatch/releases/latest) · [Benchmarks](benchmarks/README.md) · [MIT license](LICENSE)
 
 <!-- unlatch:release-scan -->
-[![VirusTotal for v0.12.3 (0/70 flagged)](https://img.shields.io/badge/VirusTotal-v0.12.3%200%2F70%20flagged-047857?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/c92652b5eff41bc042bd1b02e2b6b4e305b312486be508530d8c7330acf89138/detection)
+[![VirusTotal for v0.13.0 (pending)](https://img.shields.io/badge/VirusTotal-v0.13.0%20pending-64748B?logo=virustotal&logoColor=white)](https://www.virustotal.com/gui/file/b2ef3541ac272d59d726cd4911700afea9211c1ba56e3f52d09a8dbd46d6a8a6/detection)
+
+> [!NOTE]
+> The VirusTotal scan is pending. No verdict is available yet.
 
 <details>
-<summary>Verify the v0.12.3 download in PowerShell</summary>
+<summary>Verify the v0.13.0 download in PowerShell</summary>
 
 Compare the SHA-256 below with `Get-FileHash .\Unlatch.exe -Algorithm SHA256` in the download folder. A match confirms file identity only.
 
 ```text
-c92652b5eff41bc042bd1b02e2b6b4e305b312486be508530d8c7330acf89138
+b2ef3541ac272d59d726cd4911700afea9211c1ba56e3f52d09a8dbd46d6a8a6
 ```
 
 </details>
@@ -28,6 +31,7 @@ These are dated snapshots. Open a report for its current results.
 
 | Release | Scan date (UTC) | VirusTotal |
 | --- | --- | --- |
+| [v0.12.3](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.3) | 2027-01-01 | [0/70 flagged](https://www.virustotal.com/gui/file/c92652b5eff41bc042bd1b02e2b6b4e305b312486be508530d8c7330acf89138/detection) |
 | [v0.12.2](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.2) | 2027-01-01 | [1/70 flagged](https://www.virustotal.com/gui/file/db9f8f02b1e4608973e7e617feab51100212200ec6ee0d66552445c1bb9013ae/detection) |
 | [v0.12.1](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.1) | 2027-01-01 | [1/70 flagged](https://www.virustotal.com/gui/file/9aa937db93fbee4f630e5259f55eefe4d0d8049174ea7048a4f2abc281f95b20/detection) |
 | [v0.12.0](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.0) | 2027-01-01 | [1/68 flagged](https://www.virustotal.com/gui/file/b0b25b79add6c1685b9ccfc34bdc440fc7612fd955d8a30ca67bc0c5169f885f/detection) |
@@ -51,6 +55,26 @@ These are dated snapshots. Open a report for its current results.
 
 *Screenshots use fictional apps and sample paths.*
 
+## What's new in 0.13.0
+
+**Use a recording to review what changed.** Stop an installation recording, link the app and save it locally. Open **Installation evidence** in a later leftover scan to compare the events with the files you found. Every move still needs your approval.
+
+| Where | What you can do |
+| --- | --- |
+| App details | Favorite an app with **Ctrl+D**, organize it into groups and see uninstall launches and cleanup history in a sidebar. |
+| Disk usage | Compare measured folders with the installer’s estimate. Select a category to see which paths contain caches, settings or possible personal data. |
+| Cleanup | Review recommendations and evidence from 591 app rules. Shared locations and possible personal files have distinct warnings. |
+| Recovery | Use **Undo last cleanup**, check all selected backups for conflicts and choose an alternate folder when the original is occupied. |
+| Batch uninstall | Preview changes before merging a queue. Compare versions, estimate eligible caches and resume skipped apps for manual review after a restart. |
+| Settings | Choose a scale from 85% to 150%. Unlatch adapts it to fit your window. |
+
+**Upgrading from 0.12.3** · Existing backups remain readable. Restore new backups with 0.13.0 or later. Undo applies to available backups. It cannot reinstall an app or recover permanently deleted files.
+
+[Walkthrough](docs/0.13.0.md) · [Accuracy tests](benchmarks/accuracy/v0.13.0/README.md) · [Release notes](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.13.0)
+
+<details>
+<summary>Earlier releases from 0.9.0 to 0.12.3</summary>
+
 ## What's new in 0.12.3
 
 **See what you’re about to move.** Select folders in a leftover scan to see their combined size and how many may contain personal files. **Keep my data** counts eligible caches once. Moving files into Recovery keeps them on disk.
@@ -64,9 +88,6 @@ These are dated snapshots. Open a report for its current results.
 | Settings | Paste quoted Explorer paths and Registry Editor keys into permanent exclusions. Search the list and confirm each removal. |
 
 [Walkthrough](docs/0.12.3.md) · [Release notes](https://github.com/MoncefAfif/Unlatch/releases/tag/v0.12.3)
-
-<details>
-<summary>Earlier releases from 0.9.0 to 0.12.2</summary>
 
 ## What's new in 0.12.2
 
@@ -191,11 +212,11 @@ Exclusions apply to Unlatch cleanup. Use full paths without wildcards. Other too
 
 ### What the new tools can verify
 
-- Deep scan checks exact names and [121 bundled detection rules](rules/README.md). It checks AppData, trusted installation roots, ProgramData, temporary folders, shortcuts and direct or publisher-nested Software keys. Machine-wide matches, aliases, registry entries and shortcuts in this view are read-only. The dependency map uses registered paths and names. It cannot see every runtime dependency or unregistered application.
+- Deep scan checks exact names and [591 bundled detection rules](rules/README.md). It checks AppData, trusted installation roots, ProgramData, temporary folders, shortcuts and direct or publisher-nested Software keys. Machine-wide matches, aliases, registry entries and shortcuts in this view are read-only. The dependency map uses registered paths and names. It cannot see every runtime dependency or unregistered application.
 - **Keep my data** reduces the risk of moving personal files. A cache can still contain important data. Previews estimate current contents and cannot predict a vendor wizard's actions. Moving a folder to Recovery does not free space.
 - The live timeline records Windows file notifications under the selected directory, registry activity in available branches, and roughly once-per-second comparisons of immediate subkeys and installed versions. It retains up to 2,048 events in memory. Fast changes may be missed or combined. Events can come from unrelated programs. No background service runs after exit.
 - New folder backups include a SHA-256 content check for regular files' default data streams. Older copies can only be compared around restoration. Registry restores check the backed-up key tree and typed values. **Recovery** flags interrupted operations for review. Keep independent backups. Partial permanent deletions cannot be undone.
-- Each saved queue contains only names, publishers and registration IDs. Loading a queue skips missing, renamed or protected registrations. No saved command starts automatically.
+- Saved queues include names, publishers, registration IDs and the last known version when available. Loading skips missing, renamed or protected registrations. Unlatch reads current commands from Windows and asks you to review the queue.
 
 ### Everyday workflows
 
@@ -265,6 +286,10 @@ The read-only Deep scan command includes match reasons, byte estimates, incomple
 ![Searchable cleanup history with completed actions and a failed restore](assets/history.png)
 
 ## Cleanup accuracy
+
+In the [v0.13.0 isolated tests](benchmarks/accuracy/v0.13.0/README.md), Unlatch restored **200 of 200** target folders across 100 synthetic apps and left 400 decoy folders untouched. A separate run recreated **74 documented app layouts** with synthetic contents. All 74 selected caches were restored and all test saves, settings and neighboring folders were preserved. These tests did not run third-party uninstallers.
+
+### Earlier test results
 
 ![Unlatch 0.12.0 synthetic tests. Each mode found 90 of 90 targets and left 90 decoys unreported. Recovery restored 120 files.](assets/cleanup-0120.svg)
 
@@ -433,9 +458,11 @@ cargo test --release --locked -- --include-ignored --test-threads=1
 
 Tests exercise command parsing, a harmless launch of the test executable, read-only Windows inventory, native icon handling, simulated UI clicks, disposable registry keys and isolated recovery folders. They never invoke a registered uninstaller.
 
-`cargo run --release --features preview` writes eleven sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
+`cargo run --release --features preview` writes twelve sample screenshots to `assets/` and exits. This feature disables live jobs. Rebuild without it for everyday use.
 
-The v0.12.3 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+The v0.13.0 executable is unsigned. Maintainers with a trusted certificate can follow the [optional release signing guide](docs/signing.md) before generating checksums for a future release.
+
+The [additional Windows reference data](rules/windows.md) and layout fixtures are adapted from Winapp2 and distributed under CC BY-SA 4.0. The Rust source remains MIT licensed.
 
 ## Community and support
 

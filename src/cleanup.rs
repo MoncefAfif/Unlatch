@@ -69,6 +69,9 @@ pub struct Backup {
     pub original: PathBuf,
     pub app: String,
     pub created: u64,
+    // Omitted for older manifests so their checksum context stays identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session: Option<u64>,
     pub bytes: u64,
     publisher: String,
     identity: Identity,
@@ -116,6 +119,7 @@ impl Backup {
 pub fn sample_backup() -> Backup {
     Backup {
         id: "preview".into(),
+        session: None,
         original: PathBuf::from(r"C:\Users\Demo\AppData\Local\Alpine Studio"),
         app: "Alpine Studio".into(),
         publisher: "Alpine Creative".into(),
@@ -599,6 +603,7 @@ impl Roots {
             publisher: app.publisher.clone(),
             original: path.clone(),
             created: now.as_secs(),
+            session: Some(crate::recovery_tools::current_session()),
             bytes: finding.bytes,
             identity: finding.identity.clone(),
             fingerprint: Some(finding.fingerprint),
@@ -1956,6 +1961,68 @@ mod tests {
         assert!(roots.purge(&backup).is_err());
         assert_eq!(fs::read(slot.join("manifest.json")).unwrap(), manifest);
         assert_eq!(fs::read(found.path.join("settings/data")).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn selective_recovery_copies_equal_names_separately_after_whole_set_validation() {
+        let (_temp, roots, app) = Fixture::new();
+        let home = roots.local.join(&app.name);
+        fs::write(home.join("data"), b"second").unwrap();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        let index = roots.browse_files(backup.clone()).unwrap();
+        let ids: Vec<_> = ["data", r"settings\data"]
+            .into_iter()
+            .map(|path| index.rows().find(|(_, name)| *name == path).unwrap().0)
+            .collect();
+        assert!(roots.recover_files(&index, &[ids[0], ids[0]]).is_err());
+        assert!(roots.recover_files(&index, &[ids[0], usize::MAX]).is_err());
+        let first = index.multi_destination(ids[0]).unwrap();
+        let second = index.multi_destination(ids[1]).unwrap();
+        assert!(!first.parent().unwrap().exists());
+        let results = roots.recover_files(&index, &ids).unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(fs::read(first).unwrap(), b"second");
+        assert_eq!(fs::read(second).unwrap(), b"abc");
+        assert_eq!(verified_backups(&roots), vec![backup]);
+    }
+
+    #[test]
+    fn cleanup_session_is_sealed_and_legacy_manifests_retain_the_original_hash_context() {
+        let (_temp, roots, app) = Fixture::new();
+        let backup = roots
+            .quarantine(&app, &scan_clean(&roots, &app)[0])
+            .unwrap();
+        assert!(backup.session.is_some());
+        let mut older = backup.clone();
+        older.session = None;
+        assert!(older.content_hash().is_err());
+        older.sealed_hash = None;
+        let old_json = serde_json::to_string(&older).unwrap();
+        assert!(!old_json.contains("session"));
+        let expected = format!(
+            "Unlatch.Folder.v1/{:x}",
+            Sha256::digest(old_json.as_bytes())
+        );
+        assert_eq!(older.hash_context().unwrap(), expected);
+        older.sealed_hash = Some(
+            crate::registry::vault::crypt(
+                &expected,
+                &backup.content_hash().unwrap().unwrap(),
+                true,
+            )
+            .unwrap(),
+        );
+        let path = roots.vault().join(&backup.id).join("manifest.json");
+        fs::write(path, serde_json::to_vec_pretty(&older).unwrap()).unwrap();
+        assert_eq!(verified_backups(&roots), vec![older.clone()]);
+        roots.restore(&older).unwrap();
+        assert_eq!(
+            fs::read(older.original.join("settings/data")).unwrap(),
+            b"abc"
+        );
     }
 
     #[test]

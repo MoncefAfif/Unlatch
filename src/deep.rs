@@ -4,6 +4,7 @@ mod engine;
 mod files;
 mod references;
 mod rules;
+pub(crate) mod space;
 
 use crate::{
     inventory::Program,
@@ -876,6 +877,18 @@ fn path_card(ui: &mut Ui, row: &Row, keep: bool, unlocked: bool, prefs: &Prefs) 
                 );
             });
             ui.add(Label::new(row.path.display().to_string()).wrap());
+            if !excluded {
+                crate::advice::Advice::choose(
+                    !row.owners.is_empty(),
+                    row.stats.other_hints,
+                    row.stats.settings_hints > 0,
+                    unlocked
+                        && row.access == Access::Cache
+                        && row.stats.hints == 0
+                        && engine::eligible(row, keep),
+                )
+                .show(ui);
+            }
             if !row.owners.is_empty() {
                 note(ui, row.owners.join("  ·  "));
             }

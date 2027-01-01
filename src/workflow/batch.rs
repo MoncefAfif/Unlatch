@@ -1,5 +1,5 @@
 //! Last batch, encrypted locally. The cards are historical observations. Their
-//! only action can request a fresh, read-only scan for one exact identity.
+//! actions can request a new scan or rebuild a queue preview from fresh inventory.
 use super::{App, Dialog, Done, Flow, Job, Pending, Prefs, Program, RichText, ScrollArea, Ui};
 use crate::{Report, cleanup::FolderMode, history, model::human_bytes, style::*};
 use serde::{Deserialize, Serialize};
@@ -297,7 +297,7 @@ impl Snapshot {
 impl Row {
     pub(super) fn new(app: &Program) -> Self {
         Self {
-            target: Pending::from_app(app),
+            target: Pending::versioned(app),
             outcome: Outcome::Skipped,
             scan: None,
         }
@@ -348,6 +348,52 @@ impl Row {
 }
 
 impl Flow {
+    /// Show completed work separately from the running vendor and queued apps.
+    pub(crate) fn dashboard(&mut self, ui: &mut Ui) {
+        let done = self.index.saturating_sub(1);
+        let waiting = self.queue.len();
+        let matches = self
+            .results
+            .iter()
+            .take(done)
+            .filter(|row| Filter::Leftovers.includes(row))
+            .count();
+        heading(
+            ui,
+            format!(
+                "{}   {} / {}",
+                tr("Batch uninstall"),
+                self.index,
+                self.total
+            ),
+            18.,
+        );
+        if let Some(app) = self.selected.first() {
+            ui.add(egui::Label::new(format!("{}  {}", app.name, app.version)).truncate())
+                .on_hover_text(&app.id);
+        }
+        ui.add(egui::ProgressBar::new(
+            done as f32 / self.total.max(1) as f32,
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(green(), format!("{}  {done}", tr("Completed")));
+            ui.label(format!("{}  {waiting}", tr("Waiting")));
+            ui.label(format!("{}  {matches}", tr("Leftovers")));
+        });
+        if self.cancelled {
+            note(ui, "No more uninstallers will start.");
+        } else if let Some(next) = self.queue.front() {
+            ui.add(
+                egui::Label::new(format!("{}   {}  {}", tr("Next"), next.name, next.version))
+                    .truncate(),
+            )
+            .on_hover_text(&next.id);
+            if button(ui, "Cancel remaining", false).clicked() {
+                self.cancelled = true;
+            }
+        }
+    }
+
     pub(crate) fn load_results(&mut self) -> Result<(), String> {
         if let Some(bytes) = history::read_local(FILE).map_err(|e| e.to_string())? {
             self.accept_results(Record::decode(&bytes)?);
@@ -378,7 +424,6 @@ impl Flow {
         if self.results.is_empty() {
             return;
         }
-        let target = Pending::from_app(&report.app);
         let row = if self.running {
             self.results.get_mut(self.index.saturating_sub(1))
         } else {
@@ -386,10 +431,10 @@ impl Flow {
             // the outcome of the original queue or populate skipped rows.
             self.results
                 .iter_mut()
-                .find(|r| r.target == target && r.can_review())
+                .find(|r| r.target.matches(&report.app) && r.can_review())
         };
         if let Some(row) = row
-            && row.target == target
+            && row.target.matches(&report.app)
         {
             row.scan = Some(Snapshot::from_scan(report, inventory));
             // A batch launch persists its scan and final outcome together.
@@ -477,6 +522,11 @@ impl App {
             );
         }
         let (rows, changed) = store.filtered(ui, results);
+        let skipped: Vec<_> = rows
+            .iter()
+            .filter(|row| row.outcome == Outcome::Skipped)
+            .map(|row| row.target.clone())
+            .collect();
         let mut review = None;
         let mut scroll = ScrollArea::vertical()
             .id_salt("batch results")
@@ -509,25 +559,40 @@ impl App {
             }
             note(ui, "Pending scans and backups will be kept.");
         }
-        ui.horizontal_wrapped(|ui| {
-            if button(ui, "Close", false).clicked() {
-                return true;
-            }
-            if store.confirming {
-                if button(ui, "Cancel", false).clicked() {
-                    store.confirming = false;
-                }
-                if button(ui, "Confirm", true).clicked() && store.save(&[]) {
-                    self.flow.results.clear();
-                    store.reset_view();
+        let mut resume = false;
+        let dismiss = ui
+            .horizontal_wrapped(|ui| {
+                if button(ui, "Close", false).clicked() {
                     return true;
                 }
-            } else if ui.small_button(tr("Forget batch results")).clicked() {
-                store.confirming = true;
-            }
-            false
-        })
-        .inner
+                if store.confirming {
+                    if button(ui, "Cancel", false).clicked() {
+                        store.confirming = false;
+                    }
+                    if button(ui, "Confirm", true).clicked() && store.save(&[]) {
+                        self.flow.results.clear();
+                        store.reset_view();
+                        return true;
+                    }
+                } else {
+                    if !skipped.is_empty()
+                        && store.error.is_none()
+                        && ui.small_button(tr("Resume skipped apps")).clicked()
+                    {
+                        resume = true;
+                        return true;
+                    }
+                    if ui.small_button(tr("Forget batch results")).clicked() {
+                        store.confirming = true;
+                    }
+                }
+                false
+            })
+            .inner;
+        if resume {
+            self.preview_queue(ui.ctx(), skipped, true);
+        }
+        dismiss
     }
 }
 

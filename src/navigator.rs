@@ -59,6 +59,10 @@ impl App {
             return;
         }
         if self.page == Page::Installed && !self.flow.selecting {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::F)) {
+                self.library.favorites(&mut self.catalog);
+                self.reset_scroll = true;
+            }
             for (k, v) in [
                 (Key::Num1, View::List),
                 (Key::Num2, View::Compact),

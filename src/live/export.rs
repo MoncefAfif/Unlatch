@@ -11,7 +11,23 @@ struct Event<'a> {
     kind: &'static str,
     after_gap: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     details: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct Context<'a> {
+    start_unix_s: u64,
+    stop_unix_s: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_folder: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registry_branch: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -25,6 +41,8 @@ struct Report<'a> {
     apps: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     filtered_out: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording: Option<Context<'a>>,
     events: Vec<Event<'a>>,
 }
 
@@ -44,6 +62,7 @@ impl<'a> Report<'a> {
                     elapsed_s: *elapsed_s,
                     kind,
                     after_gap,
+                    evidence: None,
                     details: names.then_some(line.as_str()),
                 }
             })
@@ -57,7 +76,27 @@ impl<'a> Report<'a> {
             subscriptions: coverage.subscriptions,
             apps: coverage.apps.label(),
             filtered_out: filter.active().then_some(rows.len() - events.len()),
+            recording: None,
             events,
+        }
+    }
+    fn attach(&mut self, origin: &'a Origin, link: &'a recordings::Association) {
+        let Some(stop) = origin.stop else { return };
+        let detailed = !self.names_redacted;
+        let linked = detailed && !link.name.trim().is_empty();
+        self.recording = Some(Context {
+            start_unix_s: origin.start,
+            stop_unix_s: stop,
+            local_folder: detailed.then_some(&origin.path),
+            registry_branch: detailed.then_some(&origin.branch),
+            app: linked.then_some(&link.name),
+            version: linked.then_some(&link.version),
+        });
+        if linked {
+            let name = link.folded_name();
+            for event in &mut self.events {
+                event.evidence = event.details.map(|line| recordings::hint(line, &name));
+            }
         }
     }
     fn render(&self, format: Format) -> Result<String, String> {
@@ -81,14 +120,39 @@ impl<'a> Report<'a> {
             csv.push_str("filtered_out,");
             write!(prefix, ",{count}").unwrap();
         }
+        // Keep long target paths on the first row only, including for
+        // exports with zero matches. All fields still use CSV escaping.
+        let header = self.recording.as_ref().map(|r| {
+            csv.push_str(
+                "start_unix_s,stop_unix_s,local_folder,registry_branch,app,version,evidence,",
+            );
+            format!(
+                "{},{},{},{},{},{}",
+                r.start_unix_s,
+                r.stop_unix_s,
+                cli::cell(r.local_folder.unwrap_or_default()),
+                cli::cell(r.registry_branch.unwrap_or_default()),
+                cli::cell(r.app.unwrap_or_default()),
+                cli::cell(r.version.unwrap_or_default())
+            )
+        });
         csv.push_str("elapsed_s,kind,after_gap,details\r\n");
         if self.events.is_empty() {
-            write!(csv, "{prefix},,,,\r\n").unwrap();
+            csv.push_str(&prefix);
+            if let Some(values) = &header {
+                write!(csv, ",{values},").unwrap();
+            }
+            csv.push_str(",,,,\r\n");
         }
-        for event in &self.events {
+        for (index, event) in self.events.iter().enumerate() {
+            csv.push_str(&prefix);
+            if let Some(values) = &header {
+                let targets = if index == 0 { values.as_str() } else { ",,,,," };
+                write!(csv, ",{targets},{}", event.evidence.unwrap_or_default()).unwrap();
+            }
             write!(
                 csv,
-                "{prefix},{},{},{},{}\r\n",
+                ",{},{},{},{}\r\n",
                 event.elapsed_s,
                 event.kind,
                 event.after_gap,
@@ -111,7 +175,10 @@ impl Session {
             .lock()
             .map_err(|_| "Recording summary unavailable.")?;
         let filter = Filter::new(self.scope, &self.filter);
-        let report = Report::from_rows(&rows, coverage, names, &filter);
+        let mut report = Report::from_rows(&rows, coverage, names, &filter);
+        if let Some(origin) = &self.origin {
+            report.attach(origin, &self.library.binding);
+        }
         Ok(Preview::new(format, names, true, report.render(format)?))
     }
 }
@@ -213,6 +280,56 @@ mod tests {
         crate::i18n::select(crate::i18n::Language::English);
     }
 
+    #[test]
+    fn recording_exports_use_frozen_context_redact_paths_and_keep_gap_classification() {
+        let mut origin = Origin::start(r"C:\SecretFolder", r"Software\SecretBranch");
+        origin.start = 987654;
+        origin.stop = Some(987660);
+        let mut link = recordings::Association::default();
+        link.name = "Secret App".into();
+        link.version = "Secret version".into();
+        let events = VecDeque::from([
+            (2, "After gap · Changed   Secret App".into()),
+            (3, "Created   Other".into()),
+        ]);
+        for detailed in [false, true] {
+            let mut report = Report::from_rows(
+                &events,
+                Coverage::default(),
+                detailed,
+                &Filter::new(Scope::All, ""),
+            );
+            report.attach(&origin, &link);
+            for format in [Format::Csv, Format::Json] {
+                let text = report.render(format).unwrap();
+                assert!(text.contains("987654") && text.contains("987660"));
+                for field in [
+                    "SecretFolder",
+                    "SecretBranch",
+                    "Secret App",
+                    "Secret version",
+                    "Unattributed",
+                ] {
+                    assert_eq!(text.contains(field), detailed, "{field}");
+                }
+                if matches!(format, Format::Csv) {
+                    let widths: Vec<_> = text.lines().map(|s| s.split(',').count()).collect();
+                    assert!(widths.windows(2).all(|pair| pair[0] == pair[1]));
+                }
+            }
+            let mut report = Report::from_rows(
+                &events,
+                Coverage::default(),
+                detailed,
+                &Filter::new(Scope::AfterGap, ""),
+            );
+            report.attach(&origin, &link);
+            let value: serde_json::Value =
+                serde_json::from_str(&report.render(Format::Json).unwrap()).unwrap();
+            assert_eq!(value["events"][0]["after_gap"], true);
+            assert_eq!(value["filtered_out"], 1);
+        }
+    }
     #[test]
     fn timeline_must_be_stopped_before_preview() {
         let mut session = Session::default();

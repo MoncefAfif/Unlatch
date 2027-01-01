@@ -4,6 +4,11 @@ use super::Language;
 #[rustfmt::skip]
 pub(super) fn message(key: &str, lang: Language) -> Option<&'static str> {
     let words = match key {
+        "Protect · another app may use this location." => ["Proteger · otra aplicación puede usar esta ubicación.","Schützen · eine andere App nutzt eventuell diesen Ort.","Protéger · une autre application peut utiliser cet emplacement.","حماية · قد يستخدم تطبيق آخر هذا الموقع."],
+        "Keep · possible personal files or profiles." => ["Conservar · posibles archivos o perfiles personales.","Behalten · mögliche persönliche Dateien oder Profile.","Conserver · fichiers personnels ou profils possibles.","احتفاظ · قد يحتوي على ملفات شخصية أو ملفات تعريف."],
+        "Review settings · restoring these may change preferences." => ["Revisar ajustes · restaurarlos puede cambiar preferencias.","Einstellungen prüfen · Wiederherstellung kann Optionen ändern.","Vérifier les réglages · les restaurer peut modifier vos préférences.","مراجعة الإعدادات · قد يؤدي الاسترداد إلى تغيير التفضيلات."],
+        "Consider quarantine · cache name and no personal file hints." => ["Considerar cuarentena · caché sin indicios de archivos personales.","Quarantäne erwägen · Cache ohne Hinweise auf persönliche Dateien.","Envisager la quarantaine · cache sans indice de fichiers personnels.","يمكن العزل · ذاكرة مؤقتة بلا مؤشرات على ملفات شخصية."],
+        "Inspect · this match alone cannot establish ownership." => ["Inspeccionar · la coincidencia no demuestra titularidad.","Prüfen · der Treffer allein belegt keine Zugehörigkeit.","Examiner · la correspondance seule ne prouve pas l’appartenance.","فحص · هذا التطابق وحده لا يثبت الملكية."],
         "Locked only" => ["Solo bloqueadas","Nur gesperrte Apps","Applications verrouillées uniquement","المقفلة فقط"],
         "No eligible Store apps found." => ["No se encontraron aplicaciones aptas de Store.","Keine geeigneten Store-Apps gefunden.","Aucune application du Store admissible.","لم يتم العثور على تطبيقات متجر مؤهلة."],
         "Copy family ID" => ["Copiar ID de familia","Familien-ID kopieren","Copier l’ID de famille","نسخ معرّف العائلة"],

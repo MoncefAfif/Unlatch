@@ -80,8 +80,11 @@ pub(super) struct Stats {
     pub bytes: u64,
     pub cache: u64,
     pub logs: u64,
+    pub settings: u64,
     pub personal: u64,
     pub hints: usize,
+    pub settings_hints: usize,
+    pub other_hints: bool,
     pub incomplete: bool,
 }
 
@@ -91,8 +94,11 @@ impl Stats {
         self.bytes = self.bytes.saturating_add(other.bytes);
         self.cache = self.cache.saturating_add(other.cache);
         self.logs = self.logs.saturating_add(other.logs);
+        self.settings = self.settings.saturating_add(other.settings);
         self.personal = self.personal.saturating_add(other.personal);
         self.hints += other.hints;
+        self.settings_hints += other.settings_hints;
+        self.other_hints |= other.other_hints;
         self.incomplete |= other.incomplete;
     }
 }
@@ -104,6 +110,7 @@ enum Kind {
     Cache,
     Log,
     Personal,
+    Settings,
 }
 
 impl Kind {
@@ -127,6 +134,7 @@ fn visit(
     depth: usize,
     progress: &Progress,
     stats: &mut Stats,
+    seen: &mut Option<super::space::Distinct>,
 ) -> io::Result<()> {
     if depth >= 48 {
         stats.incomplete = true;
@@ -154,21 +162,46 @@ fn visit(
             stats.incomplete = true;
             continue;
         }
-        let child = kind.child(&name, meta.is_dir());
+        // Keep the original conservative hint in scans. Only the read-only
+        // size chart separates settings from the personal data category.
+        let child = if seen.is_some()
+            && kind != Kind::Personal
+            && crate::recovery_tools::settings_name(&name)
+        {
+            Kind::Settings
+        } else {
+            kind.child(&name, meta.is_dir())
+        };
+        if crate::recovery_tools::settings_name(&name) {
+            stats.settings_hints += 1;
+        } else if crate::recovery_tools::personal_file_name(&name) {
+            stats.other_hints = true;
+        }
         if child == Kind::Personal && kind != Kind::Personal {
             stats.hints += 1;
         }
         if meta.is_dir() {
-            if visit(&entry.path(), child, depth + 1, progress, stats).is_err() {
+            if visit(&entry.path(), child, depth + 1, progress, stats, seen).is_err() {
                 stats.incomplete = true;
             }
         } else {
+            if let Some(index) = seen {
+                match index.include(&entry.path()) {
+                    Ok(true) => (),
+                    Ok(false) => continue,
+                    Err(_) => {
+                        stats.incomplete = true;
+                        continue;
+                    }
+                }
+            }
             stats.files += 1;
             stats.bytes = stats.bytes.saturating_add(meta.len());
             let slot = match child {
                 Kind::Personal => &mut stats.personal,
                 Kind::Cache => &mut stats.cache,
                 Kind::Log => &mut stats.logs,
+                Kind::Settings => &mut stats.settings,
                 Kind::Other => continue,
             };
             *slot = slot.saturating_add(meta.len());
@@ -178,10 +211,18 @@ fn visit(
 }
 
 pub(super) fn measure(path: &Path, cache: bool, progress: &Progress) -> io::Result<Stats> {
+    measure_indexed(path, cache, progress, &mut None)
+}
+pub(super) fn measure_indexed(
+    path: &Path,
+    cache: bool,
+    progress: &Progress,
+    seen: &mut Option<super::space::Distinct>,
+) -> io::Result<Stats> {
     let _guard = cleanup::guard_path(path)?;
     let mut stats = Stats::default();
     let kind = if cache { Kind::Cache } else { Kind::Other };
-    if visit(path, kind, 0, progress, &mut stats).is_err() {
+    if visit(path, kind, 0, progress, &mut stats, seen).is_err() {
         stats.incomplete = true;
     }
     Ok(stats)

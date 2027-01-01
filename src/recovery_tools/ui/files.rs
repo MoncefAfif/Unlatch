@@ -14,6 +14,8 @@ pub(in crate::recovery_tools) struct FilePicker {
     rows: Vec<usize>,
     bytes: u64,
     selected: Option<usize>,
+    checked: Vec<usize>,
+    reviewing_set: bool,
 }
 
 impl FilePicker {
@@ -27,6 +29,8 @@ impl FilePicker {
             rows: Vec::new(),
             bytes: 0,
             selected: None,
+            checked: Vec::new(),
+            reviewing_set: false,
         };
         picker.sort();
         picker
@@ -71,6 +75,7 @@ impl FilePicker {
                 self.bytes = self.bytes.saturating_add(bytes);
             }
         }
+        self.checked.retain(|id| self.rows.contains(id));
     }
 
     fn choose(&mut self, ui: &mut Ui, limit: f32) {
@@ -132,9 +137,41 @@ impl FilePicker {
             );
             return;
         }
+        ui.horizontal_wrapped(|ui| {
+            let total = self
+                .checked
+                .iter()
+                .filter_map(|id| self.index.file(*id))
+                .fold(0u64, |n, (_, size)| n.saturating_add(size));
+            if ui
+                .add_enabled_ui(!self.checked.is_empty(), |ui| {
+                    button(ui, "Review files", true)
+                })
+                .inner
+                .clicked()
+            {
+                if let [id] = self.checked.as_slice() {
+                    self.selected = Some(*id);
+                } else {
+                    self.reviewing_set = true;
+                }
+            }
+            note(
+                ui,
+                format!(
+                    "{}  ·  {} / 64  ·  {}",
+                    tr("Selected"),
+                    self.checked.len(),
+                    human_bytes(total)
+                ),
+            );
+            if !self.checked.is_empty() && ui.small_button(tr("Clear selection")).clicked() {
+                self.checked.clear();
+            }
+        });
         let mut area = ScrollArea::vertical()
             .id_salt(("recovery files", &self.index.backup().id))
-            .max_height((limit - 100.).max(70.));
+            .max_height((limit - 150.).max(70.));
         if changed {
             area = area.vertical_scroll_offset(0.);
         }
@@ -145,6 +182,20 @@ impl FilePicker {
                 };
                 ui.push_id(i, |ui| {
                     ui.horizontal(|ui| {
+                        let mut checked = self.checked.contains(&i);
+                        if ui
+                            .add_enabled(
+                                checked || self.checked.len() < 64,
+                                egui::Checkbox::without_text(&mut checked),
+                            )
+                            .changed()
+                        {
+                            if checked {
+                                self.checked.push(i);
+                            } else {
+                                self.checked.retain(|id| *id != i);
+                            }
+                        }
                         let width = (ui.available_width() - 98.).max(60.);
                         if ui
                             .add_sized(
@@ -161,6 +212,37 @@ impl FilePicker {
                 });
             }
         });
+    }
+
+    fn review_files(&self, ui: &mut Ui, limit: f32) {
+        heading(ui, "Recover selected files?", 22.);
+        note(
+            ui,
+            "Each file goes into a separate numbered folder. The backup stays in Recovery.",
+        );
+        ScrollArea::vertical()
+            .id_salt(("recover set", &self.index.backup().id))
+            .max_height((limit - 42.).max(80.))
+            .show(ui, |ui| {
+                for &i in &self.checked {
+                    if let Some((name, size)) = self.index.file(i)
+                        && let Some(path) = self.index.multi_destination(i)
+                    {
+                        note(
+                            ui,
+                            format!("{}  ·  {}", human_bytes(size), tr("SHA-256 verified")),
+                        );
+                        ui.add(Label::new(name).wrap().selectable(true));
+                        note(ui, "Copy to");
+                        ui.add(
+                            Label::new(path.display().to_string())
+                                .wrap()
+                                .selectable(true),
+                        );
+                        ui.separator();
+                    }
+                }
+            });
     }
 
     fn review(&self, ui: &mut Ui, i: usize, limit: f32) {
@@ -237,8 +319,11 @@ impl App {
             return true;
         };
         let selected = picker.selected;
+        let reviewing_set = picker.reviewing_set;
         if let Some(i) = selected {
             picker.review(ui, i, limit);
+        } else if reviewing_set {
+            picker.review_files(ui, limit);
         } else {
             picker.choose(ui, limit);
         }
@@ -247,21 +332,25 @@ impl App {
         let mut copy = false;
         ui.horizontal_wrapped(|ui| {
             cancel = button(ui, "Cancel", false).clicked();
-            if selected.is_some() {
+            if reviewing_set {
+                if button(ui, "Back to results", false).clicked() {
+                    picker.reviewing_set = false;
+                }
+                copy = button(ui, "Copy files", true).clicked();
+            } else if selected.is_some() {
                 if button(ui, "Choose another file", false).clicked() {
                     picker.selected = None;
                 }
                 copy = button(ui, "Copy file", true).clicked();
             }
         });
-        if copy
-            && let Some(i) = selected
-            && let Some(picker) = self.recovery_tools.picker.take()
-        {
-            self.start(
-                ui.ctx(),
-                Job::RecoveryTool(Action::RecoverFile(picker.index, i)),
-            );
+        if copy && let Some(picker) = self.recovery_tools.picker.take() {
+            let action = if let Some(i) = selected {
+                Action::RecoverFile(picker.index, i)
+            } else {
+                Action::RecoverFiles(picker.index, picker.checked)
+            };
+            self.start(ui.ctx(), Job::RecoveryTool(action));
             return true;
         }
         cancel
@@ -271,6 +360,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_files_leave_the_copy_set_and_ids_survive_sorting() {
+        let mut picker = FilePicker::new(Box::new(cleanup::FileIndex::sample()));
+        picker.checked = vec![1, 0];
+        picker.order = Order::Largest;
+        picker.sort();
+        assert_eq!(picker.checked, [1, 0]);
+        picker.query = "world.sav".into();
+        picker.filter();
+        assert_eq!(picker.checked, [1]);
+        picker.query.clear();
+        picker.filter();
+        assert_eq!(picker.checked, [1]);
+    }
 
     #[test]
     fn selective_recovery_preserves_a_unicode_suffix_on_deep_paths() {

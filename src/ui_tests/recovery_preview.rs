@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn undo_latest_cleanup_previews_one_session_and_never_runs_on_click() {
+    let mut h = Harness::new();
+    h.app.page = Page::Recovery;
+    let mut recent = cleanup::sample_backup();
+    recent.session = Some(123);
+    let mut key = registry::example();
+    key.session = Some(123);
+    let mut old = recent.clone();
+    old.id = "old".into();
+    old.session = Some(17);
+    old.created -= 90;
+    old.original.push("Unrelated");
+    let recent_path = recent.original.display().to_string();
+    h.app.recovery_items = model::Recovery {
+        folders: vec![old, recent],
+        registry: vec![key],
+        ..Default::default()
+    };
+    h.app.recovery_query = "Alpine".into();
+    assert!(h.label("Undo last cleanup").is_none());
+    h.app.recovery_query.clear();
+    h.click_label("Undo last cleanup");
+    h.app.dispatch_recovery_tool(&h.ctx);
+    assert!(h.label("Check backups").is_some());
+    assert!(h.label("Restore selected").is_none());
+    // The unfiltered list remains visible behind the modal. Only the two
+    // current entries belong in the dialog, never the older nested path.
+    assert!(h.label("Alpine Studio   ·   2").is_some());
+    assert!(h.label(&recent_path).is_some());
+    assert!(h.label(r"HKCU\Software\Alpine Studio").is_some());
+    h.click_label("Cancel");
+    assert!(h.app.dialog.is_none() && h.app.task.is_none());
+}
+
+#[test]
 fn recovery_filters_follow_search_and_hide_irrelevant_actions() {
     let mut h = Harness::new();
     h.app.page = Page::Recovery;

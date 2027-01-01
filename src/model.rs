@@ -28,6 +28,8 @@ pub enum Sort {
 
 #[derive(Default)]
 pub struct Catalog {
+    pub group: Option<String>,
+    pub members: Option<std::collections::BTreeSet<String>>,
     pub apps: Vec<Program>,
     pub warnings: Vec<String>,
     pub rows: Vec<usize>,
@@ -45,6 +47,8 @@ impl Catalog {
         self.search.clear();
         self.search.push_str(query);
         self.scope = Scope::All;
+        self.members = None;
+        self.group = None;
         self.filter();
     }
 
@@ -70,7 +74,13 @@ impl Catalog {
                     Scope::Personal => app.per_user,
                     Scope::Machine => !app.per_user,
                 };
-                (scope && query.rank(app).is_some()).then_some(i)
+                (scope
+                    && self
+                        .members
+                        .as_ref()
+                        .is_none_or(|m| crate::library::includes(m, app))
+                    && query.rank(app).is_some())
+                .then_some(i)
             })
             .collect();
         self.total_kb = self
@@ -457,7 +467,16 @@ impl Job {
             }
             Self::Scan(app) => Ok(rescan(app, None, vec![])),
             Self::Uninstall(app) | Self::BatchLaunch(app, _) => {
-                let process = match inventory::launch(&app, quiet) {
+                let launched = inventory::launch(&app, quiet);
+                if launched.is_ok() && !cfg!(test) {
+                    let _ = history::record(
+                        &app.name,
+                        "Start vendor uninstaller",
+                        "Only the launch was confirmed. Check that the app was removed.",
+                        true,
+                    );
+                }
+                let process = match launched {
                     Err(reason) => return Ok(Done::LaunchRejected(reason)),
                     Ok(None) => return Err(
                         "Uninstaller opened. Windows cannot track it. Refresh when it finishes."

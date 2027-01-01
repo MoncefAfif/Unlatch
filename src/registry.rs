@@ -65,6 +65,9 @@ impl Item {
     pub fn path(&self) -> String {
         self.scope.path(&self.name)
     }
+    pub(crate) fn machine32(&self) -> bool {
+        self.scope == Scope::Machine32
+    }
     pub(crate) fn exclusion_key(&self) -> String {
         let hive = if self.scope == Scope::User {
             "HKCU"
@@ -98,12 +101,15 @@ pub struct Backup {
     pub id: String,
     pub item: Item,
     pub created: u64,
+    pub(crate) session: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<u64>,
     id: String,
     scope: Scope,
     name: String,
@@ -118,6 +124,7 @@ impl Snapshot {
         let nanos = u128::from_str_radix(id, 16).map_err(io::Error::other)?;
         Ok(Backup {
             id: self.id.clone(),
+            session: self.session,
             item: Item::describe(self.scope, &self.name, &self.tree)?,
             created: (nanos / 1_000_000_000)
                 .try_into()
@@ -249,6 +256,7 @@ fn backup_then_remove(vault: &Vault, item: &Item) -> Result<(), String> {
     let id = format!("{:032x}", time.as_nanos());
     let snapshot = Snapshot {
         version: 1,
+        session: Some(crate::recovery_tools::current_session()),
         scope: item.scope,
         name: item.name.clone(),
         tree: data,
@@ -306,6 +314,18 @@ fn backups_from(vault: &Vault) -> io::Result<(Vec<Backup>, Vec<String>)> {
     Ok((records, warnings))
 }
 
+/// Verify both the encrypted payload and destination without creating a key.
+/// Restoration repeats those checks and commits using the registry transaction.
+pub(crate) fn check_restore(backup: &Backup) -> Result<(), String> {
+    let vault = Vault::current().map_err(|e| e.to_string())?;
+    let (record, _) = load(&vault, &backup.id)
+        .map_err(|e| format!("Could not verify this registry backup. {e}"))?;
+    if &record != backup {
+        return Err("Registry backup changed. Refresh Recovery.".into());
+    }
+    tree::check_destination(record.item.scope, &record.item.name).map_err(|e| e.to_string())
+}
+
 pub fn restore(backup: &Backup) -> Result<(), String> {
     let vault = Vault::current().map_err(|e| e.to_string())?;
     restore_from(&vault, backup)
@@ -330,6 +350,7 @@ fn restore_from(vault: &Vault, backup: &Backup) -> Result<(), String> {
 #[cfg(any(test, feature = "preview"))]
 pub fn example() -> Backup {
     Backup {
+        session: None,
         id: "00000000000000000000000000000000".into(),
         item: Item {
             name: "Alpine Studio".into(),
@@ -379,6 +400,12 @@ mod tests {
             let scope = Scope::User;
             let tree = tree::read(scope, &source.0).unwrap();
             let item = Item::describe(scope, &source.0, &tree).unwrap();
+            assert_eq!(
+                tree::check_destination(scope, &source.0)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::AlreadyExists
+            );
             // Deliberately make the dedicated backup location unusable.
             let dir = vault.directory();
             std::fs::create_dir(dir.parent().unwrap()).unwrap();
@@ -391,6 +418,7 @@ mod tests {
             assert!(backup_then_remove(vault, &stale).is_err());
             assert!(vault.ids().unwrap().is_empty());
             backup_then_remove(vault, &item).unwrap();
+            tree::check_destination(scope, &source.0).unwrap();
             assert_eq!(
                 tree::read(scope, &source.0).unwrap_err().kind(),
                 io::ErrorKind::NotFound
@@ -398,6 +426,14 @@ mod tests {
             let ids = vault.ids().unwrap();
             assert_eq!(ids.len(), 1);
             let (record, data) = load(vault, &ids[0]).unwrap();
+            assert!(record.session.is_some());
+            let mut old: Snapshot =
+                serde_json::from_slice(&vault.read(&record.id).unwrap()).unwrap();
+            old.session = None;
+            let bytes = serde_json::to_vec(&old).unwrap();
+            let (legacy, _) = decode(&record.id, &bytes).unwrap();
+            assert!(legacy.session.is_none());
+            assert_eq!(record.item, legacy.item);
             assert_eq!(record.item, item);
             assert_eq!(tree, data);
             std::fs::write(

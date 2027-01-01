@@ -188,6 +188,12 @@ impl Surface {
         if size.width == 0 || size.height == 0 {
             return Ok(false);
         }
+        let logical = size.to_logical::<f64>(self.window.scale_factor());
+        let fit = (logical.width / 770.).min(logical.height / 440.) as f32;
+        ctx.options_mut(|options| {
+            options.zoom_factor = (app.library.scale() as f32 / 100.).min(fit).max(0.01);
+            options.zoom_with_keyboard = false;
+        });
         let size = [size.width as usize, size.height as usize];
         let mut input = self.input.take_egui_input(&self.window);
         // Keep preview images independent of cursor position and keyboard input.

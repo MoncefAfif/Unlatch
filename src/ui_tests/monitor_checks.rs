@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn opening_a_saved_recording_is_read_only_and_does_not_replace_an_unsaved_timeline() {
+    let mut h = Harness::new();
+    h.screen = Rect::from_min_size(Pos2::ZERO, vec2(1200., 1240.));
+    h.app.page = Page::Monitor;
+    let app = h.app.catalog.apps[0].clone();
+    h.app.live.sample_recording(&app);
+    h.click_label("Saved recordings");
+    for _ in 0..14 {
+        h.frame(vec![]);
+    }
+    h.click_label("Open recording");
+    assert!(h.label("Next recording").is_some());
+    assert!(h.label("Open recording").is_none());
+    assert!(h.label("Timeline JSON").is_some());
+    assert!(!h.app.live.running() && h.app.task.is_none());
+    h.click_label("Clear timeline");
+    assert!(h.label("Open recording").is_some());
+    assert!(h.label("Timeline JSON").is_none());
+    h.app.page = Page::Leftovers;
+    h.app.target = app.name.clone();
+    // Replace the preview build's two-row sample with an empty result.
+    h.app.selected.clear();
+    h.app.scan = Some(Report {
+        app,
+        found: vec![],
+        registry: vec![],
+        warnings: vec![],
+        blocked: None,
+    });
+    h.click_label("Installation evidence");
+    for _ in 0..14 {
+        h.frame(vec![]);
+    }
+    assert!(h.label("Reload recordings").is_some());
+    assert!(h.label("No linked recordings for this app.").is_none());
+    assert!(h.app.selected.is_empty() && h.app.task.is_none());
+}
+
+#[test]
 fn timeline_search_and_filter_are_kept_when_toggling_preview_privacy() {
     let mut h = Harness::new();
     h.app.page = Page::Monitor;

@@ -387,6 +387,8 @@ fn quarantine_delete_requires_separate_confirmation() {
 #[test]
 fn read_only_scan_disables_both_cleanup_actions() {
     let mut h = Harness::new();
+    // Show the folder recommendation, linked recordings and the key together.
+    h.screen.max.y = 1050.;
     h.app.folder_mode = cleanup::FolderMode::Whole;
     h.app.page = Page::Leftovers;
     h.app.target = "Alpine Studio".into();
@@ -628,7 +630,7 @@ fn compact_windows_fit_settings_and_about_navigation() {
 #[test]
 fn uninstall_click_only_opens_a_confirmation() {
     let mut h = Harness::new();
-    h.click(1026., 240.);
+    h.click_label("Uninstall");
     assert!(matches!(h.app.dialog, Some(Dialog::Uninstall(_))));
     assert!(h.app.task.is_none());
     h.click(90., 420.);
@@ -639,7 +641,7 @@ fn uninstall_click_only_opens_a_confirmation() {
 #[test]
 fn app_details_and_scan_navigation_work() {
     let mut h = Harness::new();
-    h.click(338., 235.);
+    h.click_label("Fixture");
     assert!(matches!(h.app.dialog, Some(Dialog::Details(_))));
     h.click(90., 420.);
     h.click_label("Leftover scan");
@@ -694,6 +696,7 @@ fn enter_on_a_scan_result_does_not_start_another_scan() {
     h.key(egui::Key::Tab); // Cleanup report
     h.key(egui::Key::Tab); // Open Recovery
     h.key(egui::Key::Tab); // Report a bug
+    h.key(egui::Key::Tab); // Installation evidence
     h.key(egui::Key::Tab); // Keep my data
     h.key(egui::Key::Tab); // First folder
     h.key(egui::Key::Enter);

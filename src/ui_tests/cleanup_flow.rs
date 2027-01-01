@@ -1,5 +1,105 @@
 use super::*;
 
+#[test]
+fn queue_import_preview_guards_working_selection_and_marks_versions() {
+    let mut h = Harness::new();
+    let mut first = h.app.catalog.apps[0].clone();
+    first.name = "Twin".into();
+    first.publisher = "Blue".into();
+    first.version = "1.0".into();
+    first.location = r"C:\Applications\Twin".into();
+    let second = Program {
+        id: "user".into(),
+        per_user: true,
+        publisher: "Orange".into(),
+        ..first.clone()
+    };
+    h.app.set_apps(&h.ctx, vec![first.clone(), second.clone()]);
+    h.app.flow.selecting = true;
+    h.app.flow.selected = vec![first.clone()];
+    h.click_label("Save queue");
+    h.app.flow.selected = vec![second.clone()];
+    first.version = "2.0".into();
+    h.app.set_apps(&h.ctx, vec![first.clone(), second.clone()]);
+    h.click_label("Load saved queue");
+    assert!(h.label("Version changed · 1.0 → 2.0").is_some());
+    assert!(h.label("Blue  ·  2.0  ·  System-wide").is_some());
+    h.click_label("Cancel");
+    assert_eq!(
+        h.app.flow.selected.as_slice(),
+        std::slice::from_ref(&second)
+    );
+    h.click_label("Load saved queue");
+    h.click_label("Merge");
+    assert_eq!(h.app.flow.selected, [second, first.clone()]);
+    h.click_label("Load saved queue");
+    h.click_label("Replace");
+    assert_eq!(h.app.flow.selected, [first]);
+    h.click_label("Forget saved queue");
+    h.key(egui::Key::Escape);
+    assert!(h.label("Load saved queue").is_some());
+    h.click_label("Forget saved queue");
+    h.click_label("Confirm");
+    assert!(h.label("Load saved queue").is_none());
+    assert_eq!(h.app.flow.selected.len(), 1);
+    assert!(h.app.task.is_none() && !h.app.flow.running);
+}
+
+#[test]
+fn missing_saved_apps_cannot_erase_the_existing_selection() {
+    let mut h = Harness::new();
+    h.app.flow.selecting = true;
+    h.app.flow.selected = h.app.catalog.apps.clone();
+    h.click_label("Save queue");
+    let current = Program {
+        id: "other".into(),
+        name: "Replacement".into(),
+        ..Default::default()
+    };
+    h.app.set_apps(&h.ctx, vec![current.clone()]);
+    h.app.flow.selected = vec![current.clone()];
+    h.click_label("Load saved queue");
+    assert!(h.label("Missing, changed or protected").is_some());
+    h.click_label("Replace");
+    assert!(matches!(h.app.dialog, Some(Dialog::BatchPlan(_))));
+    h.click_label("Cancel");
+    assert_eq!(h.app.flow.selected, [current]);
+}
+
+#[test]
+fn resume_rebuilds_visible_skipped_apps_with_fresh_commands_without_launching() {
+    let mut h = Harness::new();
+    let a = h.app.catalog.apps[0].clone();
+    let mut b = Program {
+        id: "second".into(),
+        name: "Delta".into(),
+        version: "3".into(),
+        ..a.clone()
+    };
+    let c = Program {
+        id: "third".into(),
+        name: "Echo".into(),
+        ..a.clone()
+    };
+    h.app.flow.selected = vec![a.clone(), b.clone(), c.clone()];
+    h.app.flow.begin().unwrap();
+    h.app.launch_blocked("Unavailable".into());
+    h.app.flow.selected.clear();
+    b.version = "4".into();
+    b.command.push_str(" /updated");
+    h.app.set_apps(&h.ctx, vec![a, b.clone(), c]);
+    h.click_label("Search by app, publisher or ID");
+    h.frame(vec![Event::Text("delta".into())]);
+    h.click_label("Resume skipped apps");
+    assert!(h.label("Version changed · 3 → 4").is_some());
+    assert!(!h.app.flow.running && h.app.flow.selected.is_empty());
+    h.click_label("Use this queue");
+    assert!(h.app.page == Page::Installed && h.app.flow.selecting);
+    assert_eq!(h.app.flow.selected, [b]);
+    assert!(!h.app.flow.running && !h.app.flow.quiet && h.app.task.is_none());
+    assert!(h.app.flow.pending.is_empty());
+}
+
 fn deliver_launch(h: &mut Harness, outcome: Result<Done, String>) {
     let (tx, result) = mpsc::channel();
     h.app.task = Some(Task {

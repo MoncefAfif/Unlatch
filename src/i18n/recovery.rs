@@ -2,6 +2,102 @@ use super::Language;
 
 pub(super) fn message(key: &str, language: Language) -> Option<&'static str> {
     let labels = match key {
+        "Undo last cleanup" => [
+            "Annuler le dernier nettoyage",
+            "التراجع عن آخر تنظيف",
+            "Deshacer la última limpieza",
+            "Letzte Bereinigung rückgängig machen",
+        ],
+        "Only available backups can be restored. This cannot reinstall apps or recover permanently deleted data." => {
+            [
+                "Seules les sauvegardes disponibles sont restaurées. Cette opération ne réinstalle pas les applications et ne récupère pas les données supprimées définitivement.",
+                "يمكن استعادة النسخ المتاحة فقط. لا يمكن إعادة تثبيت التطبيقات أو استعادة البيانات المحذوفة نهائياً.",
+                "Solo se pueden restaurar las copias disponibles. Esto no reinstala aplicaciones ni recupera datos eliminados permanentemente.",
+                "Nur verfügbare Sicherungen können wiederhergestellt werden. Apps werden nicht neu installiert und endgültig gelöschte Daten bleiben gelöscht.",
+            ]
+        }
+        "Cleanup sessions" => [
+            "Sessions de nettoyage",
+            "جلسات التنظيف",
+            "Sesiones de limpieza",
+            "Bereinigungssitzungen",
+        ],
+        "Older backups without a session are listed separately." => [
+            "Les anciennes sauvegardes sans session sont affichées séparément.",
+            "تظهر النسخ القديمة التي بلا جلسة بشكل منفصل.",
+            "Las copias antiguas sin sesión se muestran por separado.",
+            "Ältere Sicherungen ohne Sitzung werden separat aufgeführt.",
+        ],
+        "Review session" => [
+            "Vérifier la session",
+            "مراجعة الجلسة",
+            "Revisar sesión",
+            "Sitzung prüfen",
+        ],
+        "Choose separate backups under Restore by app." => [
+            "Sélectionnez des sauvegardes individuelles sous Restaurer par application.",
+            "اختر نسخاً منفردة من الاستعادة حسب التطبيق.",
+            "Elige copias individuales en Restaurar por aplicación.",
+            "Wählen Sie einzelne Sicherungen unter Nach App wiederherstellen.",
+        ],
+        "Check backups" => [
+            "Contrôler les sauvegardes",
+            "فحص النسخ الاحتياطية",
+            "Comprobar copias",
+            "Sicherungen prüfen",
+        ],
+        "Check every backup and destination before choosing what to restore. This check makes no changes." => {
+            [
+                "Contrôlez les sauvegardes et destinations avant de choisir les éléments à restaurer. Ce contrôle ne modifie rien.",
+                "افحص كل نسخة ووجهتها قبل اختيار ما تريد استعادته. لا يغير الفحص أي شيء.",
+                "Comprueba cada copia y destino antes de elegir qué restaurar. La comprobación no realiza cambios.",
+                "Prüfen Sie alle Sicherungen und Ziele vor der Auswahl. Die Prüfung nimmt keine Änderungen vor.",
+            ]
+        }
+        "Unchecked items will be skipped. All selected backups and destinations are checked again before restoring." => {
+            [
+                "Les éléments décochés seront ignorés. Les sauvegardes choisies et leurs destinations seront revérifiées avant restauration.",
+                "سيتم تخطي العناصر غير المحددة. يعاد فحص النسخ المحددة ووجهاتها قبل الاستعادة.",
+                "Se omitirán los elementos sin marcar. Se volverán a comprobar las copias seleccionadas y sus destinos antes de restaurar.",
+                "Nicht ausgewählte Einträge werden übersprungen. Alle ausgewählten Sicherungen und Ziele werden vor dem Wiederherstellen erneut geprüft.",
+            ]
+        }
+        "Restore to original location" => [
+            "Restaurer à l’emplacement d’origine",
+            "استعادة إلى الموقع الأصلي",
+            "Restaurar en la ubicación original",
+            "Am ursprünglichen Ort wiederherstellen",
+        ],
+        "Review files" => [
+            "Vérifier les fichiers",
+            "مراجعة الملفات",
+            "Revisar archivos",
+            "Dateien prüfen",
+        ],
+        "Recover selected files?" => [
+            "Récupérer les fichiers sélectionnés ?",
+            "هل تريد استعادة الملفات المحددة؟",
+            "¿Recuperar los archivos seleccionados?",
+            "Ausgewählte Dateien wiederherstellen?",
+        ],
+        "Each file goes into a separate numbered folder. The backup stays in Recovery." => [
+            "Chaque fichier est copié dans un dossier numéroté distinct. La sauvegarde reste disponible.",
+            "ينسخ كل ملف إلى مجلد مرقم مستقل. تبقى النسخة متاحة في الاستعادة.",
+            "Cada archivo se copia en una carpeta numerada independiente. La copia de seguridad permanece en Recuperación.",
+            "Jede Datei wird in einen eigenen nummerierten Ordner kopiert. Die Sicherung bleibt unter Wiederherstellung erhalten.",
+        ],
+        "Copy files" => [
+            "Copier les fichiers",
+            "نسخ الملفات",
+            "Copiar archivos",
+            "Dateien kopieren",
+        ],
+        "Copying and verifying selected files…" => [
+            "Copie et vérification des fichiers sélectionnés…",
+            "جارٍ نسخ الملفات المحددة والتحقق منها…",
+            "Copiando y verificando los archivos seleccionados…",
+            "Ausgewählte Dateien werden kopiert und geprüft…",
+        ],
         "All backups" => [
             "Toutes les sauvegardes",
             "كل النسخ الاحتياطية",

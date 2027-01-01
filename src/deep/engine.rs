@@ -207,7 +207,7 @@ fn browser(name: &str) -> Option<(&'static str, &'static str)> {
 
 // Never open a registration's raw InstallLocation. Reconstruct a descendant
 // using safe literal names beneath one of the fixed, system-provided roots.
-fn registered_path(roots: &[(Area, PathBuf)], location: &str) -> Option<PathBuf> {
+pub(super) fn registered_path(roots: &[(Area, PathBuf)], location: &str) -> Option<PathBuf> {
     let path = location.trim_end_matches('\\');
     for (area, root) in roots {
         if !matches!(area, Area::Shared | Area::Data | Area::Programs) {

@@ -1,5 +1,9 @@
 # Contributing app detection rules
 
+Version 0.13.0 indexes **591 apps, 45 aliases and 598 folder names**. The original catalog and [470 additional rules](windows.md) pass through one parser. Collisions across the two sources invalidate the catalog. The test suite checks every rule against a similarly named neighbor.
+
+The [Windows supplement](windows.json) and [isolated layout fixtures](layouts.json) are adapted from Winapp2 under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). See [attribution and reference lines](windows.md). Contribute independently verified new rules to the original catalog.
+
 [apps.json](apps.json) maps Windows display names to exact folder names. Unlatch embeds this file when it builds. The scanner runs on demand and never downloads rules or runs code from them.
 
 Version 0.9.0 covers **121 apps**, 33 alternate display names and 128 directory names. The [folder reference table](evidence.md) lists the source for each spelling and explains the limits of the evidence. It includes desktop app profiles, install directories and earlier releases. It does not imply that all 121 products have been installed and removed in a lab.

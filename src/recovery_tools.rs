@@ -14,6 +14,9 @@ use windows_sys::Win32::{
     Storage::FileSystem::GetDiskFreeSpaceExW, UI::Shell::CSIDL_LOCAL_APPDATA,
 };
 
+mod plan;
+use plan::{Checked, Destination};
+pub(crate) use plan::{current_session, set_session};
 mod ui;
 pub(crate) use ui::integrity_label;
 
@@ -43,6 +46,10 @@ pub(crate) struct Preview {
 // when a save or profile appears after the preview sample has filled up.
 pub(crate) fn personal_file_name(name: &str) -> bool {
     hint(name).is_some()
+}
+
+pub(crate) fn settings_name(name: &str) -> bool {
+    hint(name) == Some(2)
 }
 
 fn hint(name: &str) -> Option<usize> {
@@ -144,6 +151,14 @@ impl Preview {
     /// matches cannot be hidden by a large cache at the start of a scan.
     pub(crate) fn personal_data(&self) -> bool {
         self.samples[..HINTS.len()].iter().any(|&n| n != 0)
+    }
+    pub(crate) fn advice(&self, cache: bool) -> crate::advice::Advice {
+        crate::advice::Advice::choose(
+            false,
+            self.samples[0] + self.samples[1] + self.samples[3] > 0,
+            self.samples[2] > 0,
+            cache,
+        )
     }
 
     // Keep a fixed number of rows per category, even for very long names
@@ -351,6 +366,29 @@ fn search_query(query: &str) -> String {
         .to_lowercase()
 }
 
+// Only normalize the query. Preserve the registry view of each backup, and
+// keep a pasted Wow6432Node path from matching a native 64-bit sibling.
+fn registry_query(text: &str) -> (String, bool) {
+    let mut query = text.trim_end_matches('\\');
+    if let Some(tail) = query.strip_prefix("computer\\")
+        && (tail.starts_with("hkey_") || tail.starts_with("hkcu\\") || tail.starts_with("hklm\\"))
+    {
+        query = tail;
+    }
+    let mut path = if let Some(tail) = query.strip_prefix("hkey_current_user\\") {
+        format!("hkcu\\{tail}")
+    } else if let Some(tail) = query.strip_prefix("hkey_local_machine\\") {
+        format!("hklm\\{tail}")
+    } else {
+        query.to_owned()
+    };
+    if let Some(tail) = path.strip_prefix("hklm\\software\\wow6432node\\") {
+        path = format!("hklm\\software\\{tail}");
+        return (path, true);
+    }
+    (path, false)
+}
+
 impl<'a> Visible<'a> {
     pub(crate) fn new(items: &'a Recovery, query: &str, largest_first: bool) -> Self {
         let q = search_query(query);
@@ -375,12 +413,19 @@ impl<'a> Visible<'a> {
         if largest_first {
             folders.sort_by_key(|b| std::cmp::Reverse(b.bytes));
         }
+        let (key, view32) = registry_query(&q);
         let registry = items
             .registry
             .iter()
             .filter(|b| match exact {
                 Some(app) => b.item.name().to_lowercase() == app,
-                None => q.is_empty() || b.item.path().to_lowercase().contains(&q),
+                None => {
+                    let path = b.item.path().to_lowercase();
+                    q.is_empty()
+                        || (!key.is_empty()
+                            && (!view32 || b.item.machine32())
+                            && path.contains(&key))
+                }
             })
             .collect();
         Self {
@@ -474,12 +519,13 @@ pub(crate) struct Summary {
     failures: Vec<String>,
     log_failed: bool,
     alternate: Option<PathBuf>,
+    restored_folders: Vec<PathBuf>,
     open_error: Option<String>,
 }
 
 fn restore_each(
     entries: &[Entry],
-    restore: impl Fn(&Entry) -> Result<(), String>,
+    mut restore: impl FnMut(&Entry) -> Result<(), String>,
     record: impl Fn(&Entry, bool) -> Result<(), String>,
 ) -> Summary {
     let mut report = Summary::default();
@@ -508,8 +554,10 @@ pub(crate) enum Action {
     Preview(Box<cleanup::Backup>),
     BrowseFiles(Box<cleanup::Backup>),
     RecoverFile(Box<cleanup::FileIndex>, usize),
+    RecoverFiles(Box<cleanup::FileIndex>, Vec<usize>),
     RestoreAside(Box<cleanup::Backup>, PathBuf),
-    Restore(Vec<Entry>),
+    Inspect(Vec<Entry>),
+    Restore(Vec<Checked>),
 }
 
 pub(crate) enum Outcome {
@@ -518,6 +566,7 @@ pub(crate) enum Outcome {
     Verified(Box<Recovery>),
     Previewed(Result<Box<cleanup::RestorePreview>, String>),
     FileList(Result<Box<cleanup::FileIndex>, String>),
+    Inspected(Vec<Checked>),
     Restored(Summary),
 }
 
@@ -525,15 +574,21 @@ impl Action {
     pub(crate) fn writing(&self) -> bool {
         matches!(
             self,
-            Self::Restore(_) | Self::RestoreAside(..) | Self::RecoverFile(..)
+            Self::Restore(_)
+                | Self::RestoreAside(..)
+                | Self::RecoverFile(..)
+                | Self::RecoverFiles(..)
         )
     }
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Dashboard => "Reading storage usage…",
             Self::Verify => "Verifying backups…",
-            Self::Preview(_) | Self::BrowseFiles(_) => "Checking backup contents and destination…",
+            Self::Preview(_) | Self::BrowseFiles(_) | Self::Inspect(_) => {
+                "Checking backup contents and destination…"
+            }
             Self::RecoverFile(..) => "Copying and verifying the file…",
+            Self::RecoverFiles(..) => "Copying and verifying selected files…",
             Self::RestoreAside(..) => "Restoring to a new folder…",
             Self::Restore(_) => "Restoring selected backups…",
         }
@@ -566,6 +621,38 @@ impl Action {
                 let folder = path.parent().map(Path::to_owned);
                 recovery_report(&index.backup().app, "Recover a file", &path, folder, result)
             }
+            Self::RecoverFiles(index, ids) => {
+                let mut report = Summary::default();
+                match index.recover_many(&ids) {
+                    Err(reason) => report.failures.push(reason),
+                    Ok(results) => {
+                        for (i, result) in ids.into_iter().zip(results) {
+                            let Some(path) = index.multi_destination(i) else {
+                                continue;
+                            };
+                            report.alternate =
+                                path.parent().and_then(Path::parent).map(Path::to_owned);
+                            let detail = match &result {
+                                Ok(()) => path.display().to_string(),
+                                Err(error) => format!("{} — {error}", path.display()),
+                            };
+                            report.log_failed |= history::record(
+                                &index.backup().app,
+                                "Recover a file",
+                                &detail,
+                                result.is_ok(),
+                            )
+                            .is_err();
+                            if result.is_ok() {
+                                report.successes += 1;
+                            } else {
+                                report.failures.push(detail);
+                            }
+                        }
+                    }
+                }
+                Outcome::Restored(report)
+            }
             Self::RestoreAside(backup, path) => {
                 let result = cleanup::restore_aside(&backup, &path);
                 recovery_report(
@@ -576,9 +663,10 @@ impl Action {
                     result,
                 )
             }
-            Self::Restore(entries) => {
-                Outcome::Restored(restore_each(&entries, Entry::restore, Entry::record))
+            Self::Inspect(entries) => {
+                Outcome::Inspected(entries.into_iter().map(Checked::new).collect())
             }
+            Self::Restore(entries) => Outcome::Restored(plan::restore_group(entries)),
         }
     }
 }
@@ -615,6 +703,8 @@ pub(crate) struct Tools {
     restore: Option<Box<cleanup::RestorePreview>>,
     selection: Vec<Entry>,
     review: Option<Vec<Entry>>,
+    checked: Option<Vec<Checked>>,
+    session: Option<(String, String, u64)>,
     requested: bool,
     summary: Option<Summary>,
 }
@@ -625,12 +715,41 @@ impl Tools {
         self.selection.clear();
         self.requested = false;
         self.review = None;
+        self.checked = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pasted_regedit_paths_find_backups_with_the_right_view() {
+        let items = Recovery {
+            registry: vec![registry::example()],
+            ..Default::default()
+        };
+        for q in [
+            r#""Computer\HKEY_CURRENT_USER\Software\Alpine Studio""#,
+            "HKEY_CURRENT_USER/Software/ALPINE STUDIO/",
+            r"HKCU\Software\Alpine Studio",
+        ] {
+            assert_eq!(Visible::new(&items, q, false).registry.len(), 1);
+        }
+        assert!(
+            Visible::new(
+                &items,
+                r"Computer\HKEY_LOCAL_MACHINE\Software\Alpine Studio",
+                false
+            )
+            .registry
+            .is_empty()
+        );
+        let query = search_query(r"Computer\HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Alpine Studio");
+        assert_eq!(
+            registry_query(&query),
+            (r"hklm\software\alpine studio".into(), true)
+        );
+    }
     #[test]
     fn preview_has_room_for_late_saves_and_bounds_untrusted_names() {
         let mut p = Preview::default();

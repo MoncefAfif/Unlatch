@@ -59,8 +59,16 @@ struct Catalog {
     folders: BTreeMap<String, usize>,
 }
 
+#[cfg(test)]
 fn parse(data: &str) -> Option<Catalog> {
-    let rules = serde_json::from_str::<Vec<Rule>>(data).ok()?;
+    parse_many(&[data])
+}
+
+fn parse_many(sources: &[&str]) -> Option<Catalog> {
+    let mut rules = Vec::new();
+    for data in sources {
+        rules.extend(serde_json::from_str::<Vec<Rule>>(data).ok()?);
+    }
     if rules.is_empty() || rules.len() > 1024 {
         return None;
     }
@@ -102,7 +110,13 @@ fn parse(data: &str) -> Option<Catalog> {
 
 fn catalog() -> &'static Catalog {
     static RULES: OnceLock<Catalog> = OnceLock::new();
-    RULES.get_or_init(|| parse(include_str!("../../rules/apps.json")).unwrap_or_default())
+    RULES.get_or_init(|| {
+        parse_many(&[
+            include_str!("../../rules/apps.json"),
+            include_str!("../../rules/windows.json"),
+        ])
+        .unwrap_or_default()
+    })
 }
 
 pub(super) fn all() -> &'static [Rule] {
@@ -115,7 +129,9 @@ mod tests {
 
     #[test]
     fn shipped_rules_identify_known_aliases_without_substrings() {
-        assert!(all().len() >= 121);
+        assert!(all().len() >= 591);
+        assert_eq!(by_folder("FalloutShelter").unwrap().name, "Fallout Shelter");
+        assert!(by_folder("FalloutShelter-old").is_none());
         let name = "Microsoft Visual Studio Code (User)";
         assert_eq!(by_folder("Code").unwrap().name, by_app(name).unwrap().name);
         assert_eq!(

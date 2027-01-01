@@ -416,7 +416,10 @@ impl App {
                     }
                     see_scan |= button(ui,"Leftover scan",false).clicked();
                 },
-                _ => open_matches = largest(ui,apps,&mut self.nav.top_count,&mut selected,query),
+                _ => {
+                    self.space.dashboard(ui,apps,query);
+                    open_matches = largest(ui,apps,&mut self.nav.top_count,&mut selected,query);
+                },
             }
         });
         if open_matches {

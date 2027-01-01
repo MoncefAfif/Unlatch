@@ -110,15 +110,7 @@ impl App {
             Modal::new(Id::new("busy")).frame(card()).show(ctx, |ui| {
                 ui.set_width(384.);
                 if self.flow.running {
-                    heading(ui,format!("{}   {} / {}",tr("Batch uninstall"),self.flow.index,self.flow.total),18.);
-                    if let Some(app)=self.flow.selected.first(){
-                        ui.add(Label::new(&app.name).truncate()).on_hover_text(&app.name);
-                    }
-                    ui.add(ProgressBar::new((self.flow.index-1) as f32 / self.flow.total as f32));
-                    if self.flow.cancelled {note(ui,"No more uninstallers will start.");}
-                    else if !self.flow.queue.is_empty() && button(ui,"Cancel remaining",false).clicked(){
-                        self.flow.cancelled=true;
-                    }
+                    self.flow.dashboard(ui);
                 }
                 if task.wait.is_some(){crate::workflow::timeline(ui,1);}
                 let timeout = task.wait.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs() >= 120);
@@ -546,11 +538,15 @@ impl App {
                 if active { accent() } else { muted() },
             );
         }
+        ui.add_space(4.);
+        if self.library.bar(ui, c) {
+            self.reset_scroll = true;
+        }
         if changed {
             c.filter();
             self.reset_scroll = true;
         }
-        ui.add_space(9.);
+        ui.add_space(4.);
         if c.rows.is_empty() {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -567,7 +563,7 @@ impl App {
                         },
                         16.,
                     );
-                    if c.scope != Scope::All || !c.search.is_empty() {
+                    if c.scope != Scope::All || !c.search.is_empty() || c.group.is_some() {
                         if quick_filters(ui, &mut c.search) {
                             c.filter();
                             self.reset_scroll = true;
@@ -575,6 +571,8 @@ impl App {
                         if button(ui, "Clear search and filters", false).clicked() {
                             c.search.clear();
                             c.scope = Scope::All;
+                            c.group = None;
+                            c.members = None;
                             c.filter();
                             self.reset_scroll = true;
                         }
@@ -901,22 +899,19 @@ fn quick_filters(ui: &mut Ui, search: &mut String) -> bool {
     changed
 }
 
-fn filter_query(text: &str, token: &'static str) -> (bool, String) {
+pub(crate) fn filter_query(text: &str, token: &'static str) -> (bool, String) {
     let mut enabled = false;
     let mut words: Vec<_> = crate::model::AppSearch::words(text)
         .filter(|word| {
-            let same = word.eq_ignore_ascii_case(token);
+            let same = word.eq_ignore_ascii_case(token)
+                || (token == "size:unknown" && word.eq_ignore_ascii_case("missing:size"));
             enabled |= same;
             !same
         })
         .collect();
     if !enabled {
         if token.starts_with("size:") {
-            words.retain(|s| {
-                !s.eq_ignore_ascii_case("size:unknown")
-                    && !s.eq_ignore_ascii_case("size:>=1GB")
-                    && !s.eq_ignore_ascii_case("missing:size")
-            });
+            words.retain(|s| !crate::model::AppSearch::size_filter(s));
         }
         words.push(token);
     }

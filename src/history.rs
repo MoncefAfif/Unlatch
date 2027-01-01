@@ -168,10 +168,12 @@ const SEAL_OVERHEAD: usize = 64 * 1024;
 
 fn state_limit(name: &str) -> io::Result<usize> {
     match name {
-        "settings.dat" | "resume.dat" | "queue.dat" | "space.dat" => Ok(1024 * 1024),
+        "settings.dat" | "resume.dat" | "queue.dat" | "space.dat" | "library.dat" => {
+            Ok(1024 * 1024)
+        }
         "batch.dat" => Ok(4 * 1024 * 1024),
         "snapshot.dat" => Ok(10 * 1024 * 1024),
-        "sessions.dat" => Ok(32 * 1024 * 1024),
+        "sessions.dat" | "recordings.dat" => Ok(32 * 1024 * 1024),
         _ => Err(io::Error::other("Unknown state file.")),
     }
 }
@@ -297,7 +299,14 @@ pub(crate) fn update_local(
 ) -> io::Result<()> {
     if !matches!(
         name,
-        "space.dat" | "resume.dat" | "queue.dat" | "settings.dat" | "sessions.dat" | "batch.dat"
+        "space.dat"
+            | "resume.dat"
+            | "queue.dat"
+            | "settings.dat"
+            | "sessions.dat"
+            | "batch.dat"
+            | "recordings.dat"
+            | "library.dat"
     ) {
         return Err(io::Error::other("Invalid state file."));
     }

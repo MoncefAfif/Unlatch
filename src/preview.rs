@@ -159,6 +159,9 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
         return false;
     }
     let path = match app.page {
+        Page::Installed if matches!(app.dialog, Some(crate::Dialog::Details(_))) => {
+            "assets/details.png"
+        }
         Page::Installed if app.nav.view == crate::navigator::View::Grid => "assets/grid.png",
         Page::Installed => "assets/preview.png",
         Page::Deep => "assets/deep.png",
@@ -184,8 +187,16 @@ pub fn capture(app: &mut App, size: [usize; 2], pixels: &[u32]) -> bool {
     png.write_header().unwrap().write_image_data(&rgb).unwrap();
     app.frame_count = 0;
     app.page = match app.page {
-        Page::Installed if app.nav.view != crate::navigator::View::Grid => {
+        Page::Installed if app.dialog.is_some() => {
+            app.dialog = None;
             app.nav.view = crate::navigator::View::Grid;
+            Page::Installed
+        }
+        Page::Installed if app.nav.view != crate::navigator::View::Grid => {
+            let mut example = app.catalog.apps[0].clone();
+            example.location = r"C:\Program Files\Boreal Notes".into();
+            example.command = r#""C:\Program Files\Boreal Notes\Uninstall.exe""#.into();
+            app.dialog = Some(crate::Dialog::Details(example));
             Page::Installed
         }
         Page::Installed => Page::Leftovers,

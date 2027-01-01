@@ -7,7 +7,9 @@ use crate::{
     windows_tools::paths,
 };
 mod export;
+mod recordings;
 use egui::{ScrollArea, Ui};
+use recordings::{Library, Origin};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::OpenOptions,
@@ -31,7 +33,7 @@ type Rows = Arc<Mutex<VecDeque<(u64, String)>>>;
 
 // Keep source health outside the rolling log. A filter or 2,048 later events
 // must not hide the fact that one of the watchers failed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Source {
     #[default]
     Starting,
@@ -53,7 +55,8 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Coverage {
     folder: Source,
     registry: Source,
@@ -234,6 +237,8 @@ pub(crate) struct Session {
     stop: Option<Arc<AtomicBool>>,
     started: Option<Instant>,
     initialized: bool,
+    origin: Option<Origin>,
+    library: Library,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -398,19 +403,25 @@ fn watch_folder(path: &Path, log: &Log) {
 // None means the key was enumerated but its timestamp could not be read.
 // Presence is still known, so don't invent a removal or suppress other keys.
 type State = BTreeMap<String, Option<String>>;
-fn diff(before: &State, after: &State, mut send: impl FnMut(String)) {
+fn diff_keys(before: &State, after: &State, mut send: impl FnMut(&str, String)) {
     for (id, name) in after {
         match (before.get(id), name) {
-            (None, name) => send(format!("Added   {}", name.as_ref().unwrap_or(id))),
-            (Some(Some(old)), Some(new)) if old != new => send(format!("Changed   {old} → {new}")),
+            (None, name) => send(id, format!("Added   {}", name.as_ref().unwrap_or(id))),
+            (Some(Some(old)), Some(new)) if old != new => {
+                send(id, format!("Changed   {old} → {new}"))
+            }
             _ => {}
         }
     }
     for (id, name) in before {
         if !after.contains_key(id) {
-            send(format!("Removed   {}", name.as_ref().unwrap_or(id)));
+            send(id, format!("Removed   {}", name.as_ref().unwrap_or(id)));
         }
     }
+}
+#[cfg(test)]
+fn diff(before: &State, after: &State, mut send: impl FnMut(String)) {
+    diff_keys(before, after, |_, event| send(event));
 }
 fn retain_stamps(current: &mut State, previous: Option<&State>) -> bool {
     let mut incomplete = false;
@@ -553,16 +564,29 @@ fn registry(branch: &str) -> Option<State> {
 struct Reading {
     last: Option<State>,
     missed: bool,
+    unreadable: std::collections::BTreeSet<String>,
 }
 impl Reading {
     fn observe(&mut self, current: Option<State>, mut send: impl FnMut(String)) {
-        let Some(next) = current else {
+        let Some(mut next) = current else {
             self.missed = true;
             return;
         };
+        // A key with a missing timestamp is still present. Keep its last
+        // known value, but mark only that key's next difference as uncertain.
+        // Reading a neighbouring key successfully must not close this gap.
+        let mut unreadable = std::collections::BTreeSet::new();
+        for (id, value) in &next {
+            if value.is_none() {
+                unreadable.insert(id.clone());
+            }
+        }
+        if !unreadable.is_empty() {
+            retain_stamps(&mut next, self.last.as_ref());
+        }
         if let Some(old) = &self.last {
-            diff(old, &next, |event| {
-                send(if self.missed {
+            diff_keys(old, &next, |id, event| {
+                send(if self.missed || self.unreadable.contains(id) {
                     format!("After gap · {event}")
                 } else {
                     event
@@ -570,6 +594,7 @@ impl Reading {
             });
         }
         self.last = Some(next);
+        self.unreadable = unreadable;
         self.missed = false;
     }
 }
@@ -596,10 +621,10 @@ fn watch_registry(branch: String, log: Log) {
     let mut warned = false;
     while !log.stopped() {
         let start = Instant::now();
-        let mut current = registry(&branch);
+        let current = registry(&branch);
         let gap = current
-            .as_mut()
-            .is_some_and(|state| retain_stamps(state, prev.last.as_ref()));
+            .as_ref()
+            .is_some_and(|state| state.values().any(Option::is_none));
         let next = programs();
         let valid = (current.is_some(), next.is_some());
         if (gap || !valid.0 || !valid.1) && !warned {
@@ -662,10 +687,15 @@ impl Session {
     fn end(&mut self) {
         if let Some(stop) = self.stop.take() {
             stop.store(true, Ordering::Release);
+            if let Some(origin) = &mut self.origin {
+                origin.finish();
+            }
         }
     }
     fn start(&mut self) {
         self.end();
+        self.origin = Some(Origin::start(&self.path, &self.branch));
+        self.library.reset_binding();
         self.filter.clear();
         self.scope = Scope::All;
         let stop = Arc::new(AtomicBool::new(false));
@@ -695,8 +725,14 @@ impl Session {
     pub(crate) fn healthy(&self) -> bool {
         self.running() && self.coverage().healthy()
     }
-    pub fn show(&mut self, ui: &mut Ui, focus: bool) -> Option<Result<Preview, String>> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        focus: bool,
+        apps: &[crate::Program],
+    ) -> Option<Result<Preview, String>> {
         let mut preview = None;
+        self.library.poll(ui);
         if !self.initialized {
             self.initialized = true;
             self.branch = r"Software\Microsoft\Windows\CurrentVersion\Uninstall".into();
@@ -716,16 +752,17 @@ impl Session {
                     ui.colored_label(color,format!("●  {} s",self.started.map_or(0,|t|t.elapsed().as_secs())));
                     if button(ui,"Stop recording",true).clicked(){self.end();}
                 }else{
-                    ui.add_enabled_ui(!cfg!(feature="preview") && !self.path.is_empty() && branch_valid(&self.branch),|ui|{
+                    ui.add_enabled_ui(!cfg!(feature="preview") && !self.library.busy() && !self.path.is_empty() && branch_valid(&self.branch),|ui|{
                         if button(ui,"Start recording",true).clicked(){self.start();}
                     });
-                    if self.started.is_some() && button(ui,"Clear timeline",false).clicked(){self.rows=Rows::default();self.started=None;self.filter.clear();self.scope=Scope::All;}
+                    if self.started.is_some() && !self.library.busy() && button(ui,"Clear timeline",false).clicked(){self.clear_timeline();}
                 }
             });
             if self.started.is_some() {
                 self.coverage().show(ui,self.running());
             }
             note(ui,"Live file events in one folder. Every second, compare apps and immediate subkeys under HKCU and HKLM. Other programs can contribute changes.");
+            if self.origin.is_some() && !self.running(){note(ui,"Next recording");}
             ui.add_enabled_ui(!self.running(),|ui|{
                 egui::Grid::new("live path").num_columns(2).show(ui,|ui|{
                     ui.label(tr("Local folder"));ui.add(egui::TextEdit::singleline(&mut self.path).desired_width((ui.available_width()-24.).max(175.)));ui.end_row();
@@ -734,7 +771,14 @@ impl Session {
             });
             if !branch_valid(&self.branch){ui.colored_label(danger(),r"Enter a branch under Software\…");}
             note(ui,"Only the latest 2,048 events are kept in memory. Starting a session clears the previous timeline.");
+            if !self.running(){
+                self.recording_controls(ui,apps);
+            }
             if self.started.is_some(){
+                if let Some(origin)=&self.origin {
+                    origin.show(ui);
+                    if !self.library.binding.name.is_empty(){ui.label(self.library.binding.title());}
+                }
                 preview = self.events(ui, focus);
             }
         });
@@ -803,13 +847,24 @@ impl Session {
         if lines.is_empty() && filter.active() {
             note(ui, "No matching events");
         }
+        let linked = self.library.binding.folded_name();
+        if !linked.is_empty() {
+            note(
+                ui,
+                "Event names are clues only. Unattributed activity may belong to other programs.",
+            );
+        }
         let mut scroll = ScrollArea::vertical().max_height(210.).id_salt("events");
         if changed {
             scroll = scroll.vertical_scroll_offset(0.);
         }
         scroll.show_rows(ui, 19., lines.len(), |ui, range| {
             for (t, s) in &lines[range] {
-                let line = format!("+{t:04}s    {s}");
+                let line = if linked.is_empty() {
+                    format!("+{t:04}s    {s}")
+                } else {
+                    format!("+{t:04}s    {}  ·  {s}", tr(recordings::hint(s, &linked)))
+                };
                 ui.add(egui::Label::new(&line).truncate())
                     .on_hover_text(line);
             }
@@ -980,6 +1035,37 @@ mod tests {
         assert!(branch_valid(r"Software\Example"));
         assert!(!branch_valid(r"Software\..\System"));
         assert!(!branch_valid("SYSTEM"));
+    }
+    #[test]
+    fn partial_registry_gap_taints_only_the_affected_key_until_the_next_reading() {
+        let mut r = Reading::default();
+        let state = |a: Option<&str>, b: &str| {
+            Some(State::from([
+                ("a".into(), a.map(str::to_owned)),
+                ("b".into(), Some(b.into())),
+            ]))
+        };
+        let mut events = Vec::new();
+        for sample in [
+            state(Some("A"), "M"),
+            state(None, "N"),
+            state(None, "N"),
+            state(Some("B"), "O"),
+            state(Some("C"), "O"),
+        ] {
+            r.observe(sample, |line| events.push(line));
+        }
+        assert_eq!(
+            events,
+            [
+                "Changed   M → N",
+                "After gap · Changed   A → B",
+                "Changed   N → O",
+                "Changed   B → C"
+            ]
+        );
+        let filter = Filter::new(Scope::AfterGap, "");
+        assert_eq!(events.iter().filter(|e| filter.includes(e)).count(), 1);
     }
     #[test]
     fn missing_timestamps_do_not_invent_changes_or_mask_other_keys() {

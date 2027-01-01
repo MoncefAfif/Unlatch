@@ -385,6 +385,19 @@ fn recreate(
     Ok(())
 }
 
+pub(super) fn check_destination(scope: Scope, name: &str) -> io::Result<()> {
+    let parent = software(scope, KEY_CREATE_SUB_KEY)?;
+    match parent.open_subkey_with_options_flags(name, REG_OPTION_OPEN_LINK, scope.view() | KEY_READ)
+    {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "The registry key already exists. Nothing was overwritten.",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn restore(scope: Scope, name: &str, tree: &Tree) -> io::Result<()> {
     restore_at(
         &software(scope, KEY_CREATE_SUB_KEY)?,

@@ -41,6 +41,56 @@ fn filter_shortcuts_keep_scope_and_quoted_phrases_in_each_layout() {
 }
 
 #[test]
+fn details_sidebar_supports_favorites_history_and_keyboard_filtering() {
+    let mut h = Harness::new();
+    h.app.dialog = Some(Dialog::Details(h.app.catalog.apps[0].clone()));
+    h.click_label("Favorite");
+    h.click_label("Uninstall and cleanup history");
+    assert!(h.label("No recorded actions for this name.").is_some());
+    h.key(egui::Key::Escape);
+    assert!(h.app.dialog.is_none());
+    let toggle = || Event::Key {
+        key: egui::Key::F,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+    };
+    h.frame(vec![toggle()]);
+    assert_eq!(h.app.catalog.group.as_deref(), Some(""));
+    assert_eq!(h.app.catalog.rows, [0]);
+    h.click_label("All groups");
+    assert!(h.app.catalog.group.is_none());
+    assert_eq!(h.app.catalog.rows.len(), h.app.catalog.apps.len());
+}
+
+#[test]
+fn size_shortcuts_replace_custom_ranges_without_overwriting_quoted_filters() {
+    let filter = crate::ui::filter_query;
+    assert_eq!(
+        filter(
+            r#""size:4GB" size:<250MB SIZE:>=20KB scope:user"#,
+            "size:unknown"
+        ),
+        (false, r#""size:4GB" scope:user size:unknown"#.into())
+    );
+    assert_eq!(
+        filter("missing:size", "size:unknown"),
+        (true, String::new())
+    );
+    assert_eq!(filter("size:<=5MB abc", "size:>=1GB").1, "abc size:>=1GB");
+    let named = Program {
+        name: "size:4GB".into(),
+        ..Default::default()
+    };
+    assert!(
+        crate::model::AppSearch::new(r#""size:4GB""#)
+            .rank(&named)
+            .is_some()
+    );
+}
+
+#[test]
 fn palette_empty_quotes_do_not_open_the_first_app() {
     let mut h = Harness::new();
     h.app.nav.start();

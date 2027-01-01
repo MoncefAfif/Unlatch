@@ -77,6 +77,14 @@ pub(crate) struct AppSearch {
 }
 
 impl AppSearch {
+    pub(crate) fn size_filter(word: &str) -> bool {
+        !word.starts_with('"')
+            && matches!(
+                Term::parse(word.replace('"', "").to_ascii_lowercase()),
+                Term::Size(..) | Term::UnknownSize
+            )
+    }
+
     // Preserve the user's original spelling and quoted phrases when toggling
     // a shortcut. A field-like word inside a quoted name is literal text.
     pub(crate) fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -93,9 +101,16 @@ impl AppSearch {
     pub(crate) fn new(text: &str) -> Self {
         let phrase = text.trim().to_lowercase().replace('/', "\\");
         let mut terms: Vec<_> = Self::words(&phrase)
-            .map(|word| word.replace('"', ""))
-            .filter(|word| !word.is_empty())
-            .map(Term::parse)
+            .filter_map(|word| {
+                let value = word.replace('"', "");
+                (!value.is_empty()).then(|| {
+                    if word.starts_with('"') {
+                        Term::Any(value)
+                    } else {
+                        Term::parse(value)
+                    }
+                })
+            })
             .collect();
         // Quoting without entering a term must not select every app.
         if terms.is_empty() && !phrase.is_empty() {

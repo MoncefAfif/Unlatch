@@ -155,7 +155,18 @@ fn run() {
     let mut decoys = BTreeMap::new();
     // Seed all apps before the first scan. Each has a direct folder and
     // a publisher-nested folder on opposite sides of the profile.
-    for (index, (name, folder)) in APPS.into_iter().enumerate() {
+    let more: Vec<_> = (1..=70)
+        .map(|n| {
+            let folder = format!("Lark Suite {n:02}");
+            let suffix = ["", " (x64)", " (x86)", " (32-bit)", " (64-bit)"][n % 5];
+            (format!("{folder}{suffix}"), folder)
+        })
+        .collect();
+    for (index, (name, folder)) in APPS
+        .into_iter()
+        .chain(more.iter().map(|(a, b)| (a.as_str(), b.as_str())))
+        .enumerate()
+    {
         let publisher = if index % 2 == 0 {
             "Slate Labs"
         } else {
@@ -272,4 +283,63 @@ fn run() {
     assert!(unexpected.is_empty(), "false positives: {unexpected:?}");
     assert_eq!(missed, 0);
     assert_eq!(untouched, decoys.len());
+}
+
+// All writes are in an isolated profile. Only the root names and their local
+// or roaming locations come from real app references. Contents are synthetic.
+#[test]
+fn documented_layouts_keep_user_data_and_restore_only_the_selected_cache() {
+    std::thread::spawn(|| {
+        let root = std::env::temp_dir().join(format!("ul-layouts-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let profile = Profile(root);
+        set_test_profile(profile.0.clone());
+        let roots = Roots::current().unwrap();
+        assert_eq!(roots.local, profile.0.join("Local"));
+        assert_eq!(roots.roaming, profile.0.join("Roaming"));
+        fs::create_dir(&roots.local).unwrap();
+        fs::create_dir(&roots.roaming).unwrap();
+        let cases: Vec<(String,bool,String,usize)> = serde_json::from_str(include_str!("../../rules/layouts.json")).unwrap();
+        assert!(cases.len()>=50);
+        let mut visited=BTreeSet::new();
+        let mut restored=0;
+        let mut moved_bytes=0;
+        for (name, local, folder, line) in &cases {
+            let base=if *local { &roots.local } else { &roots.roaming };
+            let home=base.join(folder);
+            let decoy=base.join(format!("{folder}-old"));
+            let cache=home.join("Cache");
+            let personal=home.join("GPUCache");
+            assert!(visited.insert(home.clone()));
+            for p in [&decoy,&cache,&personal] {fs::create_dir_all(p).unwrap();}
+            let bytes = format!("layout-{line}");
+            fs::write(cache.join("test.bin"), &bytes).unwrap();
+            fs::write(personal.join("slot.sav"), b"save").unwrap();
+            fs::write(home.join("profile.json"), b"settings").unwrap();
+            fs::write(decoy.join("test.bin"), b"unrelated").unwrap();
+            let app=Program{name:name.clone(),..Default::default()};
+            let (found,warnings)=scan_with_warnings(&app).unwrap();
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+            assert_eq!(found.len(),1,"{name}");
+            // Compare actual directory identities. Windows preserves casing
+            // even when the registration uses a different spelling.
+            assert_eq!(identity(&directory(&home,false).unwrap()).unwrap(),found[0].identity);
+            let candidates=&found[0].caches;
+            assert_eq!(candidates.len(),2);
+            let protected=candidates.iter().find(|f|f.identity==identity(&directory(&personal,false).unwrap()).unwrap()).unwrap();
+            assert!(protected.preview.personal_data());
+            assert!(roots.move_leftover(&app,protected,FolderMode::KeepData).is_err());
+            let selected=candidates.iter().find(|f|f.identity==identity(&directory(&cache,false).unwrap()).unwrap()).unwrap();
+            let backup=roots.move_leftover(&app,selected,FolderMode::KeepData).unwrap();
+            assert!(!cache.exists() && backup.has_checksum());
+            assert_eq!(fs::read(personal.join("slot.sav")).unwrap(),b"save");
+            assert_eq!(fs::read(home.join("profile.json")).unwrap(),b"settings");
+            assert_eq!(fs::read(decoy.join("test.bin")).unwrap(),b"unrelated");
+            roots.restore(&backup).unwrap();
+            assert_eq!(fs::read(cache.join("test.bin")).unwrap(),bytes.as_bytes());
+            moved_bytes+=backup.bytes;
+            restored+=1;
+        }
+        println!("UNLATCH_LAYOUTS,layouts={},caches_restored={restored},preserved_saves={restored},preserved_settings={restored},untouched_decoys={restored},verified_bytes={moved_bytes}",cases.len());
+    }).join().unwrap();
 }

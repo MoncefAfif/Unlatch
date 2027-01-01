@@ -76,6 +76,7 @@ pub(crate) fn matches_history(event: &Event, query: &str) -> bool {
 fn redacted_action(action: &str) -> &str {
     match action {
         "Move to recovery"
+        | "Start vendor uninstaller"
         | "Restore folder"
         | "Recover a file"
         | "Delete permanently"
@@ -402,6 +403,7 @@ impl App {
                 ),
             );
         }
+        self.live.evidence(ui, &report.app);
         if open {
             let mut s = Summary::scan(report, self);
             if cfg!(feature = "preview") {

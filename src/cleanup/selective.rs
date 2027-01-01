@@ -1,4 +1,4 @@
-//! Copy one verified regular file without disturbing the quarantine manifest.
+//! Copy verified regular files without disturbing the quarantine manifest.
 //! The UI supplies an index, never a source path or destination.
 use super::*;
 
@@ -112,6 +112,26 @@ impl FileIndex {
             .and_then(|roots| roots.recover_file(self, i))
             .map_err(|e| e.to_string())
     }
+
+    /// Each selected file gets a fixed numbered subfolder so equal filenames
+    /// from different source directories can never overwrite one another.
+    pub(crate) fn multi_destination(&self, i: usize) -> Option<PathBuf> {
+        let entry = self.entries.get(i)?;
+        Some(
+            self.directory
+                .join(format!("{i:05}"))
+                .join(Path::new(&entry.relative).file_name()?),
+        )
+    }
+
+    pub(crate) fn recover_many(&self, ids: &[usize]) -> Result<Vec<io::Result<()>>, String> {
+        if ids.len() < 2 {
+            return Err("Choose at least two files.".into());
+        }
+        Roots::current()
+            .and_then(|roots| roots.recover_files(self, ids))
+            .map_err(|e| e.to_string())
+    }
 }
 
 impl Roots {
@@ -156,15 +176,22 @@ impl Roots {
     }
 
     pub(super) fn recover_file(&self, index: &FileIndex, i: usize) -> io::Result<()> {
+        self.recover_files(index, &[i])?
+            .pop()
+            .ok_or_else(|| io::Error::other("Choose a file again."))?
+    }
+
+    pub(super) fn recover_files(
+        &self,
+        index: &FileIndex,
+        ids: &[usize],
+    ) -> io::Result<Vec<io::Result<()>>> {
         let backup = &index.backup;
         let root = self.files_root();
-        let entry = index
-            .entries
-            .get(i)
-            .ok_or_else(|| io::Error::other("Choose a file again."))?;
         if !valid_id(&backup.id)
             || !backup.has_checksum()
-            || !ordinary_relative(&entry.relative)
+            || ids.is_empty()
+            || ids.len() > 64
             || index.directory.parent() != Some(root.as_path())
             || !index
                 .directory
@@ -174,15 +201,27 @@ impl Roots {
         {
             return Err(io::Error::other("Invalid file recovery request."));
         }
-        let destination = index
-            .destination(i)
-            .ok_or_else(|| io::Error::other("Invalid filename."))?;
         let slot = self.vault().join(&backup.id);
-        let source = slot.join("data").join(&entry.relative);
-        // Pin the selected file and all its ancestors throughout the second
-        // full checksum pass and copy. A changed sibling invalidates the review.
-        let _parents = guard_parents(&source)?;
-        let _source = read_only_handle(&source)?;
+        let mut pinned = Vec::with_capacity(ids.len());
+        for (position, &i) in ids.iter().enumerate() {
+            let entry = index
+                .entries
+                .get(i)
+                .filter(|entry| ordinary_relative(&entry.relative) && !ids[..position].contains(&i))
+                .ok_or_else(|| io::Error::other("Choose a file again."))?;
+            let source = slot.join("data").join(&entry.relative);
+            let destination = if ids.len() == 1 {
+                index.destination(i)
+            } else {
+                index.multi_destination(i)
+            }
+            .ok_or_else(|| io::Error::other("Invalid filename."))?;
+            // Pin every selected source through the full checksum pass and
+            // the final copy. A changed sibling invalidates the entire set.
+            let parents = guard_parents(&source)?;
+            let handle = read_only_handle(&source)?;
+            pinned.push((entry, source, destination, parents, handle));
+        }
         if !slot_has_data(&slot)? {
             return Err(io::Error::other("Missing data folder."));
         }
@@ -195,15 +234,30 @@ impl Roots {
         let _files = ensure_directory(&root)?;
         fs::create_dir(&index.directory)?;
         let _out = directory(&index.directory, false)?;
-        recovery::require_absent(&destination)?;
-        copy_new(&source, &destination)?;
-        let file = read_only_handle(&destination)?;
-        if hash_file(&file, entry.bytes, &mut vec![0; 64 * 1024])? != entry.digest {
-            return Err(io::Error::other(
-                "The copy failed verification. The backup is unchanged.",
-            ));
-        }
-        Ok(())
+        let mut buffer = vec![0; 64 * 1024];
+        Ok(pinned
+            .iter()
+            .map(|(entry, source, destination, _, _)| {
+                let _child = if ids.len() > 1 {
+                    let child = destination
+                        .parent()
+                        .ok_or_else(|| io::Error::other("Invalid destination."))?;
+                    fs::create_dir(child)?;
+                    Some(directory(child, false)?)
+                } else {
+                    None
+                };
+                recovery::require_absent(destination)?;
+                copy_new(source, destination)?;
+                let file = read_only_handle(destination)?;
+                if hash_file(&file, entry.bytes, &mut buffer)? != entry.digest {
+                    return Err(io::Error::other(
+                        "The copy failed verification. The backup is unchanged.",
+                    ));
+                }
+                Ok(())
+            })
+            .collect())
     }
 }
 

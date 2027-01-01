@@ -231,13 +231,7 @@ impl App {
                             if protected {
                                 note(ui, "Protected by your settings");
                             } else {
-                                if !eligible {
-                                    note(ui, if entry.preview.personal_data() {
-                                        "Kept because this folder may contain personal data."
-                                    } else {
-                                        "Keep my data leaves the app folder in place."
-                                    });
-                                }
+                                entry.preview.advice(keep && eligible && report.blocked.is_none() && report.warnings.is_empty()).show(ui);
                                 if ui.small_button(tr("Always protect folder")).clicked() {
                                     protect = entry.path.to_str().map(str::to_owned);
                                 }
@@ -298,6 +292,7 @@ impl App {
                                 ui.set_width((width - 270.).max(100.));
                                 field(ui, "Registry path", &key.path());
                                 note(ui, key.summary());
+                                crate::advice::Advice::Inspect.show(ui);
                             });
                             let protected = self.prefs.excludes(&key.exclusion_key())
                                 || self.prefs.protected(&report.app);
@@ -667,17 +662,29 @@ impl App {
     }
     pub(super) fn dialogs(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.dialog.take() else {
+            self.library.forget_history();
             return;
         };
         let mut dismiss = false;
-        let modal = Modal::new(Id::new("dialog"))
+        let sidebar = matches!(dialog, Dialog::Details(_));
+        let mut window = Modal::new(Id::new(if sidebar { "app sidebar" } else { "dialog" }));
+        if sidebar {
+            window.area = window.area.anchor(Align2::RIGHT_CENTER, vec2(-8., 0.));
+        }
+        let modal = window
             .frame(card().inner_margin(24))
             .backdrop_color(Color32::from_black_alpha(95))
             .show(ctx, |ui| {
                 dismiss = self.draw_dialog(ui, &mut dialog);
             });
-        if !dismiss && !modal.should_close() {
+        let close = dismiss || modal.should_close();
+        if sidebar && close {
+            self.library.forget_history();
+        }
+        if !close && self.dialog.is_none() {
             self.dialog = Some(dialog);
+        } else if matches!(dialog, Dialog::Batch) {
+            self.flow.end_queue_review();
         } else if matches!(dialog, Dialog::RecoverFile) {
             self.recovery_tools.clear_picker();
         } else if matches!(dialog, Dialog::Uninstall(_))
@@ -694,6 +701,9 @@ impl App {
         ui.set_width(470.);
         let limit = (ctx.screen_rect().height() - 250.).clamp(150., 420.);
         let uninstall = matches!(dialog, Dialog::Uninstall(_));
+        if matches!(dialog, Dialog::Details(_)) {
+            ui.set_min_height((ctx.screen_rect().height() - 74.).max(320.));
+        }
         match dialog {
             Dialog::ChooseScan(apps) => {
                 heading(ui, "Leftover scan", 21.);
@@ -732,6 +742,7 @@ impl App {
                 dismiss |= button(ui, "Cancel", false).clicked();
             }
             Dialog::Batch => dismiss = self.batch_dialog(ui, limit),
+            Dialog::BatchPlan(plan) => dismiss = self.queue_plan_dialog(ui, limit, plan),
             Dialog::BatchResults => dismiss = self.batch_results(ui, limit),
             Dialog::ExportComparison(preview) => return self.comparison_dialog(ui, limit, preview),
             Dialog::ClearSnapshot(selection) => {
@@ -830,9 +841,17 @@ impl App {
                 });
                 ui.separator();
                 let details = ScrollArea::vertical()
-                    .max_height((limit - 58.).max(85.))
+                    .max_height(if uninstall {
+                        (limit - 58.).max(85.)
+                    } else {
+                        (ctx.screen_rect().height() - 252.).max(112.)
+                    })
                     .id_salt(if uninstall { "cmd" } else { "details" });
                 details.show(ui, |ui| {
+                    if !uninstall {
+                        self.library.details(ui, &mut self.catalog, app);
+                        self.space.details(ui, app);
+                    }
                     if uninstall {
                         crate::workflow::timeline(ui, 0);
                     }

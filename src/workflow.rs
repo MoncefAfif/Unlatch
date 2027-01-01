@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 mod batch;
+mod estimate;
+mod planner;
+pub(crate) use planner::QueuePlan;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -13,6 +16,9 @@ pub struct Pending {
     id: String,
     name: String,
     publisher: String,
+    // Old queues and scan-only checkpoints only have the registration identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 impl Pending {
     pub(crate) fn matches(&self, app: &Program) -> bool {
@@ -30,6 +36,13 @@ impl Pending {
             id: p.id.clone(),
             name: p.name.clone(),
             publisher: p.publisher.clone(),
+            version: None,
+        }
+    }
+    fn versioned(p: &Program) -> Self {
+        Self {
+            version: Some(p.version.clone()),
+            ..Self::from_app(p)
         }
     }
     pub(crate) fn target(&self) -> Program {
@@ -60,6 +73,8 @@ pub(crate) struct Flow {
     pub summary: Option<String>,
     results: Vec<batch::Row>,
     batch_store: batch::Store,
+    estimate: Option<estimate::Measurement>,
+    loaded: Vec<Pending>,
 }
 impl Flow {
     pub fn load(&mut self) -> Result<(), String> {
@@ -124,7 +139,7 @@ impl Flow {
         let next: Vec<_> = if clear {
             vec![]
         } else {
-            self.selected.iter().map(Pending::from_app).collect()
+            self.selected.iter().map(Pending::versioned).collect()
         };
         if !cfg!(any(test, feature = "preview")) {
             history::update_local("queue.dat", |old| {
@@ -143,25 +158,6 @@ impl Flow {
         self.saved = next;
         Ok(())
     }
-    fn reopen(&mut self, apps: &[Program], prefs: &Prefs) {
-        self.selected.clear();
-        self.quiet = false;
-        self.selecting = true;
-        for saved in &self.saved {
-            if let Some(app) = apps
-                .iter()
-                .find(|p| saved.matches(p) && !prefs.protected(p))
-                && !self.selected.contains(app)
-            {
-                self.selected.push(app.clone());
-            }
-        }
-        self.summary = Some(format!(
-            "Loaded {} of {} saved apps. Missing, renamed or locked entries were skipped. Review the current commands.",
-            self.selected.len(),
-            self.saved.len()
-        ));
-    }
     fn halt(&mut self) {
         if self.running {
             self.summary = Some(format!(
@@ -175,6 +171,7 @@ impl Flow {
     }
     fn ready(&self, prefs: &Prefs, current: &[Program]) -> bool {
         !self.selected.is_empty()
+            && self.selected.len() <= 500
             && self.selected.iter().all(|p| {
                 !prefs.protected(p) && current.contains(p) && inventory::preview(p).is_ok()
             })
@@ -341,6 +338,9 @@ impl App {
         !matches!(result, Ok(Done::Scanned(..)))
     }
     pub(crate) fn pending_bar(&mut self, ui: &mut Ui) {
+        if self.flow.selected.is_empty() {
+            self.flow.loaded.clear();
+        }
         self.batch_results_button(ui);
         if let Some(msg) = &self.flow.summary {
             let mut dismiss = false;
@@ -355,19 +355,18 @@ impl App {
         if self.flow.selecting {
             ui.horizontal_wrapped(|ui| {
                 if !self.flow.selected.is_empty() && ui.small_button(tr("Save queue")).clicked() {
-                    match self.flow.save_queue(false) {
-                        Ok(()) => self.flow.summary = Some("Queue saved for manual review.".into()),
-                        Err(e) => self.dialog = Some(Dialog::Error(e)),
+                    if self.flow.saved.is_empty() {
+                        self.commit_saved_queue(false);
+                    } else {
+                        self.confirm_saved_queue(false);
                     }
                 }
                 if !self.flow.saved.is_empty() {
                     if ui.small_button(tr("Load saved queue")).clicked() {
-                        self.flow.reopen(&self.catalog.apps, &self.prefs);
+                        self.preview_queue(ui.ctx(), self.flow.saved.clone(), false);
                     }
-                    if ui.small_button(tr("Forget saved queue")).clicked()
-                        && let Err(e) = self.flow.save_queue(true)
-                    {
-                        self.dialog = Some(Dialog::Error(e))
+                    if ui.small_button(tr("Forget saved queue")).clicked() {
+                        self.confirm_saved_queue(true);
                     }
                 }
             });
@@ -428,14 +427,7 @@ impl App {
     }
     pub(crate) fn batch_dialog(&mut self, ui: &mut Ui, limit: f32) -> bool {
         heading(ui, "Review uninstall queue", 21.);
-        note(
-            ui,
-            "Review every command. Wizards run one at a time. A restart, cancellation or incomplete removal stops the queue. Cleanup always needs separate approval.",
-        );
-        note(
-            ui,
-            "The latest batch results are encrypted for this Windows account. Starting a new queue replaces them.",
-        );
+        self.flow.estimate_bar(ui, &self.prefs);
         ui.checkbox(
             &mut self.flow.quiet,
             tr("Quiet MSI removal without restart"),
@@ -446,19 +438,32 @@ impl App {
                 "Only matching Windows Installer product codes use quiet mode. Other apps keep their normal commands.",
             );
         }
-        let ready = self.flow.ready(&self.prefs, &self.catalog.apps);
+        let ready = self.flow.ready(&self.prefs, &self.catalog.apps) && !self.flow.measuring();
         let mut drop = None;
         ScrollArea::vertical()
-            .max_height((limit - 80.).max(90.))
+            .id_salt("batch commands")
+            .max_height((limit - 92.).max(78.))
             .show(ui, |ui| {
+                note(
+                    ui,
+                    "Review every command. Wizards run one at a time. A restart, cancellation or incomplete removal stops the queue. Cleanup always needs separate approval.",
+                );
+                note(
+                    ui,
+                    "The latest batch results are encrypted for this Windows account. Starting a new queue replaces them.",
+                );
+                if self.flow.selected.len() > 500 {
+                    ui.colored_label(danger(), tr("Choose up to 500 apps."));
+                }
                 for (i, app) in self.flow.selected.iter().enumerate() {
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.strong(format!("{}. {}", i + 1, app.name));
+                    ui.horizontal_wrapped(|ui| {
                         if ui.small_button(tr("Remove from queue")).clicked() {
                             drop = Some(i)
                         }
+                        ui.add(egui::Label::new(RichText::new(format!("{}. {}", i + 1, app.name)).strong()).wrap());
                     });
+                    planner::identity(ui, app, self.flow.loaded.iter().find(|p| p.matches(app)));
                     if self.prefs.protected(app) || !self.catalog.apps.contains(app) {
                         ui.colored_label(danger(), tr("Protected or changed. Remove from queue."));
                     } else {
@@ -475,6 +480,7 @@ impl App {
             });
         if let Some(i) = drop {
             self.flow.selected.remove(i);
+            self.flow.estimate = None;
         }
         let mut dismiss = self.flow.selected.is_empty();
         ui.horizontal_wrapped(|ui| {
@@ -552,12 +558,32 @@ mod tests {
         prefs.locked.insert("two".into());
         let mut updated = app("one");
         updated.command = "updated".into();
-        f.reopen(&[updated.clone(), app("two")], &prefs);
+        let loaded = planner::resolved(&f.saved, &[updated.clone(), app("two")], &prefs);
+        f.apply_queue(loaded, f.saved.clone(), false);
         assert_eq!(f.selected, [updated]);
         assert!(!f.running && !f.quiet && f.queue.is_empty());
         f.save_queue(true).unwrap();
         assert!(f.saved.is_empty());
     }
+    #[test]
+    fn saved_queues_accept_legacy_entries_and_never_retain_commands() {
+        let old: Pending = serde_json::from_str(r#"{"id":"x","name":"x","publisher":""}"#).unwrap();
+        let mut current = app("x");
+        current.version = "1".into();
+        current.location = r"C:\private".into();
+        let restored = planner::resolved(
+            &[old.clone(), old.clone()],
+            std::slice::from_ref(&current),
+            &Prefs::default(),
+        );
+        assert_eq!(restored, [current.clone()]);
+        assert_eq!(old.version, None);
+        let serialized = serde_json::to_string(&Pending::versioned(&current)).unwrap();
+        assert!(!serialized.contains("private"));
+        assert!(serialized.contains(r#""version":"1""#));
+        assert!(Pending::versioned(&current).target().command.is_empty());
+    }
+
     #[test]
     fn batch_runs_in_review_order_and_pauses_on_restart() {
         let mut f = Flow {
